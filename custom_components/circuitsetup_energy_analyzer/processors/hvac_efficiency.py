@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import math
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from statistics import median
 from typing import Any
@@ -33,8 +33,20 @@ from ..hvac_efficiency import (
     response_comparison_token,
 )
 from ..local_time import local_date
-from ..models import AlertEvidence, ApplianceProfile
-from ..operating_detection import operating_state_is_running
+from ..models import (
+    AlertEvidence,
+    ApplianceProfile,
+    CircuitConfig,
+    CircuitMode,
+    PowerFlowMode,
+    SensorRole,
+)
+from ..normalize import NormalizedCircuitSample
+from ..operating_detection import (
+    DEFAULT_BLOWER_ON_THRESHOLD_W,
+    OPERATING_ON_THRESHOLD_W,
+    operating_state_is_running,
+)
 from ..profiles import supports_direct_appliance_analysis
 from .base import FeatureResult, ProcessingContext, StateUpdate
 
@@ -64,6 +76,25 @@ type HvacAlertPolicyProvider = Callable[[str], Any]
 type RetentionDaysProvider = Callable[[str], int]
 
 
+@dataclass(slots=True)
+class _SharedFurnaceRun:
+    started_at: datetime
+    last_power_at: datetime
+    readings: int = 1
+    pending: HvacResponseEpisode | None = None
+
+    @property
+    def confirmed(self) -> bool:
+        return (
+            self.readings >= 3
+            and self.last_power_at - self.started_at >= _SHARED_FURNACE_DWELL
+        )
+
+
+_SHARED_FURNACE_DWELL = timedelta(minutes=1)
+_SHARED_FURNACE_MAX_GAP = timedelta(seconds=90)
+
+
 class HvacEfficiencyProcessor:
     """Track thermostat response without recorder or external I/O."""
 
@@ -74,6 +105,7 @@ class HvacEfficiencyProcessor:
         retention_days_for_circuit: RetentionDaysProvider | None = None,
     ) -> None:
         self._alert_policy_for_circuit = alert_policy_for_circuit
+        self._shared_runs: dict[str, _SharedFurnaceRun] = {}
         self._retention_days_for_circuit = retention_days_for_circuit or (
             lambda _circuit_id: 180
         )
@@ -92,12 +124,23 @@ class HvacEfficiencyProcessor:
             | _HEATING_DRIVER_PROFILES
             | {ApplianceProfile.HVAC_BLOWER}
         }
-        if not configs:
-            return FeatureResult()
-
         advanced_by_circuit = _advanced_settings(context)
         result = FeatureResult()
         _collect_hvac_correlation(result, context, configs)
+        shared_samples = {}
+        for config, sample in samples:
+            settings = advanced_by_circuit.get(config.circuit_id, {})
+            if (
+                config.appliance_profile == ApplianceProfile.HVAC_BLOWER
+                and config.mode == CircuitMode.MIXED
+                and config.power_flow == PowerFlowMode.LOAD
+                and settings.get(CONF_BLOWER_REPRESENTS_GAS_HEAT)
+            ):
+                shared_samples[config.circuit_id] = sample
+                configs[config.circuit_id] = config
+        previous_shared_runs, self._shared_runs = self._shared_runs, {}
+        if not configs:
+            return result
         linked_by_thermostat: dict[str, list[Any]] = {}
         for config in configs.values():
             settings = advanced_by_circuit.get(config.circuit_id, {})
@@ -125,28 +168,72 @@ class HvacEfficiencyProcessor:
         processed_streams: set[str] = set()
         circuit_streams: dict[str, dict[str, dict[str, Any]]] = {}
         for thermostat_id, linked_configs in linked_by_thermostat.items():
+            direct_configs = [
+                config
+                for config in linked_configs
+                if config.circuit_id not in shared_samples
+            ]
+            active_ids = {
+                config.circuit_id
+                for config in direct_configs
+                if _circuit_running(context, config.circuit_id)
+            }
+            direct_heat_running = any(
+                config.circuit_id in active_ids
+                and config.appliance_profile in _HEATING_DRIVER_PROFILES
+                for config in direct_configs
+            )
+            for config in linked_configs:
+                if config.circuit_id not in shared_samples:
+                    continue
+                stream_id = f"{config.circuit_id}|{thermostat_id}|heating"
+                observation = _observation_for(
+                    context, config.circuit_id, thermostat_id
+                )
+                if observation is None or (
+                    direct_heat_running and observation.action == "heating"
+                ):
+                    continue
+                processed_streams.add(stream_id)
+                current = _current_episode(context, stream_id)
+                next_episode, finalized, run = _advance_shared_furnace(
+                    config,
+                    shared_samples[config.circuit_id],
+                    context,
+                    observation,
+                    current,
+                    previous_shared_runs.get(stream_id),
+                )
+                if run is not None:
+                    self._shared_runs[stream_id] = run
+                _record_response(
+                    result,
+                    context,
+                    circuit_streams,
+                    stream_id,
+                    current,
+                    next_episode,
+                    finalized,
+                    "gas_furnace_proxy",
+                )
+
             observation = _first_observation(
                 context,
-                linked_configs,
+                direct_configs,
                 thermostat_id,
             )
             if observation is None:
                 continue
             mode = _current_response_mode(
                 context,
-                linked_configs,
+                direct_configs,
                 thermostat_id,
             ) or observation_response_mode(observation)
-            active_ids = {
-                config.circuit_id
-                for config in linked_configs
-                if _circuit_running(context, config.circuit_id)
-            }
             if mode is None:
                 _store_unresolved_active_call_markers(
                     result,
                     context,
-                    linked_configs,
+                    direct_configs,
                     thermostat_id,
                     observation,
                     active_ids,
@@ -160,7 +247,7 @@ class HvacEfficiencyProcessor:
                 supporting_blower_ids,
             ) = _active_response_equipment(
                 context,
-                linked_configs,
+                direct_configs,
                 thermostat_id,
                 mode,
                 active_ids,
@@ -168,24 +255,23 @@ class HvacEfficiencyProcessor:
             )
             participant_signature = tuple(sorted(drivers))
 
-            for config in linked_configs:
+            for config in direct_configs:
                 is_gas_blower = config.circuit_id in gas_blower_ids
-                eligible = (
-                    config.appliance_profile in direct_profiles or is_gas_blower
-                )
+                eligible = config.appliance_profile in direct_profiles or is_gas_blower
                 if not eligible or mode is None:
                     continue
-                stream_id = (
-                    f"{config.circuit_id}|{thermostat_id}|{mode}"
-                )
+                stream_id = f"{config.circuit_id}|{thermostat_id}|{mode}"
                 processed_streams.add(stream_id)
                 current = _current_episode(context, stream_id)
                 active_delta = _active_minutes_delta(current, context.now)
-                current_observation = _observation_for(
-                    context,
-                    config.circuit_id,
-                    thermostat_id,
-                ) or observation
+                current_observation = (
+                    _observation_for(
+                        context,
+                        config.circuit_id,
+                        thermostat_id,
+                    )
+                    or observation
+                )
                 next_episode, finalized = advance_episode(
                     current,
                     current_observation,
@@ -197,48 +283,26 @@ class HvacEfficiencyProcessor:
                     participant_signature=participant_signature,
                     supporting_blower_ids=supporting_blower_ids,
                     environmental_context=_environmental_context(
-                        context,
-                        config.circuit_id,
+                        context, config.circuit_id
                     ),
                 )
-                if next_episode is not None:
-                    payload = episode_to_dict(
-                        next_episode,
-                        allow_incomplete=True,
-                    )
-                    payload["attribution"] = (
-                        "gas_furnace_proxy"
-                        if is_gas_blower
-                        else (
-                            "assisted_system"
-                            if len(participant_signature) > 1
-                            else "direct"
-                        )
-                    )
-                    result.state_updates.append(
-                        StateUpdate(
-                            path=(
-                                "hvac_current_episode_by_stream",
-                                stream_id,
-                            ),
-                            value=payload,
-                        )
-                    )
-                    circuit_streams.setdefault(config.circuit_id, {})[
-                        stream_id
-                    ] = payload
-                elif current is not None:
-                    result.state_updates.append(
-                        StateUpdate(
-                            path=(
-                                "hvac_current_episode_by_stream",
-                                stream_id,
-                            ),
-                            value={},
-                        )
-                    )
-                if finalized is not None:
-                    _store_finalized_episode(result, context, finalized)
+                attribution = (
+                    "gas_furnace_proxy"
+                    if is_gas_blower
+                    else "assisted_system"
+                    if len(participant_signature) > 1
+                    else "direct"
+                )
+                _record_response(
+                    result,
+                    context,
+                    circuit_streams,
+                    stream_id,
+                    current,
+                    next_episode,
+                    finalized,
+                    attribution,
+                )
 
         for stream_id, raw in getattr(
             context.state,
@@ -312,6 +376,110 @@ class HvacEfficiencyProcessor:
                 self._alert_policy_for_circuit,
             )
         return result
+
+
+def _record_response(
+    result: FeatureResult,
+    context: ProcessingContext,
+    circuit_streams: dict[str, dict[str, dict[str, Any]]],
+    stream_id: str,
+    current: HvacResponseEpisode | None,
+    next_episode: HvacResponseEpisode | None,
+    finalized: HvacResponseEpisode | None,
+    attribution: str,
+) -> None:
+    if next_episode is not None or current is not None:
+        payload = {}
+        if next_episode is not None:
+            payload = episode_to_dict(next_episode, allow_incomplete=True)
+            payload["attribution"] = attribution
+            circuit_streams.setdefault(next_episode.circuit_id, {})[stream_id] = payload
+        result.state_updates.append(
+            StateUpdate(("hvac_current_episode_by_stream", stream_id), payload)
+        )
+    if finalized is not None:
+        _store_finalized_episode(result, context, finalized)
+
+
+def _advance_shared_furnace(
+    config: CircuitConfig,
+    sample: NormalizedCircuitSample,
+    context: ProcessingContext,
+    observation: ThermostatObservation,
+    current: HvacResponseEpisode | None,
+    previous: _SharedFurnaceRun | None,
+) -> tuple[
+    HvacResponseEpisode | None, HvacResponseEpisode | None, _SharedFurnaceRun | None
+]:
+    """Confirm heat from independent power reports before publishing any runtime."""
+    settings = context.store_data.operating_detection_settings_by_circuit.get(
+        config.circuit_id, {}
+    )
+    raw_threshold = settings.get(OPERATING_ON_THRESHOLD_W)
+    threshold = (
+        float(raw_threshold)
+        if _finite_correlation_number(raw_threshold) and float(raw_threshold) > 0
+        else DEFAULT_BLOWER_ON_THRESHOLD_W
+    )
+    stamp = dict(sample.source_updated_at_by_role).get(SensorRole.REAL_POWER)
+    run = None
+    minutes = 0.0
+    if (
+        observation.action == "heating"
+        and sample.real_power is not None
+        and math.isfinite(sample.real_power)
+        and sample.real_power >= threshold
+        and stamp is not None
+        and timedelta(0) <= context.now - stamp <= _SHARED_FURNACE_MAX_GAP
+    ):
+        if previous is None or stamp - previous.last_power_at > _SHARED_FURNACE_MAX_GAP:
+            # A cached pre-call reading cannot start the confirmation interval.
+            run = _SharedFurnaceRun(
+                context.now, stamp, readings=int(stamp == context.now)
+            )
+        elif previous.readings == 0:
+            if stamp >= previous.started_at:
+                run = _SharedFurnaceRun(context.now, stamp)
+            else:
+                run = previous
+        elif stamp >= previous.last_power_at:
+            run = replace(
+                previous,
+                last_power_at=stamp,
+                readings=previous.readings + (stamp > previous.last_power_at),
+            )
+            if current is None or previous.confirmed:
+                minutes = max(
+                    0.0,
+                    (
+                        stamp - max(previous.last_power_at, run.started_at)
+                    ).total_seconds()
+                    / 60,
+                )
+            elif run.confirmed:
+                minutes = (stamp - run.started_at).total_seconds() / 60
+    if current is None and run is None:
+        return None, None, None
+    active = run is not None and run.readings > 0 and (current is None or run.confirmed)
+    next_episode, finalized = advance_episode(
+        current or (run.pending if run else None),
+        observation,
+        now=context.now,
+        circuit_id=config.circuit_id,
+        appliance_profile=config.appliance_profile.value,
+        driver_active=active,
+        active_minutes_delta=minutes,
+        participant_signature=(config.circuit_id,) if active else (),
+        supporting_blower_ids=(),
+        environmental_context=_environmental_context(context, config.circuit_id),
+        shared_furnace_meter=True,
+    )
+    if run is not None:
+        if current is None and not run.confirmed:
+            run.pending = next_episode
+            return None, None, run
+        run.pending = None
+    return next_episode, finalized, run
 
 
 def _active_response_equipment(
@@ -1306,6 +1474,7 @@ def _circuit_efficiency_payload(
             if (str(raw.get("temperature_entity_id") or "").strip() or None)
             == thermostat_mappings[stream_parts[1]]
             if (episode := episode_from_dict(raw)) is not None
+            and episode.shared_furnace_meter == (config.mode == CircuitMode.MIXED)
         ]
         episodes_by_stream[stream_id] = episodes
         baseline_eras[stream_id] = baseline_era

@@ -22,6 +22,7 @@ from .normalize import NormalizedCircuitSample
 from .profiles import supports_direct_appliance_analysis
 
 OPERATING_ON_THRESHOLD_W = "operating_on_threshold_w"
+DEFAULT_BLOWER_ON_THRESHOLD_W = 80.0
 OPERATING_OFF_THRESHOLD_W = "operating_off_threshold_w"
 OPERATING_ON_DWELL_SECONDS = "operating_on_dwell_seconds"
 OPERATING_OFF_DWELL_SECONDS = "operating_off_dwell_seconds"
@@ -111,7 +112,7 @@ _PROFILE_DEFAULTS: dict[ApplianceProfile, dict[str, float]] = {
         "max_sample_gap_seconds": 600.0,
     },
     ApplianceProfile.HVAC_BLOWER: {
-        "on_threshold_w": 80.0,
+        "on_threshold_w": DEFAULT_BLOWER_ON_THRESHOLD_W,
         "off_threshold_w": 30.0,
         "on_dwell_seconds": 10.0,
         "off_dwell_seconds": 45.0,

@@ -305,6 +305,188 @@ def test_hvac_efficiency_attributes_assisted_and_gas_heat() -> None:
     assert gas_episode["attribution"] == "gas_furnace_proxy"
 
 
+def test_shared_furnace_uses_only_sustained_power_during_its_heat_call() -> None:
+    from custom_components.circuitsetup_energy_analyzer.processors import (
+        HvacEfficiencyProcessor,
+    )
+
+    thermostat = "climate.upstairs"
+    config = replace(
+        _hvac_config("furnace", ApplianceProfile.HVAC_BLOWER), mode=CircuitMode.MIXED
+    )
+    observation = ThermostatObservation(
+        thermostat,
+        None,
+        68.0,
+        70.0,
+        "heat",
+        "heating",
+        ("current_temperature", "temperature", "hvac_action"),
+    )
+    context = _hvac_context(
+        configs=(config,),
+        observation=observation,
+        running_circuit_ids=set(),
+        advanced_settings={
+            "furnace": {
+                CONF_LINKED_THERMOSTAT_ENTITIES: [thermostat],
+                CONF_BLOWER_REPRESENTS_GAS_HEAT: True,
+            }
+        },
+    )
+    processor = HvacEfficiencyProcessor()
+    stream = f"furnace|{thermostat}|heating"
+
+    ac = _hvac_config("ac", ApplianceProfile.HVAC_COMPRESSOR)
+    context.options[CONF_ADVANCED_SETTINGS]["ac"] = {
+        CONF_LINKED_THERMOSTAT_ENTITIES: [thermostat]
+    }
+
+    def tick(seconds, action, watts, *, measured_at=None, temperature=68.0):
+        when = context.now + timedelta(seconds=seconds)
+        stamp = (
+            context.now + timedelta(seconds=measured_at)
+            if measured_at is not None
+            else when
+        )
+        sample = NormalizedCircuitSample(
+            timestamp=when,
+            circuit_id="furnace",
+            real_power=watts,
+            source_updated_at_by_role=((SensorRole.REAL_POWER, stamp),),
+        )
+        result = processor.process(
+            [(config, sample), (ac, SimpleNamespace())],
+            replace(
+                context,
+                now=when,
+                thermostat_observations={
+                    thermostat: replace(
+                        observation, action=action, actual_temperature_f=temperature
+                    ),
+                },
+            ),
+        )
+        assert not result.events
+        context.state.hvac_current_episode_by_stream.update(
+            _state_update_values(result, "hvac_current_episode_by_stream")
+        )
+        return context.state.hvac_current_episode_by_stream.get(stream)
+
+    # A pump pulse or circulation on a thermostat set to heat is insufficient.
+    for seconds, action, watts in (
+        (0, "idle", 200),
+        (30, "fan", 250),
+        (60, "fan", 250),
+        (90, None, 250),
+        (120, "heating", 200),
+        (130, "heating", 8),
+    ):
+        assert not tick(seconds, action, watts)
+    assert not tick(150, "heating", 205)
+    assert not tick(220, "heating", 205, measured_at=150)
+    assert not tick(230, "heating", 8)
+
+    # Two loads on the same CT still produce just one furnace response.
+    assert not tick(250, "heating", 208)
+    assert not tick(280, "heating", 207)
+    episode = tick(310, "heating", 208)
+    assert episode and episode["participant_signature"] == ["furnace"]
+    assert episode["attribution"] == "gas_furnace_proxy"
+    tick(340, "heating", 410)
+    tick(370, "heating", 208, temperature=69.0)
+    assert not tick(380, "fan", 206, temperature=69.8)
+    history = context.store_data.hvac_response_history_by_stream[stream]
+    assert len(history) == 1 and history[0]["complete"]
+    assert history[0]["active_minutes"] == pytest.approx(2.0)
+    assert not tick(410, "idle", 210)
+    assert not tick(480, "idle", 210)
+    assert history[0]["ended_at"] == (context.now + timedelta(seconds=380)).isoformat()
+
+    # Reclassifying the CT must not turn this shared runtime into a dedicated baseline.
+    from custom_components.circuitsetup_energy_analyzer.hvac_efficiency import (
+        episode_from_dict,
+        response_comparison_token,
+    )
+
+    recorded = episode_from_dict(history[0])
+    legacy = episode_from_dict(
+        {k: v for k, v in history[0].items() if k != "shared_furnace_meter"}
+    )
+    assert response_comparison_token(recorded) != response_comparison_token(legacy)
+
+    # A new compressor call can start on the same update that closes gas heat.
+    for seconds in (510, 540, 570):
+        tick(seconds, "heating", 208)
+    context.state.operating_state_snapshot_by_circuit["ac"] = {"state": "running"}
+    tick(590, "cooling", 400, temperature=74.0)
+    assert context.state.hvac_current_episode_by_stream[f"ac|{thermostat}|cooling"]
+
+    # A reading cached before the heat call cannot establish its start.
+    assert not tick(700, "heating", 210, measured_at=680)
+    assert not tick(756, "heating", 210)
+    assert not tick(761, "heating", 210)
+    assert not tick(900, "heating", 208)  # a gap breaks confirmation
+
+
+@pytest.mark.parametrize(
+    ("mode", "profile", "gas_heat", "action", "other_driver"),
+    [
+        (CircuitMode.MIXED, ApplianceProfile.HVAC_BLOWER, False, "heating", False),
+        (CircuitMode.MIXED, ApplianceProfile.MIXED, True, "heating", False),
+        (CircuitMode.MAINS_NILM, ApplianceProfile.HVAC_BLOWER, True, "heating", False),
+        (CircuitMode.MIXED, ApplianceProfile.HVAC_BLOWER, True, "cooling", False),
+        (CircuitMode.MIXED, ApplianceProfile.HVAC_BLOWER, True, "heating", True),
+    ],
+)
+def test_shared_furnace_respects_equipment_and_call_scope(
+    mode,
+    profile,
+    gas_heat,
+    action,
+    other_driver,
+) -> None:
+    from custom_components.circuitsetup_energy_analyzer.processors import (
+        HvacEfficiencyProcessor,
+    )
+
+    thermostat = "climate.upstairs"
+    blower = replace(_hvac_config("blower", profile), mode=mode)
+    heat_pump = _hvac_config("heat_pump", ApplianceProfile.HEAT_PUMP)
+    linked = {CONF_LINKED_THERMOSTAT_ENTITIES: [thermostat]}
+    observation = ThermostatObservation(
+        thermostat, None, 67, 70, "heat", action, ("hvac_action",)
+    )
+    context = _hvac_context(
+        configs=(blower, heat_pump),
+        observation=observation,
+        advanced_settings={
+            "blower": {**linked, CONF_BLOWER_REPRESENTS_GAS_HEAT: gas_heat},
+            "heat_pump": linked,
+        },
+        running_circuit_ids={"heat_pump"} if other_driver else set(),
+    )
+    processor = HvacEfficiencyProcessor()
+    for seconds in (0, 30, 60, 90):
+        now = context.now + timedelta(seconds=seconds)
+        sample = NormalizedCircuitSample(
+            now,
+            "blower",
+            real_power=240,
+            source_updated_at_by_role=((SensorRole.REAL_POWER, now),),
+        )
+        result = processor.process(
+            [(blower, sample), (heat_pump, SimpleNamespace())],
+            replace(context, now=now),
+        )
+        streams = _state_update_values(result, "hvac_current_episode_by_stream")
+        assert not any(key.startswith("blower|") for key in streams)
+        if other_driver:
+            assert streams[f"heat_pump|{thermostat}|heating"][
+                "participant_signature"
+            ] == ["heat_pump"]
+
+
 def test_hvac_efficiency_tracks_multiple_thermostats_with_weather_context() -> None:
     from custom_components.circuitsetup_energy_analyzer.processors import (
         HvacEfficiencyProcessor,

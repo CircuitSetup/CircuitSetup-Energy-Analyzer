@@ -69,6 +69,7 @@ class HvacResponseEpisode:
     episode_kind: str = "setpoint_response"
     outdoor_temperature_minutes: float = 0.0
     model_version: int = _MODEL_VERSION
+    shared_furnace_meter: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +108,7 @@ def advance_episode(
     participant_signature: tuple[str, ...],
     supporting_blower_ids: tuple[str, ...],
     environmental_context: Mapping[str, Any],
+    shared_furnace_meter: bool = False,
 ) -> tuple[HvacResponseEpisode | None, HvacResponseEpisode | None]:
     actual = _finite_float(observation.actual_temperature_f)
     target = _finite_float(observation.target_temperature_f)
@@ -131,7 +133,7 @@ def advance_episode(
         preserved_target = True
     call_ended = (
         current is not None
-        and current.episode_kind == "thermostat_call"
+        and (current.episode_kind == "thermostat_call" or shared_furnace_meter)
         and (
             (bool(action) and action != current.mode)
             or (not action and not driver_active)
@@ -205,6 +207,7 @@ def advance_episode(
             temperature_entity_id=observation.temperature_entity_id,
             appliance_profile=_optional_text(appliance_profile),
             episode_kind=episode_kind,
+            shared_furnace_meter=shared_furnace_meter,
             outdoor_temperature_minutes=(
                 initial_active_minutes
                 if outdoor_temperature is not None
@@ -228,6 +231,7 @@ def advance_episode(
         or observation.temperature_entity_id != current.temperature_entity_id
         or circuit_id != current.circuit_id
         or appliance_profile != current.appliance_profile
+        or shared_furnace_meter != current.shared_furnace_meter
         or mode != current.mode
         or not math.isclose(target, current.target_temperature_f, abs_tol=0.01)
     ):
@@ -235,7 +239,8 @@ def advance_episode(
 
     previous_interval_active = current.inactive_since is None
     active_delta = (
-        _valid_duration(active_minutes_delta) if previous_interval_active else 0.0
+        _valid_duration(active_minutes_delta)
+        if previous_interval_active or shared_furnace_meter else 0.0
     )
     outdoor_temperature = _finite_float(
         environmental_context.get("outdoor_temperature_f")
@@ -286,6 +291,10 @@ def advance_episode(
                 abs_tol=1e-6,
             )
         )
+        if shared_furnace_meter and current.episode_kind == "setpoint_response":
+            complete = _target_reached(mode, actual=actual, target=target)
+        if shared_furnace_meter and not action:
+            complete = False
         return None, replace(
             updated,
             ended_at=now,
@@ -295,6 +304,7 @@ def advance_episode(
         )
     if (
         current.episode_kind == "setpoint_response"
+        and not shared_furnace_meter
         and _target_reached(mode, actual=actual, target=target)
     ):
         return None, replace(
@@ -611,6 +621,7 @@ def episode_from_dict(
                 raw.get("outdoor_temperature_minutes", 0.0)
             ),
             model_version=int(raw.get("model_version", 1)),
+            shared_furnace_meter=raw.get("shared_furnace_meter") is True,
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -687,7 +698,7 @@ def _exclude_episode(
 
 
 def _comparison_key(episode: HvacResponseEpisode) -> tuple[Any, ...]:
-    return (
+    key = (
         episode.circuit_id,
         episode.appliance_profile,
         episode.thermostat_entity_id,
@@ -696,6 +707,8 @@ def _comparison_key(episode: HvacResponseEpisode) -> tuple[Any, ...]:
         episode.participant_signature,
         episode.supporting_blower_ids,
     )
+    # Preserve persisted comparison tokens for dedicated meters.
+    return (*key, "shared_furnace_meter") if episode.shared_furnace_meter else key
 
 
 def response_comparison_token(episode: HvacResponseEpisode) -> str:
