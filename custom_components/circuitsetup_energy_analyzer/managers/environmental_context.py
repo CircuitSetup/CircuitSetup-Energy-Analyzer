@@ -379,14 +379,10 @@ class EnvironmentalContextManager:
                 reported = getattr(raw, "last_reported", None) or getattr(
                     raw, "last_updated", None
                 )
-                if value is not None and (
-                    not isfinite(value)
-                    or value < 0
-                    or (
-                        reported is not None
-                        and not timedelta(0) <= now - reported <= STALE_AFTER
-                    )
-                ):
+                if (
+                    reported is not None
+                    and not timedelta(0) <= now - reported <= STALE_AFTER
+                ) or (value is not None and (not isfinite(value) or value < 0)):
                     value = active = None
                 flow_readings[entity_id] = {
                     "active": active,

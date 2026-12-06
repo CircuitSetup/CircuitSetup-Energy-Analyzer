@@ -98,6 +98,23 @@ def test_opening_distinguishes_a_flow_pulse_from_sustained_water_use():
     assert "2 of 45 measured draw minutes" in transition[1]
 
 
+def test_compaction_preserves_wet_and_flow_evidence_within_the_run(monkeypatch):
+    monkeypatch.setattr(pump, "MAX_ROWS", 5)
+    state = {}
+    for minute in range(52):
+        result = sample(state, minute, minute < 46, flow=minute == 2, wet=minute == 2)
+    assert result[0] == "cleared"
+    assert "Wet during the incident: Basement leak contact." in result[1]
+    assert "Water flow was observed" in result[1]
+    assert len(state["incident"]["timeline"]) <= 5
+    # Evidence from the first incident cannot carry over into a second dry run.
+    for minute in range(52, 104):
+        result = sample(state, minute, minute < 98, flow=False)
+    assert result[0] == "cleared"
+    assert "Wet during the incident" not in result[1]
+    assert "Water flow was observed" not in result[1]
+
+
 def test_short_starts_then_sustained_draw_stay_in_one_incident():
     state = {}
     transitions = []

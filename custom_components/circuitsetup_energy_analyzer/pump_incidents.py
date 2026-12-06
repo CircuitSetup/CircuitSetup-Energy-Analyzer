@@ -211,6 +211,7 @@ def observe(
     if not active:
         if not pattern:
             state.pop("pending", None)
+            state.pop("pending_water", None)
             return None
         pending = state.setdefault("pending", [])
         # Capture the lead-up, including starts that occurred before the opening.
@@ -218,6 +219,18 @@ def observe(
         pending[:] = [item for item in pending if item["at"] >= earliest]
         if gap or running is None:
             pending.clear()
+            state.pop("pending_water", None)
+        # A brief wet contact or flow pulse can outlive its row in a long timeline.
+        water = state.setdefault("pending_water", {})
+        if flow is True:
+            water["flow_at"] = now
+        wet_at = water["wet_at"] = {
+            name: stamp for name, stamp in water.get("wet_at", {}).items()
+            if stamp >= earliest
+        }
+        for contact in contacts.values():
+            if contact["wet"]:
+                wet_at[contact["name"]] = now
         _append_row(pending, row)
         if sustained:
             kind = "sustained_draw"
@@ -263,13 +276,14 @@ def observe(
             "opened_at": now,
             "message": message,
             "timeline": [item for item in pending if item["at"] >= since],
-            "flow_seen": False,
-            "wet_contacts": [],
+            "flow_seen": water.get("flow_at") is not None and water["flow_at"] >= since,
+            "wet_contacts": [name for name, stamp in wet_at.items() if stamp >= since],
             "power_gap": False,
             "patterns": [kind],
             "draw_coverage": dict(coverage) if kind == "sustained_draw" else {},
         }
         state.pop("pending")
+        state.pop("pending_water")
         for item in incident["timeline"]:
             _update_evidence(incident, item)
         _update_evidence(incident, row)

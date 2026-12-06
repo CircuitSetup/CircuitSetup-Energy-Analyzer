@@ -1203,6 +1203,8 @@ def _hass_with_states(
             value = states.get(entity_id)
             if value is None:
                 return None
+            if isinstance(value, SimpleNamespace):
+                return value
             if isinstance(value, tuple):
                 state, changed_minutes, *rest = value
                 return SimpleNamespace(
@@ -1255,6 +1257,14 @@ async def test_pump_circuit_incident_delivers_only_open_and_clear(monkeypatch, p
             {"friendly_name": "Basement leak contact"},
         ),
     }
+    binary_flows = {
+        "binary_sensor.stale_flow": ("on", start - timedelta(hours=2)),
+        "binary_sensor.future_flow": ("off", start + timedelta(hours=2)),
+    }
+    for entity_id, (value, reported) in binary_flows.items():
+        states[entity_id] = SimpleNamespace(
+            state=value, attributes={}, last_reported=reported, last_updated=start
+        )
     coordinator = EnergyAnalyzerCoordinator(
         _hass_with_states(states, now=now),
         now_fn=lambda: now,
@@ -1271,7 +1281,8 @@ async def test_pump_circuit_incident_delivers_only_open_and_clear(monkeypatch, p
             CONF_WATER_FLOW_SENSOR_ENTITIES: [
                 "sensor.house_flow"
                 if profile in {"sump_pump", "pool_pump"}
-                else "sensor.flow"
+                else "sensor.flow",
+                *binary_flows,
             ],
             CONF_ADVANCED_SETTINGS: {
                 "pump": {
@@ -1334,6 +1345,11 @@ async def test_pump_circuit_incident_delivers_only_open_and_clear(monkeypatch, p
         assert any(
             row["flow_readings"]["sensor.flow"]["value"] == 1.5 for row in timeline
         )
+    if profile in {"water_pump", "well_pump"}:
+        for row in timeline:
+            assert all(
+                row["flow_readings"][key]["active"] is None for key in binary_flows
+            )
 
 
 def _learned_real_power_baselines(
