@@ -183,7 +183,9 @@ def build_nilm_assignment_model(
         active_power = _weighted_median(
             [record.plateau_w for record in weighted_plateau], weighted_plateau
         )
-        if not any(record.plateau_source == "trace" for record in plateau):
+        if not any(
+            record.plateau_source in {"trace", "residual_trace"} for record in plateau
+        ):
             power_source = "edge_derived_plateau"
     else:
         energy_power = [
@@ -1947,7 +1949,15 @@ def summarize_nilm_assignment_sessions(
                 * total_duration
                 / 3_600_000.0
             )
-        if total_duration > 0:
+        day_energy = _nilm_number(session.get("energy_today_kwh"))
+        if (
+            session.get("energy_local_day") == local_today.isoformat()
+            and session.get("energy_time_zone") == str(zone)
+            and day_energy is not None
+            and 0.0 <= day_energy <= session_energy
+        ):
+            energy_today += day_energy
+        elif total_duration > 0:
             energy_today += session_energy * (overlap_duration / total_duration)
     current_duration = None
     if open_session is not None:
@@ -4279,7 +4289,16 @@ class NilmEdgeDetector:
         )
 
     def process(self, sample: CircuitSample) -> list[NilmEdge]:
-        if sample.real_power is None:
+        if self._previous is not None:
+            if sample.timestamp <= self._previous.timestamp:
+                return []
+            if (
+                sample.real_power is not None
+                and isfinite(sample.real_power)
+                and not _real_power_observation_advanced(self._previous, sample)
+            ):
+                return []
+        if sample.real_power is None or not isfinite(sample.real_power):
             self._previous = None
             self._pending = None
             self._ramp_baseline = None
@@ -4620,6 +4639,18 @@ def _source_updated_at(sample: CircuitSample, role: SensorRole) -> datetime:
         if source_role is role or str(source_role) == role.value:
             return timestamp
     return sample.timestamp
+
+
+def _real_power_observation_advanced(
+    previous: CircuitSample, sample: CircuitSample
+) -> bool:
+    prior_legs = getattr(previous, "real_power_source_timestamps", ())
+    current_legs = getattr(sample, "real_power_source_timestamps", ())
+    if current_legs and len(prior_legs) == len(current_legs):
+        return any(new > old for old, new in zip(prior_legs, current_legs, strict=True))
+    prior = _recorded_source_updated_at(previous, SensorRole.REAL_POWER)
+    current = _recorded_source_updated_at(sample, SensorRole.REAL_POWER)
+    return prior is None or current is None or current > prior
 
 
 def _recorded_source_updated_at(
@@ -6683,7 +6714,10 @@ def _cluster_on_off_support(
         _distance, off_index, off_cluster = candidates[0]
         pairs = 0
         for member_index, on_edge in enumerate(
-            sorted(on_cluster.members, key=_nilm_cluster_edge_key)
+            sorted(
+                on_cluster.members,
+                key=lambda edge: (edge.timestamp, _nilm_cluster_edge_key(edge)),
+            )
         ):
             if (on_index, member_index) in used_edges:
                 continue
@@ -8229,7 +8263,7 @@ def _closed_nilm_session(
     )
     fallback_energy_kwh = round(
         (edge_derived_power_w * duration_seconds) / 3_600_000.0,
-        3,
+        6,
     )
     estimated_energy_kwh = (
         measured_energy_kwh

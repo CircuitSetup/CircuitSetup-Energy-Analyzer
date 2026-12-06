@@ -4405,6 +4405,7 @@ def test_nilm_virtual_live_values_require_consistent_component_runtime() -> None
     }
     state = AnalyzerState()
     coordinator = SimpleNamespace(
+        current_time=lambda: datetime(2026, 8, 2, 14, 0, tzinfo=UTC),
         data=state,
         circuit_configs=(),
         store_data=FeatureStoreData(
@@ -4511,6 +4512,7 @@ def test_nilm_virtual_naive_session_start_does_not_break_sibling() -> None:
     }
     state.nilm_reconciliation_by_circuit["mains"] = {"consistent": True}
     coordinator = SimpleNamespace(
+        current_time=lambda: datetime(2026, 8, 2, 14, 0, tzinfo=UTC),
         data=state,
         circuit_configs=(),
         store_data=FeatureStoreData(

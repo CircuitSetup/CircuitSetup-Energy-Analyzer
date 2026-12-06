@@ -5225,3 +5225,55 @@ async def test_reference_schema_2_metadata_survives_legacy_and_manual_reload() -
     assert reference["resolved_reference_settings"] == reference_evidence[
         "resolved_reference_settings"
     ]
+
+
+@pytest.mark.asyncio
+async def test_nilm_reference_link_updates_existing_threshold_from_legacy_alias() -> (
+    None
+):
+    controller, assignment = _helper_link_controller()
+    assignment.update(reference_on_threshold=20.0, reference_off_threshold=12.0)
+
+    linked = await controller.async_set_nilm_reference_link(
+        "mixed",
+        "assignment-load",
+        power_entity_id="sensor.load_power",
+        threshold_w=30.0,
+    )
+
+    assert linked["reference_on_threshold"] == 30.0
+    assert linked["reference_off_threshold"] == 30.0
+    assert linked["reference_threshold_w"] == 30.0
+
+
+@pytest.mark.asyncio
+async def test_signature_merge_keeps_assignment_ownership_of_both_fingerprints() -> (
+    None
+):
+    controller, assignment = _helper_link_controller()
+    source = {"signature_id": "source", "feedback_fingerprint": "load-fingerprint"}
+    target = {"signature_id": "target", "feedback_fingerprint": "target-fingerprint"}
+    controller._coordinator.store_data.nilm_signatures["mixed"] = [source, target]
+
+    await controller.async_merge_nilm_signatures("mixed", "source", "target")
+
+    assert (
+        controller.assignment_for_signature("mixed", "target-fingerprint") is assignment
+    )
+    assert (
+        controller.assignment_for_signature("mixed", "load-fingerprint") is assignment
+    )
+    assert target["assignment_id"] == assignment["assignment_id"]
+
+
+@pytest.mark.asyncio
+async def test_signature_merge_rejects_self_merge_before_mutating() -> None:
+    controller, _ = _helper_link_controller()
+    source = {"signature_id": "source", "feedback_fingerprint": "load-fingerprint"}
+    controller._coordinator.store_data.nilm_signatures["mixed"] = [source]
+    before = deepcopy(source)
+
+    with pytest.raises(ValueError, match="different"):
+        await controller.async_merge_nilm_signatures("mixed", "source", "source")
+
+    assert source == before

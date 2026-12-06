@@ -486,7 +486,7 @@ def test_panel_module_version_advances_combined_frontend() -> None:
         PANEL_MODULE_VERSION,
     )
 
-    assert PANEL_MODULE_VERSION == "20261205-1"
+    assert PANEL_MODULE_VERSION == "20261206-1"
 
 
 def test_nilm_finished_alert_exposes_completion_decisions() -> None:
@@ -2078,7 +2078,7 @@ def test_nilm_workspace_payload_includes_label_interval_actions_and_is_bounded()
     assert payload["virtual_appliances"][0]["estimated_power_w"] is None
     assert (
         payload["virtual_appliances"][0]["estimated_energy_kwh_today"]
-        == (payload["sessions"][0]["estimated_energy_kwh"])
+        == round(payload["sessions"][0]["estimated_energy_kwh"], 3)
     )
     assert payload["virtual_appliances"][0]["confidence"] == 0.9
     assert payload["virtual_appliances"][0]["model_status"] == "assigned"
@@ -6879,7 +6879,7 @@ def test_nilm_workspace_payload_validates_sensor_labels_against_predictions() ->
         "estimated_power_w": 817.5,
         "power_error_w": None,
         "measured_energy_kwh": None,
-        "estimated_energy_kwh": 0.341,
+        "estimated_energy_kwh": 0.340625,
         "energy_error_kwh": None,
     }
     assert validation["prediction_preview"][1] == {
@@ -9769,3 +9769,154 @@ def test_shared_alert_asks_for_meter_before_feedback(reverse):
         meters, alert_id=query["alert_id"][0], entry_id=query["entry_id"][0]
     )
     assert selected["actions"]["mark_expected"]["data"]["entry_id"] == "garage"
+
+
+@pytest.mark.parametrize("hours", [float("nan"), float("inf"), float("-inf"), True])
+def test_nilm_history_window_rejects_nonfinite_or_boolean_hours(hours: object) -> None:
+    from custom_components.circuitsetup_energy_analyzer.panel_nilm import (
+        DEFAULT_NILM_WORKSPACE_HISTORY_HOURS,
+        _nilm_workspace_history_window,
+    )
+
+    requested, start, end, targeted = _nilm_workspace_history_window(
+        hours=hours,
+        start=None,
+        end=None,
+    )
+
+    assert requested == DEFAULT_NILM_WORKSPACE_HISTORY_HOURS
+    assert (end - start).total_seconds() == requested * 3600
+    assert targeted is False
+
+
+def test_nilm_validation_counts_uncovered_predictions_as_unevaluated() -> None:
+    from custom_components.circuitsetup_energy_analyzer.panel_nilm import (
+        _nilm_validation_payload,
+    )
+
+    payload = _nilm_validation_payload(
+        [],
+        [
+            {
+                "session_id": "session-uncovered",
+                "assignment_id": "assignment-uncovered",
+                "start": "2026-06-06T14:00:00+00:00",
+                "end": "2026-06-06T14:30:00+00:00",
+            }
+        ],
+        [{"assignment_id": "assignment-uncovered"}],
+    )
+
+    assert payload["metrics"]["prediction_count"] == 1
+    assert payload["metrics"]["evaluable_prediction_count"] == 0
+    assert payload["metrics"]["unevaluated_prediction_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_async_nilm_workspace_preserves_live_runtime_and_reconciliation() -> None:
+    from custom_components.circuitsetup_energy_analyzer.panel_nilm import (
+        async_nilm_workspace_payload,
+    )
+
+    coordinator = _nilm_workspace_coordinator(
+        entry_id="entry-1", name="Mains", entity_id="sensor.mains_power",
+    )
+    coordinator.store_data.nilm_appliance_assignments_by_circuit = {
+        "mains": [{
+            "assignment_id": "pump", "display_name": "Pump",
+            "mains_circuit_id": "mains", "lifecycle_state": "assigned",
+        }],
+    }
+    coordinator.state.nilm_component_runtime_by_circuit = {
+        "mains": {"pump": {
+            "status": "on", "consistent": True, "estimated_power_w": 120.0,
+            "session_start": "2026-06-06T12:00:00+00:00", "session_id": "live",
+        }},
+    }
+    coordinator.state.nilm_reconciliation_by_circuit = {
+        "mains": {"consistent": True, "conflict": False},
+    }
+    hass = SimpleNamespace(async_add_executor_job=asyncio.to_thread)
+
+    payload = await async_nilm_workspace_payload(
+        hass, [coordinator], circuit_id="mains"
+    )
+
+    assert payload["virtual_appliances"][0]["is_running"] is True
+    assert payload["virtual_appliances"][0]["estimated_power_w"] == 120.0
+    assert payload["reconciliation"]["state"] == "consistent"
+
+
+@pytest.mark.parametrize("now,expected", [
+    (datetime(2026, 6, 6, 6, tzinfo=UTC), 0.1),
+    (datetime(2026, 6, 7, 6, tzinfo=UTC), 0.0),
+])
+def test_nilm_panel_energy_agrees_with_virtual_state_on_local_day(
+    now: datetime, expected: float,
+) -> None:
+    from custom_components.circuitsetup_energy_analyzer.nilm_virtual import (
+        nilm_virtual_appliance_states,
+    )
+    from custom_components.circuitsetup_energy_analyzer.panel_nilm import (
+        _nilm_virtual_appliances_for_assignments,
+    )
+
+    assignment = {
+        "assignment_id": "pump", "mains_circuit_id": "mains",
+        "lifecycle_state": "assigned", "session_ids": ["cross-midnight"],
+    }
+    sessions = [{
+        "session_id": "cross-midnight", "assignment_id": "pump",
+        "start": "2026-06-06T03:00:00+00:00",
+        "end": "2026-06-06T05:00:00+00:00",
+        "estimated_energy_kwh": 0.2,
+    }]
+    coordinator = SimpleNamespace(
+        current_time=lambda: now,
+        hass=SimpleNamespace(config=SimpleNamespace(time_zone="America/New_York")),
+        store_data=SimpleNamespace(
+            nilm_appliance_assignments_by_circuit={"mains": [assignment]},
+            nilm_session_history_by_circuit={"mains": sessions},
+        ),
+    )
+
+    panel = _nilm_virtual_appliances_for_assignments(
+        [assignment], sessions, [], coordinator=coordinator,
+    )[0]
+    entity = nilm_virtual_appliance_states(coordinator)[0]
+
+    assert panel["estimated_energy_kwh_today"] == expected
+    assert panel["estimated_energy_kwh_today"] == entity.estimated_energy_kwh_today
+
+
+@pytest.mark.asyncio
+async def test_async_nilm_workspace_preserves_sensitivity_and_known_load_overlays(
+) -> None:
+    from custom_components.circuitsetup_energy_analyzer.panel_nilm import (
+        async_nilm_workspace_payload,
+        nilm_workspace_payload,
+    )
+
+    coordinator = _nilm_workspace_coordinator(
+        entry_id="entry-1", name="Mains", entity_id="sensor.mains_power",
+    )
+    helper = _config("helper")
+    coordinator.circuit_configs = (*coordinator.circuit_configs, helper)
+    configs = {config.circuit_id: config for config in coordinator.circuit_configs}
+    coordinator.circuit_registry = SimpleNamespace(
+        config_for_circuit=configs.get, known_load_circuit_ids=frozenset({"helper"}),
+    )
+    coordinator.settings_controller = SimpleNamespace(
+        nilm_detection_sensitivity_for_circuit=lambda _: "quiet",
+        nilm_min_delta_w=lambda _: 250.0,
+    )
+    hass = SimpleNamespace(async_add_executor_job=asyncio.to_thread)
+
+    expected = nilm_workspace_payload([coordinator], circuit_id="mains")
+    actual = await async_nilm_workspace_payload(
+        hass, [coordinator], circuit_id="mains",
+    )
+
+    assert actual["sensitivity"] == expected["sensitivity"]
+    assert actual["known_load_overlays"] == expected["known_load_overlays"]
+    assert actual["known_load_overlays"]

@@ -41,7 +41,10 @@ def identify_estimated_load(
     typical_power_factor = _typical_power_factor(typical_watts, typical_va)
     voltage_class = _voltage_class(split_phase_type)
     has_enough_evidence = (
-        occurrence_count >= MIN_OCCURRENCES and confidence >= MIN_CONFIDENCE
+        _finite_float(median_delta_w) is not None
+        and occurrence_count >= MIN_OCCURRENCES
+        and _finite_float(confidence) is not None
+        and confidence >= MIN_CONFIDENCE
     )
     reactive_ratio = (
         typical_var / max(typical_watts, 1.0)

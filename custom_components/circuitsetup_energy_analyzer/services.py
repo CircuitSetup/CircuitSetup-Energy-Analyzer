@@ -1147,6 +1147,7 @@ async def _dispatch_service(hass: Any, service: str, data: dict[str, Any]) -> No
                 start=start_dt,
                 end=end_dt,
                 settings=settings,
+                power_unit=_nilm_reference_power_unit(hass, state_entity_id),
             )
             if not extracted.intervals:
                 raise HomeAssistantError(
@@ -1196,8 +1197,8 @@ async def _dispatch_service(hass: Any, service: str, data: dict[str, Any]) -> No
                         "appliance_id": data.get(ATTR_APPLIANCE_ID),
                         "mains_entity_id": data.get(ATTR_MAINS_ENTITY_ID),
                         "ground_truth_entity_id": state_entity_id,
-                        "validation_start": start_dt.isoformat(),
-                        "validation_end": end_dt.isoformat(),
+                        "validation_start": interval.validation_start.isoformat(),
+                        "validation_end": interval.validation_end.isoformat(),
                         "interval_id": _nilm_reference_interval_id(
                             circuit_id,
                             assignment_id,
@@ -2697,8 +2698,8 @@ def _nilm_reference_intervals_from_history(
         {
             ATTR_START: interval.start.isoformat(),
             ATTR_END: interval.end.isoformat(),
-            "validation_start": start_dt.isoformat(),
-            "validation_end": end_dt.isoformat(),
+            "validation_start": interval.validation_start.isoformat(),
+            "validation_end": interval.validation_end.isoformat(),
         }
         for interval in result.intervals
     ]
@@ -2797,7 +2798,9 @@ def _nilm_reference_extraction_from_history(
     start: datetime,
     end: datetime,
     settings: NilmReferenceExtractionSettings,
+    power_unit: str = "",
 ) -> Any:
+    default_factor = (_manual_power_unit(power_unit) or ("W", 1.0))[1]
     samples: list[tuple[datetime, object]] = []
     for state in _iter_history_states(rows):
         state_entity_id = str(_state_value(state, "entity_id") or "")
@@ -2805,7 +2808,12 @@ def _nilm_reference_extraction_from_history(
             continue
         timestamp = _state_timestamp(state)
         if timestamp is not None:
-            samples.append((timestamp, _state_value(state, "state")))
+            raw = _state_value(state, "state")
+            numeric = _float_or_none(raw)
+            if numeric is not None and not isinstance(raw, bool):
+                factor = _history_power_factor(state, default_factor)
+                raw = numeric * factor if factor is not None else None
+            samples.append((timestamp, raw))
     return extract_reference_intervals(samples, start=start, end=end, settings=settings)
 
 
@@ -2813,6 +2821,7 @@ def _nilm_reference_power_samples(
     rows: Any, entity_id: str, *, unit: str
 ) -> tuple[NilmPowerSample, ...]:
     samples: list[NilmPowerSample] = []
+    default_unit = _manual_power_unit(unit)
     for state in _iter_history_states(rows):
         state_entity_id = str(_state_value(state, "entity_id") or "")
         if state_entity_id and state_entity_id != entity_id:
@@ -2821,13 +2830,14 @@ def _nilm_reference_power_samples(
         if timestamp is None:
             continue
         value = _float_or_none(_state_value(state, "state"))
+        factor = _history_power_factor(state, default_unit[1] if default_unit else None)
+        watts = value * factor if value is not None and factor is not None else None
         samples.append(
             NilmPowerSample(
                 timestamp,
-                value,
+                watts,
                 entity_id,
-                "valid" if value is not None else "invalid",
-                unit,
+                "valid" if watts is not None else "invalid",
             )
         )
     return normalize_power_samples(samples)
@@ -2949,6 +2959,14 @@ def _manual_power_unit(unit: Any) -> tuple[str, float] | None:
     return None
 
 
+def _history_power_factor(state: Any, fallback: float | None) -> float | None:
+    attributes = _state_value(state, "attributes")
+    if isinstance(attributes, Mapping) and "unit_of_measurement" in attributes:
+        recorded = _manual_power_unit(attributes["unit_of_measurement"])
+        return recorded[1] if recorded else None
+    return fallback
+
+
 def _nilm_reference_power_unit(hass: Any, entity_id: str) -> str:
     get_state = getattr(getattr(hass, "states", None), "get", None)
     state = get_state(entity_id) if callable(get_state) else None
@@ -3063,11 +3081,14 @@ async def _async_manual_interval_evidence(
                 quality_flags.add(state_text)
                 continue
             value = _float_or_none(raw)
-            if value is None:
+            recorded_factor = _history_power_factor(state, factor)
+            if value is None or recorded_factor is None:
                 samples.append(NilmPowerSample(timestamp, None, entity_id, "invalid"))
                 quality_flags.add("invalid")
             else:
-                samples.append(NilmPowerSample(timestamp, value * factor, entity_id))
+                samples.append(
+                    NilmPowerSample(timestamp, value * recorded_factor, entity_id)
+                )
     normalized = normalize_power_samples(samples)
     source_ids = tuple(entity_id for entity_id, _ in sources)
     unavailable = not sources or not all(source_history_available.values())
@@ -3175,14 +3196,16 @@ async def _async_nilm_sensor_history_rows(
     recorder = _recorder_get_instance(hass)
     if history_helper is None or recorder is None:
         return []
+    # Numeric history can cross a change in the sensor's reporting unit.
+    omit_attributes = not entity_id.startswith("sensor.")
     job = partial(
         history_helper,
         hass,
         start,
         end_time=end,
         entity_ids=[entity_id],
-        minimal_response=True,
-        no_attributes=True,
+        minimal_response=omit_attributes,
+        no_attributes=omit_attributes,
         include_start_time_state=include_start_time_state,
     )
     try:

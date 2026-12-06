@@ -9764,3 +9764,21 @@ def _png_dimensions(path: Path) -> tuple[int, int]:
     data = path.read_bytes()
     assert data.startswith(b"\x89PNG\r\n\x1a\n"), f"{path} is not a PNG"
     return struct.unpack(">II", data[16:24])
+
+
+def test_nilm_session_formats_missing_measurements_without_inventing_zero() -> None:
+    _run_panel_node_script(
+        """
+const panel = new context.Panel();
+for (const missing of [null, undefined, "", true]) {
+  assert.equal(panel._nilmSessionDuration({
+    duration_seconds: missing,
+    start: "2026-06-06T12:00:00Z",
+    end: "2026-06-06T12:05:00Z",
+  }), "5m");
+  assert.equal(panel._formatNilmWatts(missing), "Unknown");
+}
+assert.equal(panel._nilmSessionDuration({ duration_seconds: 0 }), "0s");
+assert.equal(panel._formatNilmWatts(0), "0");
+"""
+    )

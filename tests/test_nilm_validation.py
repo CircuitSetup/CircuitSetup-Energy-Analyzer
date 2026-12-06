@@ -79,6 +79,22 @@ def test_one_second_overlap_is_not_a_match() -> None:
     assert result.false_negative_interval_ids == ("interval-1",)
 
 
+def test_zero_boundary_tolerance_only_accepts_exact_boundaries() -> None:
+    result = match_nilm_validation_intervals(
+        [
+            _session("exact", _timestamp(12), _timestamp(13)),
+            _session("late", _timestamp(12, 1), _timestamp(13)),
+        ],
+        [_interval("truth", _timestamp(12), _timestamp(13))],
+        circuit_id="mains",
+        policy=NilmValidationPolicy(
+            min_boundary_tolerance_seconds=0, max_boundary_tolerance_seconds=0
+        ),
+    )
+    assert [(m.session_id, m.score) for m in result.matches] == [("exact", 1)]
+    assert result.false_positive_session_ids == ("late",)
+
+
 def test_large_prediction_containing_short_truth_is_rejected() -> None:
     result = match_nilm_validation_intervals(
         [_session("session-1", _timestamp(10), _timestamp(14))],

@@ -461,7 +461,7 @@ def test_session_trace_quality_exposes_partial_and_measured_energy_sources() -> 
     assert partial.partial_energy_kwh == pytest.approx(0.018)
     assert partial.pre_context_coverage is False
     assert partial.trace_point_cap_truncated is True
-    assert partial.estimated_energy_kwh == pytest.approx(0.017)
+    assert partial.estimated_energy_kwh == pytest.approx(0.016667)
 
 
 def test_session_trace_recovers_after_cap_truncation_when_full_window_remains() -> None:

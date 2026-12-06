@@ -1128,6 +1128,7 @@ class NilmSampleProcessor:
                     available_helper_ids=available_helper_ids,
                     direct_helper_powers=direct_helper_powers,
                     signature_specs=signature_specs,
+                    time_zone=context.time_zone or "UTC",
                     )
                 )
                 if (
@@ -1149,6 +1150,7 @@ class NilmSampleProcessor:
                             available_helper_ids=available_helper_ids,
                             direct_helper_powers=direct_helper_powers,
                             signature_specs=signature_specs,
+                            time_zone=context.time_zone or "UTC",
                         )
                     )
                     completed_sessions.extend(followup_completed)
@@ -1997,6 +1999,7 @@ def reconcile_component_runtime(
     available_helper_ids: set[str] | frozenset[str] = frozenset(),
     direct_helper_powers: Mapping[str, Any] | None = None,
     signature_specs: Iterable[Mapping[str, Any]] = (),
+    time_zone: str = "UTC",
 ) -> tuple[
     dict[str, dict[str, Any]], dict[str, Any], list[dict[str, Any]], list[NilmEdge]
 ]:
@@ -2394,6 +2397,10 @@ def reconcile_component_runtime(
                 == before_sample.get(assignment_id, {}).get("session_id")
             ), None)
             target = closing_snapshot or next_runtime[assignment_id]
+            _update_runtime_day_energy(
+                target, before_sample.get(assignment_id, {}),
+                increment, timestamp, time_zone,
+            )
             target["energy_kwh"] = (
                 _finite_float(target.get("energy_kwh")) or 0.0
             ) + increment
@@ -3652,6 +3659,52 @@ def _matched_corroborating_links(
     ]
 
 
+def _update_runtime_day_energy(
+    target: dict[str, Any],
+    previous: Mapping[str, Any],
+    increment: float,
+    timestamp: datetime,
+    time_zone: str,
+) -> None:
+    """Split the accepted constant-power interval at local midnight in UTC."""
+    try:
+        zone = ZoneInfo(time_zone)
+    except (ValueError, ZoneInfoNotFoundError):
+        zone = ZoneInfo("UTC")
+    local_now = timestamp.astimezone(zone)
+    day = local_now.date().isoformat()
+    midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(
+        UTC
+    )
+    observed = _runtime_datetime(previous.get("last_observed"))
+    started = _runtime_datetime(previous.get("session_start"))
+    same_session = target.get("session_id") == previous.get("session_id")
+    energy = 0.0
+    if (
+        same_session
+        and previous.get("energy_local_day") == day
+        and previous.get("energy_time_zone") == str(zone)
+        and previous.get("energy_today_session_id") == previous.get("session_id")
+    ):
+        energy = max(_finite_float(previous.get("energy_today_kwh")) or 0.0, 0.0)
+    elif same_session and observed and started and observed > midnight:
+        # Legacy totals have no interval history; retain the existing prorated estimate.
+        duration = (observed - started).total_seconds()
+        if duration > 0:
+            overlap = max((observed - max(started, midnight)).total_seconds(), 0.0)
+            energy = max(_finite_float(previous.get("energy_kwh")) or 0.0, 0.0) * min(
+                overlap / duration, 1.0
+            )
+    if observed and timestamp > observed:
+        duration = (timestamp - observed).total_seconds()
+        overlap = max((timestamp - max(observed, midnight)).total_seconds(), 0.0)
+        energy += increment * min(overlap / duration, 1.0)
+    target["energy_time_zone"] = str(zone)
+    target["energy_today_session_id"] = target.get("session_id")
+    target["energy_local_day"] = day
+    target["energy_today_kwh"] = energy
+
+
 def _runtime_energy_increments(
     runtime: Mapping[str, Mapping[str, Any]],
     timestamp: datetime,
@@ -3729,6 +3782,12 @@ def _completed_runtime_session(
         "duration_seconds": duration_seconds,
         "median_power_w": canonical_power_w,
         "estimated_energy_kwh": _finite_float(runtime.get("energy_kwh")) or 0.0,
+        **{
+            key: runtime[key]
+            for key in ("energy_local_day", "energy_time_zone", "energy_today_kwh")
+            if key in runtime
+            and runtime.get("energy_today_session_id") == runtime.get("session_id")
+        },
         "overlap_count": 0,
         "ambiguous": False,
         "alternate_match_count": 0,

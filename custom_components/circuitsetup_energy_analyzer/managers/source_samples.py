@@ -121,6 +121,7 @@ class SourceSampleBuilder:
             source_updated_at_by_role=_merge_source_update_times(
                 (left_sample, right_sample)
             ),
+            real_power_source_timestamps=_real_power_source_times(leg_samples),
         )
         return suppress_inactive_stale_current_issues(
             config,
@@ -243,6 +244,7 @@ class SourceSampleBuilder:
                 "b",
             ),
             source_updated_at_by_role=_merge_source_update_times(samples),
+            real_power_source_timestamps=_real_power_source_times(samples),
         )
         return suppress_inactive_stale_current_issues(
             config,
@@ -392,6 +394,17 @@ def _sample_value_or_none(
     if value is None:
         return None
     return float(value)
+
+
+def _real_power_source_times(
+    samples: list[NormalizedCircuitSample] | tuple[NormalizedCircuitSample, ...],
+) -> tuple[datetime, ...]:
+    return tuple(
+        timestamp
+        for sample in samples
+        for role, timestamp in sample.source_updated_at_by_role
+        if role is SensorRole.REAL_POWER
+    )
 
 
 def _merge_source_update_times(

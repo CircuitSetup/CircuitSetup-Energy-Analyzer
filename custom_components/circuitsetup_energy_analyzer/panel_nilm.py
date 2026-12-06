@@ -45,6 +45,7 @@ from .nilm import (
     nilm_signature_is_assignable,
     pair_nilm_sessions_for_signatures,
     resolve_nilm_signature_fingerprint,
+    summarize_nilm_assignment_sessions,
 )
 from .nilm_interval_evidence import NilmReferenceExtractionSettings
 from .nilm_load_identification import MIN_CONFIDENCE, MIN_OCCURRENCES
@@ -53,6 +54,9 @@ from .nilm_validation import (
     nilm_validation_interval_id,
 )
 from .nilm_virtual import (
+    _nilm_now,
+    _nilm_time_zone,
+    _runtime_energy_today,
     nilm_live_runtime,
     nilm_model_status,
     nilm_reference_runtime,
@@ -321,6 +325,12 @@ def _nilm_workspace_read_snapshot(
     }
     live_states = getattr(getattr(coordinator, "hass", None), "states", None)
     get_state = getattr(live_states, "get", None)
+    reference_ids.update(
+        sensor.entity_id
+        for item in getattr(coordinator, "circuit_configs", ()) or ()
+        for sensor in getattr(item, "sensors", ()) or ()
+        if getattr(sensor, "entity_id", None)
+    )
     state_rows: dict[str, Any] = {}
     if callable(get_state):
         for entity_id in reference_ids:
@@ -355,11 +365,36 @@ def _nilm_workspace_read_snapshot(
         if isinstance(inventory, Mapping)
         else {}
     )
+    live_state = getattr(coordinator, "data", None) or getattr(
+        coordinator, "state", None
+    )
+    for name in ("nilm_component_runtime_by_circuit", "nilm_reconciliation_by_circuit"):
+        mapping = getattr(live_state, name, {})
+        setattr(snapshot_state, name, {
+            selected_circuit_id: _nilm_workspace_snapshot_value(
+                mapping.get(selected_circuit_id, {})
+            )
+        } if isinstance(mapping, Mapping) else {})
+    clock = getattr(coordinator, "current_time", None)
+    now = clock() if callable(clock) else datetime.now(UTC)
+    time_zone = _nilm_time_zone(coordinator)
+    configs = deepcopy(tuple(getattr(coordinator, "circuit_configs", ()) or ()))
+    configs_by_id = {item.circuit_id: item for item in configs}
+    registry = getattr(coordinator, "circuit_registry", None)
+    known_load_ids = frozenset(getattr(registry, "known_load_circuit_ids", ()) or ())
+    sensitivity = _nilm_workspace_sensitivity(coordinator, selected_circuit_id, [])
     return (
         SimpleNamespace(
+            current_time=lambda: now,
             entry_id=str(getattr(coordinator, "entry_id", "") or ""),
-            circuit_configs=deepcopy(
-                tuple(getattr(coordinator, "circuit_configs", ()) or ())
+            circuit_configs=configs,
+            circuit_registry=SimpleNamespace(
+                config_for_circuit=configs_by_id.get,
+                known_load_circuit_ids=known_load_ids,
+            ) if registry is not None else None,
+            settings_controller=SimpleNamespace(
+                nilm_detection_sensitivity_for_circuit=lambda _: sensitivity["current"],
+                nilm_min_delta_w=lambda _: sensitivity["effective_minimum_edge_w"],
             ),
             store_data=snapshot_store,
             state=snapshot_state,
@@ -370,7 +405,9 @@ def _nilm_workspace_read_snapshot(
                     )
                 )
             },
-            hass=SimpleNamespace(states=snapshot_states),
+            hass=SimpleNamespace(
+                states=snapshot_states, config=SimpleNamespace(time_zone=time_zone)
+            ),
             _nilm_reference_options_snapshot=deepcopy(
                 _nilm_reference_options(coordinator)
             ),
@@ -487,6 +524,7 @@ def _nilm_workspace_read_identity(
         for row in (get_state(entity_id) if callable(get_state) else None,)
     )
     state = getattr(coordinator, "state", None)
+    live_state = getattr(coordinator, "data", None) or state
     inventory = getattr(state, "nilm_unknown_loads_by_circuit", None)
     selected_inventory = (
         inventory.get(selected_circuit_id) if isinstance(inventory, Mapping) else None
@@ -506,6 +544,14 @@ def _nilm_workspace_read_identity(
         marker(getattr(store, "nilm_appliance_assignments_by_circuit", None)),
         marker(getattr(store, "nilm_known_load_attributions_by_circuit", None)),
         marker(getattr(state, "nilm_unknown_loads_by_circuit", None)),
+        marker(getattr(live_state, "nilm_component_runtime_by_circuit", None)),
+        marker(getattr(live_state, "nilm_reconciliation_by_circuit", None)),
+        _nilm_time_zone(coordinator),
+        _nilm_workspace_sensitivity(coordinator, config.circuit_id, []),
+        frozenset(getattr(
+            getattr(coordinator, "circuit_registry", None),
+            "known_load_circuit_ids", (),
+        ) or ()),
         marker(getattr(coordinator, "_nilm_unmatched_edges", None)),
         assignment_markers,
         (
@@ -3424,7 +3470,8 @@ def _nilm_virtual_appliances_for_assignments(
     *,
     coordinator: Any | None = None,
 ) -> list[dict[str, Any]]:
-    reference_date = _nilm_workspace_reference_date(edges, sessions)
+    now = _nilm_now(coordinator, edges, (), sessions)
+    time_zone = _nilm_time_zone(coordinator)
     entry_id = str(getattr(coordinator, "entry_id", "") or "")
     virtual_appliances = []
     for assignment in assignments:
@@ -3496,9 +3543,21 @@ def _nilm_virtual_appliances_for_assignments(
                     if live_available
                     else None
                 ),
-                "estimated_energy_kwh_today": _nilm_daily_energy(
-                    assignment_sessions,
-                    reference_date,
+                "estimated_energy_kwh_today": round(
+                    summarize_nilm_assignment_sessions(
+                        assignment,
+                        [
+                            session for session in assignment_sessions
+                            if session.get("end")
+                        ],
+                        now=now,
+                        time_zone=time_zone,
+                    )["estimated_energy_today_kwh"]
+                    + (
+                        _runtime_energy_today(runtime, now, time_zone)
+                        if live_available else 0.0
+                    ),
+                    6,
                 ),
                 "confidence": _clamped_float(
                     assignment.get("confidence"),
@@ -3765,7 +3824,11 @@ def _nilm_validation_payload(
     }
     matched_prediction_ids: set[str] = set()
     evaluable_prediction_ids: set[str] = set()
-    unevaluated_prediction_ids: set[str] = set()
+    unevaluated_prediction_ids = {
+        str(session.get("session_id") or "").strip()
+        for session in predictions
+        if str(session.get("session_id") or "").strip()
+    }
     matched_sessions_by_interval_id: dict[str, dict[str, Any]] = {}
     matches_by_interval_id = {}
     for assignment_id, assignment in assignment_by_id.items():
@@ -3798,7 +3861,6 @@ def _nilm_validation_payload(
             match.session_id for match in result.matches
         )
         evaluable_prediction_ids.update(result.false_positive_session_ids)
-        unevaluated_prediction_ids.update(result.unevaluated_session_ids)
         sessions_by_id = {
             str(session.get("session_id") or "").strip(): session
             for session in assignment_sessions
@@ -3872,6 +3934,7 @@ def _nilm_validation_payload(
     )
     matched_prediction_count = len({value for value in matched_prediction_ids if value})
     prediction_count = len(predictions)
+    unevaluated_prediction_ids.difference_update(evaluable_prediction_ids)
     ground_truth_count = len(ground_truth_intervals)
     return {
         "metrics": {
@@ -3975,37 +4038,6 @@ def _nilm_session_last_seen(session: Mapping[str, Any] | None) -> str | None:
         return None
     seen = _nilm_session_seen_datetime(session)
     return seen.isoformat() if seen else None
-
-
-def _nilm_workspace_reference_date(
-    edges: list[NilmEdge],
-    sessions: list[dict[str, Any]],
-) -> Any:
-    latest_edge = max((edge.timestamp for edge in edges), default=None)
-    if latest_edge is not None:
-        return latest_edge.date()
-    latest_session = _latest_nilm_session(sessions)
-    seen = _nilm_session_seen_datetime(latest_session) if latest_session else None
-    return seen.date() if seen else None
-
-
-def _nilm_daily_energy(
-    sessions: list[dict[str, Any]],
-    reference_date: Any,
-) -> float:
-    if reference_date is None:
-        return 0.0
-    return round(
-        sum(
-            _clamped_float(session.get("estimated_energy_kwh"), default=0.0)
-            for session in sessions
-            if (
-                (start := _datetime_from_iso(session.get("start"))) is not None
-                and start.date() == reference_date
-            )
-        ),
-        3,
-    )
 
 
 def _round_float(value: Any) -> float:
@@ -5441,7 +5473,7 @@ def _bounded_float(
         number = float(value)
     except (TypeError, ValueError):
         return default
-    if number <= 0:
+    if isinstance(value, bool) or not math.isfinite(number) or number <= 0:
         return default
     return min(number, upper)
 

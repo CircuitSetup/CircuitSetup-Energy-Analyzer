@@ -38,7 +38,7 @@ NILM_SESSION_HISTORY_COUNT_MAX = 1_000_000
 _NILM_SESSION_HISTORY_TIMESTAMP_LATEST = (
     datetime.max - timedelta(days=30)
 ).replace(tzinfo=UTC)
-_NILM_SESSION_HISTORY_MAX_ROW_FIELDS = 43
+_NILM_SESSION_HISTORY_MAX_ROW_FIELDS = 46
 _NILM_SESSION_HISTORY_MAX_UNKNOWN_FIELDS = (
     NILM_SESSION_HISTORY_MAX_ITEMS_PER_CIRCUIT * 64
 )
@@ -53,6 +53,8 @@ _NILM_SESSION_HISTORY_ROW_TEXT_FIELDS = (
     "assignment_id",
     "energy_source",
     "confidence_kind",
+    "energy_local_day",
+    "energy_time_zone",
 )
 _NILM_SESSION_HISTORY_ROW_TIMESTAMP_FIELDS = (
     "start",
@@ -61,6 +63,7 @@ _NILM_SESSION_HISTORY_ROW_TIMESTAMP_FIELDS = (
     "trace_ended_at",
 )
 _NILM_SESSION_HISTORY_ROW_NUMBER_FIELDS = (
+    "energy_today_kwh",
     "duration_seconds",
     "median_power_w",
     "estimated_energy_kwh",
@@ -128,6 +131,9 @@ _NILM_SESSION_HISTORY_ENERGY_SOURCES = frozenset(
 )
 _NILM_SESSION_HISTORY_LEGACY_ENERGY_FIELD = "energy_kwh"
 _NILM_SESSION_HISTORY_ROW_OUTPUT_FIELDS = (
+    "energy_local_day",
+    "energy_time_zone",
+    "energy_today_kwh",
     "session_id",
     "mains_circuit_id",
     "signature_fingerprint",
@@ -686,6 +692,8 @@ def _canonical_nilm_session_history_row(
         ("assignment_id", None, True),
         ("energy_source", None, False),
         ("confidence_kind", None, False),
+        ("energy_local_day", None, False),
+        ("energy_time_zone", None, False),
     ):
         value = values[key]
         if value is _NILM_SESSION_HISTORY_MISSING:
@@ -1147,7 +1155,11 @@ def _coverage_for_supplied_sessions(
 def estimate_unknown_load(signature: NilmSignature) -> dict[str, Any]:
     """Return a conservative user-facing estimate for an unknown NILM signature."""
 
-    evidence_strength = signature.evidence_strength or signature.confidence
+    evidence_strength = (
+        signature.evidence_strength
+        if signature.evidence_strength is not None
+        else signature.confidence
+    )
     identification = identify_estimated_load(
         median_delta_w=signature.median_delta_w,
         median_delta_var=signature.median_delta_var,
@@ -1252,6 +1264,13 @@ def build_unknown_load_inventory(
         for component in components
     ]
     loads.sort(key=lambda load: str(load["component_id"]))
+    observed = _edge_observation_started_at(loads)
+    if not session_list:
+        for load in loads:
+            _add_edge_window_metadata(
+                load, windows, observed, existing_state or {},
+                list(allocation.edges_by_component[load["component_id"]]),
+            )
     active_count = sum(1 for load in loads if load["running_state"] == "probably_on")
     ambiguous_count = sum(
         1 for load in loads if load["separation_status"] == "ambiguous"
@@ -1317,9 +1336,6 @@ def build_unknown_load_inventory(
             )
             inventory["estimate_provenance"] = "retained_session_history"
     else:
-        observed = _edge_observation_started_at(loads)
-        for load in loads:
-            _add_edge_window_metadata(load, windows, observed, existing_state or {})
         inventory.update(
             {
                 "observation_started_at": _observation_started_at(
@@ -2915,12 +2931,21 @@ def _add_edge_window_metadata(
     windows: Mapping[str, tuple[datetime, datetime, float]],
     observed: datetime | None,
     existing_state: Mapping[str, Any],
+    edges: list[NilmEdge],
 ) -> None:
     """Keep edge-only callers schema-compatible without claiming retained history."""
 
     ambiguous = load.get("separation_status") == "ambiguous"
     status = "ambiguous" if ambiguous else "partial_history"
-    included = int(load.get("matched_on_edge_count") or 0)
+    included_by_window: dict[str, int] = {}
+    for name, (start, end, _) in windows.items():
+        window_runtime = _runtime_state(edges, end, window_start=start)
+        runtime = 0.0 if ambiguous else window_runtime[0]
+        included_by_window[name] = 0 if ambiguous else window_runtime[4]
+        load[f"runtime_{name}_minutes"] = runtime
+        load[f"estimated_energy_{name}_kwh"] = _estimated_kwh(
+            float(load["typical_watts"]), runtime
+        )
     load["runtime_windows"] = {
         name: {
             "requested_start": start.isoformat(),
@@ -2937,7 +2962,7 @@ def _add_edge_window_metadata(
             ),
             "nominal_days": round(nominal_days, 3),
             "estimate_status": status,
-            "included_session_count": included,
+            "included_session_count": included_by_window[name],
             "excluded_session_count": 0,
         }
         for name, (start, end, nominal_days) in windows.items()
@@ -3109,7 +3134,7 @@ def _unknown_component_payload(
     matching_edges = list(allocation.edges_by_component[component.component_id])
     first_seen = min((edge.timestamp for edge in matching_edges), default=None)
     last_seen = max((edge.timestamp for edge in matching_edges), default=None)
-    runtime_minutes, running_state, last_start, last_stop = _runtime_state(
+    runtime_minutes, running_state, last_start, last_stop, _ = _runtime_state(
         matching_edges,
         now,
     )
@@ -3131,12 +3156,15 @@ def _unknown_component_payload(
 
     return {
         **estimate,
+        **{
+            key: existing_load[key]
+            for key in ("user_label", "labels")
+            if key in existing_load
+        },
         "component_id": component.component_id,
         "component_fingerprint": component.component_fingerprint,
         "on_signature_id": component.on_signature.signature_id,
-        "on_signature_fingerprint": nilm_signature_fingerprint(
-            component.on_signature
-        ),
+        "on_signature_fingerprint": nilm_signature_fingerprint(component.on_signature),
         "off_signature_id": (
             component.off_signature.signature_id
             if component.off_signature is not None
@@ -3149,9 +3177,7 @@ def _unknown_component_payload(
         ),
         "signature_pair_status": component.pair_status,
         "signature_pair_score": (
-            round(component.pair_score, 3)
-            if component.pair_score is not None
-            else None
+            round(component.pair_score, 3) if component.pair_score is not None else None
         ),
         "alternate_signature_pair_count": component.alternate_pair_count,
         "matched_on_edge_count": allocation.matched_on_count_by_component[
@@ -3171,8 +3197,10 @@ def _unknown_component_payload(
         "running_state": running_state,
         "last_start": last_start.isoformat() if last_start else None,
         "last_stop": last_stop.isoformat() if last_stop else None,
-        "current_runtime_minutes": runtime_minutes
-        if running_state == "probably_on"
+        "current_runtime_minutes": round(
+            max((now - last_start).total_seconds() / 60.0, 0.0), 3
+        )
+        if running_state == "probably_on" and last_start is not None
         else 0.0,
         "runtime_today_minutes": runtime_minutes,
         "runtime_7_days_minutes": runtime_minutes,
@@ -3213,33 +3241,49 @@ def _component_evidence(
 def _runtime_state(
     edges: list[NilmEdge],
     now: datetime,
-) -> tuple[float, str, datetime | None, datetime | None]:
+    *,
+    window_start: datetime | None = None,
+) -> tuple[float, str, datetime | None, datetime | None, int]:
     running = False
     last_start: datetime | None = None
     last_stop: datetime | None = None
     runtime_minutes = 0.0
+    included_sessions = 0
 
     for edge in edges:
+        if edge.timestamp > now:
+            continue
         if edge.direction == "on" and not running:
             running = True
             last_start = edge.timestamp
             continue
         if edge.direction == "off" and running and last_start is not None:
+            if edge.timestamp > max(last_start, window_start or last_start):
+                included_sessions += 1
             runtime_minutes += max(
                 0.0,
-                (edge.timestamp - last_start).total_seconds() / 60.0,
+                (
+                    edge.timestamp - max(last_start, window_start or last_start)
+                ).total_seconds()
+                / 60.0,
             )
             running = False
             last_stop = edge.timestamp
 
     if running and last_start is not None:
-        runtime_minutes += max(0.0, (now - last_start).total_seconds() / 60.0)
+        if now > max(last_start, window_start or last_start):
+            included_sessions += 1
+        runtime_minutes += max(
+            0.0,
+            (now - max(last_start, window_start or last_start)).total_seconds() / 60.0,
+        )
 
     return (
         round(runtime_minutes, 3),
         "probably_on" if running else "probably_off",
         last_start,
         last_stop,
+        included_sessions,
     )
 
 
@@ -3412,7 +3456,11 @@ def _evidence(
     evidence_reason: str,
     has_enough_evidence: bool,
 ) -> list[str]:
-    evidence_strength = signature.evidence_strength or signature.confidence
+    evidence_strength = (
+        signature.evidence_strength
+        if signature.evidence_strength is not None
+        else signature.confidence
+    )
     measurements = [f"Typical median change is {typical_watts:.1f} W"]
     if typical_var is not None:
         measurements.append(f"{typical_var:.1f} VAR")

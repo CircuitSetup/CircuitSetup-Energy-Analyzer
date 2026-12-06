@@ -344,9 +344,11 @@ def _temporal_match(
         or end_error > tolerance
     ):
         return None
-    start_score = max(0.0, 1.0 - (start_error / tolerance))
-    end_score = max(0.0, 1.0 - (end_error / tolerance))
-    score = (0.70 * iou) + (0.30 * ((start_score + end_score) / 2.0))
+    # A zero tolerance admits only exact boundaries through the gate above.
+    boundary_score = (
+        1.0 - (start_error + end_error) / (2 * tolerance) if tolerance else 1.0
+    )
+    score = (0.70 * iou) + (0.30 * boundary_score)
     return NilmTemporalMatch(
         session_id=session.stable_id,
         interval_id=interval.stable_id,

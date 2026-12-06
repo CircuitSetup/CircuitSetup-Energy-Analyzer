@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .appliance_metadata import existing_area_names_for_hass, suggested_area_for_profile
 from .const import DOMAIN
@@ -534,7 +535,11 @@ def _nilm_virtual_appliance_state(
         estimated_power_w=live_power,
         estimated_energy_kwh_today=round(
             session_summary["estimated_energy_today_kwh"]
-            + (_clamped_float(runtime.get("energy_kwh")) if live_available else 0.0),
+            + (
+                _runtime_energy_today(runtime, now, time_zone)
+                if live_available
+                else 0.0
+            ),
             6,
         ),
         confidence=_clamped_float(feedback_evidence_score, upper=1.0),
@@ -779,6 +784,51 @@ def _runtime_start(runtime: Mapping[str, Any]) -> datetime | None:
     return started if started.tzinfo is not None else None
 
 
+def _runtime_energy_today(
+    runtime: Mapping[str, Any], now: datetime, time_zone: str
+) -> float:
+    """Use interval-accounted day energy, prorating legacy session totals."""
+    if runtime.get("status") != "on":
+        return 0.0
+    try:
+        zone = ZoneInfo(time_zone)
+    except (ValueError, ZoneInfoNotFoundError):
+        zone = ZoneInfo("UTC")
+    local_now = now.astimezone(zone)
+    if (
+        runtime.get("energy_local_day") == local_now.date().isoformat()
+        and runtime.get("energy_time_zone") == str(zone)
+        and runtime.get("energy_today_session_id") == runtime.get("session_id")
+    ):
+        daily = _optional_nonnegative_float(runtime.get("energy_today_kwh"))
+        if daily is not None:
+            return daily
+    energy = _clamped_float(runtime.get("energy_kwh"))
+    started = _runtime_start(runtime)
+    if started is None:
+        return 0.0
+    start_today = local_now.replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ).astimezone(UTC)
+    try:
+        observed = datetime.fromisoformat(str(runtime.get("last_observed")))
+    except (ValueError, TypeError):
+        observed = now
+    if observed.tzinfo is None:
+        observed = observed.replace(tzinfo=UTC)
+    observed = min(observed.astimezone(UTC), now.astimezone(UTC))
+    duration = (observed - started.astimezone(UTC)).total_seconds()
+    if duration <= 0:
+        return 0.0
+    overlap = max(
+        (
+            observed - max(started.astimezone(UTC), start_today)
+        ).total_seconds(),
+        0.0,
+    )
+    return energy * min(overlap / duration, 1.0)
+
+
 def _runtime_duration_seconds(
     runtime: Mapping[str, Any], now: datetime
 ) -> float | None:
@@ -878,9 +928,10 @@ def _session_payload_seen(session: Mapping[str, Any] | None) -> datetime | None:
         return None
     for value in (session.get("end"), session.get("start")):
         if isinstance(value, datetime):
-            return value
+            return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
         try:
-            return datetime.fromisoformat(str(value))
+            parsed = datetime.fromisoformat(str(value))
+            return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
         except (TypeError, ValueError):
             continue
     return None
