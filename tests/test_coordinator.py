@@ -1233,7 +1233,10 @@ def _completed_learning_events(
 
 
 @pytest.mark.asyncio
-async def test_pump_circuit_incident_delivers_only_open_and_clear(monkeypatch):
+@pytest.mark.parametrize(
+    "profile", ["water_pump", "well_pump", "sump_pump", "pool_pump"]
+)
+async def test_pump_circuit_incident_delivers_only_open_and_clear(monkeypatch, profile):
     from custom_components.circuitsetup_energy_analyzer.appliance_detail import (
         appliance_detail_for_circuit,
     )
@@ -1260,22 +1263,45 @@ async def test_pump_circuit_incident_delivers_only_open_and_clear(monkeypatch):
                 {
                     "circuit_id": "pump",
                     "name": "Well pump",
-                    "appliance_profile": "water_pump",
+                    "appliance_profile": profile,
                     "mode": "single_phase",
                     "sensors": [{"entity_id": "sensor.pump_w", "role": "real_power"}],
                 }
             ],
-            CONF_WATER_FLOW_SENSOR_ENTITIES: ["sensor.flow"],
+            CONF_WATER_FLOW_SENSOR_ENTITIES: [
+                "sensor.house_flow"
+                if profile in {"sump_pump", "pool_pump"}
+                else "sensor.flow"
+            ],
             CONF_ADVANCED_SETTINGS: {
-                "pump": {"linked_leak_contacts": ["binary_sensor.basement"]}
+                "pump": {
+                    "linked_leak_contacts": ["binary_sensor.basement"],
+                    "linked_flow_sensor_entities": (
+                        ["sensor.flow"] if profile == "sump_pump" else []
+                    ),
+                }
             },
         },
     )
+    for cycle in range(16):
+        began = start - timedelta(days=2) + timedelta(minutes=cycle * 35)
+        coordinator.store_data.events.extend(
+            [
+                CircuitEvent(began, "pump", EventType.START),
+                CircuitEvent(
+                    began + timedelta(minutes=10),
+                    "pump",
+                    EventType.STOP,
+                    features={"operating_running_lower_w": 740.0},
+                ),
+            ]
+        )
     notify = AsyncMock()
     monkeypatch.setattr(notifications_module, "async_create_alert_notification", notify)
     for minute in range(60):
         now = start + timedelta(minutes=minute)
         states["sensor.pump_w"] = 155 if 1 <= minute < 52 else 0
+        states["sensor.house_flow"] = 9
         if minute == 50:
             states["sensor.flow"] = (1.5, 0, {"unit_of_measurement": "gal/min"})
         coordinator.hass.states = _hass_with_states(states, now=now).states
@@ -1293,11 +1319,21 @@ async def test_pump_circuit_incident_delivers_only_open_and_clear(monkeypatch):
         "Water flow is unavailable. Basement leak contact is dry."
         in delivered[0].message
     )
-    assert "Water flow was observed" in delivered[1].message
+    assert ("Water flow was observed" in delivered[1].message) is (
+        profile != "pool_pump"
+    )
+    assert "typically runs for 10 min" in delivered[0].message
+    assert "below this pump circuit's learned running range" in delivered[0].message
+    assert "740 W" in delivered[0].message
     detail = appliance_detail_for_circuit(coordinator, "pump").as_dict()
     timeline = detail["pump_incidents"][0]["timeline"]
     assert [row["phase"] for row in timeline if "phase" in row] == ["opened", "cleared"]
-    assert any(row["flow_readings"]["sensor.flow"]["value"] == 1.5 for row in timeline)
+    if profile == "pool_pump":
+        assert all(row["flow"] is None and not row["flow_readings"] for row in timeline)
+    else:
+        assert any(
+            row["flow_readings"]["sensor.flow"]["value"] == 1.5 for row in timeline
+        )
 
 
 def _learned_real_power_baselines(

@@ -5,15 +5,51 @@ from __future__ import annotations
 from math import isfinite
 from typing import Any
 
+from .models import BaselineStats
 from .normalize import STALE_AFTER
 
-SUSTAINED_SECONDS = 45 * 60
-SHORT_SECONDS = 2 * 60
 START_WINDOW = 15 * 60
 SHORT_STARTS = 4
 CLEAR_SECONDS = 5 * 60
 ROW_PERIOD = 5 * 60
 MAX_ROWS = 96
+
+
+def learned_pattern(
+    duration: BaselineStats | None,
+    interval: BaselineStats | None,
+    *,
+    minimum_cycles: int,
+    lower_power: BaselineStats | None = None,
+) -> dict | None:
+    """Convert this pump's completed-cycle statistics to incident criteria."""
+    if (
+        duration is None
+        or duration.sample_count < minimum_cycles
+        or duration.median <= 0
+    ):
+        return None
+    pattern = {
+        "run_samples": duration.sample_count,
+        "typical_run_s": duration.median,
+        "long_run_s": duration.p90 + max(duration.median / 2, 3 * duration.mad),
+        "short_run_s": duration.p10,
+    }
+    if interval and interval.sample_count >= minimum_cycles - 1 and interval.p10 > 0:
+        pattern.update(
+            interval_samples=interval.sample_count,
+            typical_interval_s=interval.median,
+            fast_interval_s=interval.p10 / 2,
+        )
+    if lower_power and lower_power.sample_count >= minimum_cycles:
+        pattern["lower_running_w"] = lower_power.p10
+    return pattern
+
+
+def _minutes(seconds: float) -> str:
+    if seconds < 60:
+        return f"{seconds:.0f} s"
+    return f"{seconds / 60:.1f}".removesuffix(".0") + " min"
 
 
 def context_message(flow: bool | None, contacts: dict) -> str:
@@ -49,7 +85,8 @@ def _append_row(rows: list, row: dict, *, force: bool = False) -> None:
     # Preserve the start and notification marker when a long timeline fills up.
     if len(rows) > MAX_ROWS:
         index = next(
-            i for i, item in enumerate(rows)
+            i
+            for i, item in enumerate(rows)
             if i and "phase" not in item and "pattern" not in item
         )
         removed = rows.pop(index)
@@ -61,6 +98,9 @@ def _append_row(rows: list, row: dict, *, force: bool = False) -> None:
 def observe(
     state: dict[str, Any],
     *,
+    pattern: dict | None,
+    transition_at: float | None,
+    settled: bool = True,
     now: float,
     power_at: float | None,
     watts: float | None,
@@ -75,6 +115,10 @@ def observe(
     last_power_at = state.get("power_at")
     if power_at is not None and last_power_at is not None and power_at < last_power_at:
         return None
+    incident = state.get("incident", {})
+    active = incident.get("status") == "open"
+    if active:
+        pattern = incident.get("baseline")
     max_gap = STALE_AFTER.total_seconds()
     measured = (
         watts is not None
@@ -101,7 +145,7 @@ def observe(
     if gap or running is None:
         state.pop("since", None)
         state["starts"] = []
-        state["short_runs"] = []
+        state["completed_runs"] = []
         state["observed_start"] = False
         state["quiet_since"] = now
     if measured:
@@ -109,22 +153,44 @@ def observe(
     starts = state["starts"] = [
         t for t in state.get("starts", []) if now - t < START_WINDOW
     ]
-    shorts = state["short_runs"] = [
-        pair for pair in state.get("short_runs", []) if now - pair[0] < START_WINDOW
-    ]
+    completed = state.setdefault("completed_runs", [])
+    fast_cycle = False
     if running is not None and (running != previous or "since" not in state):
-        if running and previous is False:
-            starts.append(power_at)
+        # Historical cycles use the start of the classifier's confirmed dwell.
+        confirmed = (
+            previous is not None
+            and transition_at is not None
+            and state.get("since", transition_at) <= transition_at <= power_at
+        )
+        boundary = transition_at if confirmed else power_at
+        if not confirmed:
+            completed.clear()
+        if running and confirmed:
+            starts.append(boundary)
         if (
             running is False
             and previous is True
             and state.get("observed_start")
-            and 0 < power_at - state["since"] <= SHORT_SECONDS
+            and confirmed
+            and boundary > state["since"]
         ):
-            shorts.append([state["since"], power_at])
-            state["quiet_since"] = power_at
-        state["observed_start"] = running is True and previous is False
-        state["since"] = power_at
+            completed.append([state["since"], boundary])
+            del completed[:-SHORT_STARTS]
+            if pattern and boundary - state["since"] <= pattern["short_run_s"]:
+                state["quiet_since"] = boundary
+            if (
+                pattern
+                and "fast_interval_s" in pattern
+                and len(completed) == SHORT_STARTS
+            ):
+                fast_cycle = all(
+                    stop - start <= pattern["short_run_s"] for start, stop in completed
+                ) and all(
+                    second[0] - first[0] <= pattern["fast_interval_s"]
+                    for first, second in zip(completed, completed[1:], strict=False)
+                )
+        state["observed_start"] = running is True and confirmed
+        state["since"] = boundary
     state.update(seen_at=now, running=running, flow=flow)
     elapsed = power_at - state["since"] if running is not None else 0
     row = {
@@ -136,37 +202,53 @@ def observe(
         "contacts": contacts,
         "starts": len(starts),
     }
-    incident = state.get("incident", {})
-    active = incident.get("status") == "open"
+    sustained = (
+        settled
+        and running is True
+        and pattern is not None
+        and elapsed >= pattern["long_run_s"]
+    )
     if not active:
+        if not pattern:
+            state.pop("pending", None)
+            return None
         pending = state.setdefault("pending", [])
         # Capture the lead-up, including starts that occurred before the opening.
-        pending[:] = [
-            item
-            for item in pending
-            if now - item["at"] <= SUSTAINED_SECONDS + ROW_PERIOD
-        ]
+        earliest = min(state.get("since", now), completed[0][0] if completed else now)
+        pending[:] = [item for item in pending if item["at"] >= earliest]
         if gap or running is None:
             pending.clear()
         _append_row(pending, row)
-        if running and elapsed >= SUSTAINED_SECONDS:
+        if sustained:
             kind = "sustained_draw"
             since = state["since"]
-            description = (
-                f"Pump circuit draw has persisted for {int(elapsed // 60)} minutes."
+            duration = (
+                f"{int(elapsed // 60)} minutes" if elapsed >= 60 else _minutes(elapsed)
             )
-        elif len(shorts) >= SHORT_STARTS:
+            description = f"Pump circuit draw has persisted for {duration}."
+        elif fast_cycle:
             kind = "short_cycling"
-            since = shorts[0][0]
-            description = (
-                f"{len(shorts)} short circuit starts completed within 15 minutes."
-            )
+            since = completed[0][0]
+            duration = _minutes(completed[-1][1] - since)
+            description = f"{len(completed)} short starts completed in {duration}."
         else:
             return None
         message = f"{description} {context_message(flow, contacts)}"
+        message += f" This pump typically runs for {_minutes(pattern['typical_run_s'])}"
+        if "typical_interval_s" in pattern:
+            message += (
+                f" and typically starts every {_minutes(pattern['typical_interval_s'])}"
+            )
+        message += "."
         if watts is not None:
             message += f" Circuit power reads {watts:.0f} W."
         if kind == "sustained_draw":
+            lower_w = pattern.get("lower_running_w")
+            if lower_w is not None and watts < lower_w:
+                message += (
+                    f" This reading is below this pump circuit's learned running range"
+                    f" (lower reference {lower_w:.0f} W)."
+                )
             message += _flow_duration_message(coverage)
             message += " Check whether another load shares this circuit."
         if incident:
@@ -175,6 +257,7 @@ def observe(
             del history[:-5]
         incident = state["incident"] = {
             "status": "open",
+            "baseline": dict(pattern),
             "kind": kind,
             "since": since,
             "opened_at": now,
@@ -196,24 +279,29 @@ def observe(
         return "opened", message
 
     patterns = incident["patterns"]
-    if running and elapsed >= SUSTAINED_SECONDS and "sustained_draw" not in patterns:
+    if sustained and "sustained_draw" not in patterns:
         row["pattern"] = "sustained_draw"
         incident["draw_coverage"] = dict(coverage)
     else:
         totals = incident["draw_coverage"]
         totals[flow_key] = totals.get(flow_key, 0) + draw_seconds
-        if len(shorts) >= SHORT_STARTS and "short_cycling" not in patterns:
+        if fast_cycle and "short_cycling" not in patterns:
             row["pattern"] = "short_cycling"
     if "pattern" in row:
         patterns.append(row["pattern"])
     _append_row(incident["timeline"], row, force=bool(gap) or "pattern" in row)
     _update_evidence(incident, row)
     incident["power_gap"] |= bool(gap)
-    quiet = now - state.get("quiet_since", now) >= START_WINDOW
+    # Previously saved incidents used a 15-minute quiet period.
+    quiet_seconds = (pattern or {}).get("fast_interval_s", START_WINDOW)
     if (
-        running is not False
+        not settled
+        or running is not False
         or elapsed < CLEAR_SECONDS
-        or ("short_cycling" in patterns and not quiet)
+        or (
+            "short_cycling" in patterns
+            and power_at - state.get("quiet_since", state["since"]) < quiet_seconds
+        )
     ):
         return None
     duration = int((now - incident["since"]) // 60)

@@ -1,11 +1,24 @@
 import json
 
 from custom_components.circuitsetup_energy_analyzer import pump_incidents as pump
+from custom_components.circuitsetup_energy_analyzer.baseline import build_baseline
 
 
-def sample(state, minute, running, flow=None, wet=False, watts=None):
+def learned(run_minutes=30, cadence_minutes=40, cycles=20):
+    return pump.learned_pattern(
+        build_baseline("duration", [run_minutes * 60] * cycles),
+        build_baseline("cadence", [cadence_minutes * 60] * (cycles - 1)),
+        minimum_cycles=12,
+    )
+
+
+def sample(state, minute, running, flow=None, wet=False, watts=None, **kwargs):
+    if "pattern" not in kwargs:
+        kwargs["pattern"] = learned()
+    kwargs.setdefault("transition_at", minute * 60)
     return pump.observe(
         state,
+        **kwargs,
         now=minute * 60,
         power_at=minute * 60,
         watts=watts if watts is not None else (140 if running else 5),
@@ -50,9 +63,9 @@ def test_confirmed_short_starts_have_a_separate_opening_and_quiet_clear():
     opened = sample(state, 8, False, False)
     assert opened[0] == "opened" and "4 short" in opened[1]
     assert state["incident"]["kind"] == "short_cycling"
-    for minute in range(9, 22):
+    for minute in range(9, 28):
         assert sample(state, minute, False, False) is None
-    assert sample(state, 23, False, False)[0] == "cleared"
+    assert sample(state, 28, False, False)[0] == "cleared"
 
 
 def test_missing_or_replayed_watts_cannot_open_a_sustained_incident():
@@ -61,6 +74,8 @@ def test_missing_or_replayed_watts_cannot_open_a_sustained_incident():
         assert (
             pump.observe(
                 state,
+                pattern=learned(),
+                transition_at=None,
                 now=minute * 60,
                 power_at=0,
                 watts=140,
@@ -111,3 +126,76 @@ def test_feature_store_preserves_incident_for_next_analysis():
     restored = feature_store_data_from_dict(feature_store_data_to_dict(store))
     assert restored.pump_incidents_by_circuit == store.pump_incidents_by_circuit
     assert sample(restored.pump_incidents_by_circuit["pump"], 46, True) is None
+
+
+def test_identical_runtime_alerts_only_on_the_pump_for_which_it_is_unusual():
+    for pattern, expected in [
+        (learned(4, 12), ["opened"]),
+        (learned(180, 360), []),
+        (learned(4, 12, cycles=11), []),
+    ]:
+        state = {}
+        phases = [
+            transition[0]
+            for minute in range(121)
+            if (transition := sample(state, minute, True, pattern=pattern))
+        ]
+        assert phases == expected
+        if phases:
+            incident = state["incident"]
+            assert "typically runs for 4 min" in incident["message"]
+            assert incident["baseline"]["run_samples"] == 20
+
+
+def test_rapid_starts_are_relative_to_the_individual_pumps_normal_cadence():
+    for pattern, expected in [(learned(1, 2), []), (learned(8, 30), ["opened"])]:
+        state = {}
+        phases = [
+            transition[0]
+            for minute in range(15)
+            if (transition := sample(state, minute, bool(minute % 2), pattern=pattern))
+        ]
+        assert phases == expected
+        if phases:
+            assert "typically starts every 30 min" in state["incident"]["message"]
+
+
+def test_open_incident_can_recover_after_baseline_reset_or_upgrade():
+    for legacy in (False, True):
+        state = {}
+        for minute in range(46):
+            sample(state, minute, True)
+        if legacy:
+            del state["incident"]["baseline"]
+        transitions = [
+            result[0]
+            for minute in range(46, 55)
+            if (result := sample(state, minute, False, pattern=None))
+        ]
+        assert transitions == ["cleared"]
+
+
+def test_short_runs_use_the_same_transition_times_as_the_training_events():
+    state = {}
+    # Stops are confirmed 30 s after power falls. Actual runs last only 30 s.
+    pattern = learned(0.5, 8)
+    sample(state, 0, False, pattern=pattern)
+    for start in (1, 3, 5, 7):
+        assert (
+            sample(state, start + 0.1, True, pattern=pattern, transition_at=start * 60)
+            is None
+        )
+        result = sample(
+            state, start + 1, False, pattern=pattern, transition_at=(start + 0.5) * 60
+        )
+    assert result and "4 short starts" in result[1]
+
+
+def test_pending_off_cannot_open_and_pending_on_cannot_clear_an_incident():
+    state = {}
+    for minute in range(46):
+        assert sample(state, minute, True, settled=minute != 45) is None
+    assert sample(state, 46, True)[0] == "opened"
+    for minute in range(47, 53):
+        assert sample(state, minute, False, settled=minute != 52) is None
+    assert sample(state, 53, False)[0] == "cleared"

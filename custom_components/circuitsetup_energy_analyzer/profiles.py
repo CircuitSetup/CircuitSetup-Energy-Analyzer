@@ -18,6 +18,15 @@ from .models import (
     SensorRole,
 )
 
+WATER_PUMP_PROFILES = frozenset(
+    {
+        ApplianceProfile.WATER_PUMP,
+        ApplianceProfile.WELL_PUMP,
+        ApplianceProfile.SUMP_PUMP,
+        ApplianceProfile.POOL_PUMP,
+    }
+)
+
 
 def nilm_source_kind(
     config: CircuitConfig | Mapping[str, Any],

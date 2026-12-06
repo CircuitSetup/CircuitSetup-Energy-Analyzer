@@ -6324,6 +6324,23 @@ def test_advanced_settings_schema_shows_water_context_for_water_appliances() -> 
     assert _schema_default(schema, "rain_response_window_minutes") == 120
     assert _schema_default(schema, "rain_activity_delta_threshold_pct") == 25.0
     assert "water_flow_correlation_enabled" not in _schema_keys(schema)
+    assert {"linked_flow_sensor_entities", "linked_leak_contacts"} <= _schema_keys(
+        schema
+    )
+    pool_schema = _advanced_settings_schema(
+        {},
+        {
+            "circuit_id": "pool",
+            "name": "Pool",
+            "appliance_profile": "pool_pump",
+            "mode": "single_phase",
+            "power_flow": "load",
+        },
+    )
+    assert {"linked_flow_sensor_entities", "linked_leak_contacts"} <= _schema_keys(
+        pool_schema
+    )
+    assert "rain_response_window_minutes" not in _schema_keys(pool_schema)
 
     washer_schema = _advanced_settings_schema(
         {"linked_flow_sensor_entities": ["binary_sensor.water_flow"]},

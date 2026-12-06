@@ -34,7 +34,11 @@ from .nilm_virtual import (
     nilm_virtual_appliance_states,
 )
 from .notifications import notification_id_for_alert
-from .profiles import get_profile_definition, supports_direct_appliance_analysis
+from .profiles import (
+    WATER_PUMP_PROFILES,
+    get_profile_definition,
+    supports_direct_appliance_analysis,
+)
 from .sensor import (
     activity_summary_value,
     electrical_health_attributes,
@@ -1829,10 +1833,7 @@ def _mapping_for_circuit(state: Any, field: str, circuit_id: str) -> dict[str, A
 
 
 def _pump_incident_history(coordinator: Any, config: CircuitConfig) -> tuple[dict, ...]:
-    if config.appliance_profile not in {
-        ApplianceProfile.WATER_PUMP,
-        ApplianceProfile.WELL_PUMP,
-    }:
+    if config.appliance_profile not in WATER_PUMP_PROFILES:
         return ()
     if not supports_direct_appliance_analysis(config):
         return ()
