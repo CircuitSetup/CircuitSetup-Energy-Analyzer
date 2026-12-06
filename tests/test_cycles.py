@@ -12,6 +12,49 @@ from custom_components.circuitsetup_energy_analyzer.models import (
 )
 
 
+def test_pump_baselines_only_use_prior_complete_eligible_cycles_on_this_circuit():
+    from custom_components.circuitsetup_energy_analyzer.cycles import (
+        PUMP_RUN_DURATION,
+        PUMP_START_INTERVAL,
+        cycle_baseline_feature_values,
+    )
+
+    today = datetime(2026, 11, 30, tzinfo=UTC)
+    events = []
+    for circuit, day, minute, duration, features in [
+        ("pump", -3, 0, 20, {"baseline_eligible": False}),
+        ("pump", -2, 0, 3, {}),
+        ("other", -2, 30, 80, {}),
+        ("pump", -2, 45, 5, {}),
+        ("pump", -2, 60, 38, {"transition_reason": "source_data_unavailable"}),
+        ("pump", -1, 10, 4, {}),
+        ("pump", 0, 0, 360, {}),
+    ]:
+        began = today + timedelta(days=day, minutes=minute)
+        events.extend(
+            [
+                CircuitEvent(began, circuit, EventType.START),
+                CircuitEvent(
+                    began + timedelta(minutes=duration),
+                    circuit,
+                    EventType.STOP,
+                    features=features,
+                ),
+            ]
+        )
+    # The current observation cannot become its own baseline, even across midnight.
+    events.append(CircuitEvent(today - timedelta(minutes=15), "pump", EventType.START))
+    result = cycle_baseline_feature_values(
+        events,
+        circuit_id="pump",
+        now=today + timedelta(hours=8),
+        merge_gap_seconds=3600,
+        include_pump_timing=True,
+    )
+    assert result[PUMP_RUN_DURATION] == [180, 300, 240]
+    assert result[PUMP_START_INTERVAL] == [2700]
+
+
 def test_cycle_summary_counts_today_completed_and_active_cycles() -> None:
     from custom_components.circuitsetup_energy_analyzer.cycles import (
         summarize_circuit_cycles,

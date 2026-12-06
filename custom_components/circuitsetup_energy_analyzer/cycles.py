@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
+from math import isfinite
 from types import MappingProxyType
 from typing import Any
 
@@ -16,8 +17,11 @@ from .models import (
     CircuitMode,
     EventType,
 )
+from .operating_detection import OPERATING_RUNNING_LOWER_W
 
 RUN_CYCLE_DURATION_FEATURE = "run_cycle_duration_s"
+PUMP_RUN_DURATION = "pump_run_duration_s"
+PUMP_START_INTERVAL = "pump_start_interval_s"
 RUN_CYCLE_DUTY_CYCLE_FEATURE = "run_cycle_daily_duty_cycle_percent"
 RUN_CYCLE_START_COUNT_FEATURE = "run_cycle_daily_start_count"
 RUN_CYCLE_RUNTIME_TODAY_FEATURE = "runtime_today_seconds"
@@ -166,6 +170,7 @@ def cycle_baseline_feature_values(
     now: datetime,
     merge_gap_seconds: float = 0.0,
     time_zone: TimeZone = None,
+    include_pump_timing: bool = False,
 ) -> dict[str, list[float]]:
     """Return prior cycle-feature samples suitable for robust baselines."""
     day_start = _day_start_for_datetime(now, time_zone)
@@ -201,7 +206,7 @@ def cycle_baseline_feature_values(
         for summary in daily_summaries
         if summary.start_count > 0 or summary.completed_cycle_count > 0
     ]
-    return {
+    values = {
         RUN_CYCLE_DURATION_FEATURE: _completed_cycle_durations(
             circuit_events,
             circuit_id=circuit_id,
@@ -219,6 +224,55 @@ def cycle_baseline_feature_values(
         RUN_CYCLE_RUNTIME_TODAY_FEATURE: [
             summary.runtime_seconds for summary in active_daily_summaries
         ],
+    }
+    if include_pump_timing:
+        values.update(
+            _pump_timing_samples(circuit_events, day_start, ineligible_dates, time_zone)
+        )
+    return values
+
+
+def _pump_timing_samples(
+    events: list[CircuitEvent],
+    before: datetime,
+    excluded: set[date],
+    time_zone: TimeZone,
+) -> dict[str, list[float]]:
+    """Compare individual classified starts, before configurable session merging."""
+    durations: list[float] = []
+    intervals: list[float] = []
+    running_lower_w: list[float] = []
+    start: datetime | None = None
+    previous_start: datetime | None = None
+    for event in events:
+        if event.timestamp >= before:
+            break
+        if (
+            _calendar_date(event.timestamp, time_zone) in excluded
+            or event.features.get("transition_reason") == "source_data_unavailable"
+        ):
+            start = previous_start = None
+            continue
+        if event.event_type is EventType.START:
+            # An unpaired transition interrupts the cadence evidence.
+            if start is not None:
+                previous_start = None
+            start = event.timestamp
+            continue
+        if start is None or (duration := _elapsed_seconds(start, event.timestamp)) <= 0:
+            start = previous_start = None
+            continue
+        durations.append(duration)
+        lower_w = event.features.get(OPERATING_RUNNING_LOWER_W)
+        if isinstance(lower_w, (float, int)) and isfinite(lower_w) and lower_w > 0:
+            running_lower_w.append(lower_w)
+        if previous_start is not None:
+            intervals.append(_elapsed_seconds(previous_start, start))
+        previous_start, start = start, None
+    return {
+        PUMP_RUN_DURATION: durations,
+        PUMP_START_INTERVAL: intervals,
+        OPERATING_RUNNING_LOWER_W: running_lower_w,
     }
 
 

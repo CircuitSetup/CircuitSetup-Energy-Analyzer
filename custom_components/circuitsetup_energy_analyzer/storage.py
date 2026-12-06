@@ -105,6 +105,7 @@ class FeatureStoreData:
     rain_pump_context_by_circuit: dict[str, dict[str, Any]] = field(
         default_factory=dict
     )
+    pump_incidents_by_circuit: dict[str, dict[str, Any]] = field(default_factory=dict)
     water_flow_context_by_circuit: dict[str, dict[str, Any]] = field(
         default_factory=dict
     )
@@ -377,6 +378,7 @@ def feature_store_data_to_dict(data: FeatureStoreData) -> dict[str, Any]:
         "rain_pump_context_by_circuit": _dict_of_dicts(
             data.rain_pump_context_by_circuit
         ),
+        "pump_incidents_by_circuit": _copy_payload(data.pump_incidents_by_circuit),
         "water_flow_context_by_circuit": _dict_of_dicts(
             data.water_flow_context_by_circuit
         ),
@@ -545,6 +547,9 @@ def feature_store_data_from_dict(raw: Mapping[str, Any] | None) -> FeatureStoreD
         ),
         rain_pump_context_by_circuit=_dict_of_dicts(
             raw.get("rain_pump_context_by_circuit", {})
+        ),
+        pump_incidents_by_circuit=_dict_of_dicts(
+            raw.get("pump_incidents_by_circuit", {})
         ),
         water_flow_context_by_circuit=_dict_of_dicts(
             raw.get("water_flow_context_by_circuit", {})
@@ -809,6 +814,7 @@ def prune_events(
         weather_context_by_circuit=data.weather_context_by_circuit,
         weather_context_history_by_circuit=data.weather_context_history_by_circuit,
         rain_pump_context_by_circuit=data.rain_pump_context_by_circuit,
+        pump_incidents_by_circuit=data.pump_incidents_by_circuit,
         water_flow_context_by_circuit=data.water_flow_context_by_circuit,
         water_context_history_by_circuit=data.water_context_history_by_circuit,
         hvac_response_history_by_stream=data.hvac_response_history_by_stream,

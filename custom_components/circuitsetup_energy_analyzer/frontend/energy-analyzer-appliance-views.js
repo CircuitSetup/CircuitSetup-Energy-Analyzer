@@ -1082,6 +1082,7 @@ export function createApplianceViewMethods({
       </section>
       ${this._renderApplianceBehaviorHealth(detail)}
       ${this._renderWaterFlowContext(detail.water_flow_context)}
+      ${this._renderPumpIncidents(detail.pump_incidents)}
       ${this._renderHvacEfficiency(detail.hvac_efficiency)}
     `;
   }
@@ -1282,6 +1283,44 @@ export function createApplianceViewMethods({
         </div>
       </div>
     </section>`;
+  }
+
+  _renderPumpIncidents(incidents) {
+    if (!Array.isArray(incidents) || !incidents.length) return "";
+    const label = (key) => this._panelText(`appliance_detail.pump_incident.${key}`);
+    const time = (seconds) => this._formatDateTime(new Date(seconds * 1000));
+    const headers = ["time", "classification", "power", "starts", "flow", "contacts"];
+    const cell = (value) => `<td>${this._escape(String(value))}</td>`;
+    const renderRow = (row) => {
+      const low = row.min_w ?? row.watts;
+      const high = row.max_w ?? row.watts;
+      const watts = low == null ? label("unavailable")
+        : low === high ? `${low} W` : `${low}–${high} W`;
+      const flow = Object.entries(row.flow_readings || {}).map(([id, reading]) => {
+        const value = reading.value == null
+          ? label(reading.active == null ? "unavailable" : reading.active ? "active" : "inactive")
+          : `${reading.value} ${reading.unit || ""}`.trim();
+        return `${id} · ${value}`;
+      }).join(", ") || label("unavailable");
+      const contacts = Object.values(row.contacts || {}).map((contact) =>
+        `${contact.name} · ${label(contact.wet == null ? "unavailable" : contact.wet ? "wet" : "dry")}`
+      ).join(", ") || label("unmapped");
+      const parts = [time(row.at)];
+      if (row.phase) parts.push(label(row.phase));
+      if (row.pattern) parts.push(label(row.pattern));
+      if (row.omitted_before) parts.push(`${row.omitted_before} ${label("omitted")}`);
+      const stamp = parts.join(" · ");
+      const classification = label(row.running == null ? "unavailable" : row.running ? "running" : "idle");
+      return `<tr>${[stamp, classification, watts, row.starts, flow, contacts].map(cell).join("")}</tr>`;
+    };
+    const sections = incidents.map((incident, i) => `<details ${i === 0 ? "open" : ""}>
+      <summary>${this._escape(time(incident.since))} · ${this._escape(label(incident.kind))} · ${this._escape(label(incident.status))}</summary>
+      <p>${this._escape(incident.message)}</p>
+      <div class="appliance-insights-table-wrap"><table class="appliance-insights-table"><thead><tr>
+      ${headers.map((key) => `<th scope="col">${this._escape(label(key))}</th>`).join("")}
+      </tr></thead><tbody>${incident.timeline.map(renderRow).join("")}</tbody></table></div>
+    </details>`);
+    return `<section class="panel" data-pump-incidents><h2>${this._escape(label("title"))}</h2>${sections.join("")}</section>`;
   }
 
   _renderWaterFlowContext(context) {

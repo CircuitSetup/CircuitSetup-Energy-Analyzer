@@ -33,6 +33,8 @@ from ..contextual_baseline import (
     upsert_contextual_sample,
 )
 from ..cycles import (
+    PUMP_RUN_DURATION,
+    PUMP_START_INTERVAL,
     RUN_CYCLE_DURATION_FEATURE,
     RUN_CYCLE_DUTY_CYCLE_FEATURE,
     RUN_CYCLE_RUNTIME_TODAY_FEATURE,
@@ -53,10 +55,15 @@ from ..models import (
 )
 from ..normalize import NormalizedCircuitSample
 from ..operating_detection import (
+    OPERATING_RUNNING_LOWER_W,
     operating_state_is_running,
     resolve_operating_detection_from_settings,
 )
-from ..profiles import supports_direct_appliance_analysis
+from ..profiles import (
+    WATER_PUMP_PROFILES,
+    get_profile_definition,
+    supports_direct_appliance_analysis,
+)
 from ..storage import FeatureStoreData
 from .base import AlertPolicy, FeatureResult, ProcessingContext
 
@@ -464,18 +471,34 @@ class RunCycleProcessor:
             if learning_started_at is not None
             else store_data.events
         )
+        is_pump = config.appliance_profile in WATER_PUMP_PROFILES
         values_by_feature = cycle_baseline_feature_values(
             learning_events,
             circuit_id=config.circuit_id,
             now=now,
             merge_gap_seconds=merge_gap_seconds,
             time_zone=time_zone,
+            include_pump_timing=is_pump,
         )
         for feature, values in values_by_feature.items():
             key = _baseline_key(config.circuit_id, feature)
             baseline = store_data.baselines.get(key)
-            if rebuild_for_exclusions:
-                rebuilt = build_baseline(feature, values) if len(values) >= 9 else None
+            pump_timing = feature in {
+                PUMP_RUN_DURATION,
+                PUMP_START_INTERVAL,
+                OPERATING_RUNNING_LOWER_W,
+            }
+            minimum = 9
+            if pump_timing:
+                minimum = get_profile_definition(
+                    config.appliance_profile
+                ).minimum_cycles
+                if feature == PUMP_START_INTERVAL:
+                    minimum -= 1
+            if rebuild_for_exclusions or (pump_timing and len(values) >= minimum):
+                rebuilt = (
+                    build_baseline(feature, values) if len(values) >= minimum else None
+                )
                 if rebuilt != baseline:
                     if rebuilt is None:
                         store_data.baselines.pop(key, None)
@@ -483,7 +506,7 @@ class RunCycleProcessor:
                         store_data.baselines[key] = rebuilt
                     store_dirty = True
                 baseline = rebuilt
-            elif baseline is None and len(values) >= 9:
+            elif baseline is None and len(values) >= minimum:
                 baseline = build_baseline(feature, values)
                 store_data.baselines[key] = baseline
                 store_dirty = True

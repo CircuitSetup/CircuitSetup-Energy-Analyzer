@@ -7,6 +7,7 @@ from typing import Any
 from .const import (
     CONF_ADVANCED_SETTINGS,
     CONF_LINKED_FLOW_SENSOR_ENTITIES,
+    CONF_LINKED_LEAK_CONTACTS,
     CONF_LINKED_THERMOSTAT_ENTITIES,
     CONF_MAINS_SOURCE_ENTITIES,
     CONF_OUTDOOR_TEMPERATURE_ENTITY,
@@ -164,6 +165,7 @@ def _source_entities_for_entry(
                 entity_ids.extend(
                     strings_from_any(settings.get(CONF_LINKED_FLOW_SENSOR_ENTITIES))
                 )
+                entity_ids.extend(strings_from_any(settings.get(CONF_LINKED_LEAK_CONTACTS)))
                 entity_ids.extend(
                     strings_from_any(settings.get(CONF_LINKED_THERMOSTAT_ENTITIES))
                 )

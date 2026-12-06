@@ -42,6 +42,7 @@ from .const import (
     CONF_HVAC_EFFICIENCY_CHANGE_THRESHOLD_PCT,
     CONF_KNOWN_LOAD_CIRCUITS,
     CONF_LINKED_FLOW_SENSOR_ENTITIES,
+    CONF_LINKED_LEAK_CONTACTS,
     CONF_LINKED_THERMOSTAT_ENTITIES,
     CONF_MAINS_SOURCE_ENTITIES,
     CONF_NILM_DETECTION_ENABLED,
@@ -135,7 +136,7 @@ from .phase_balance import (
     DEFAULT_LEG_IMBALANCE_MIN_TOTAL_POWER_W,
     DEFAULT_LEG_IMBALANCE_WARNING_RATIO,
 )
-from .profiles import nilm_source_kind
+from .profiles import WATER_PUMP_PROFILES, nilm_source_kind
 from .recommendation_guidance import (
     is_hidden_recommendation_evidence_key,
     recommendation_setting_default_value,
@@ -350,6 +351,7 @@ _ADVANCED_RESET_SETTING_KEYS = {
         CONF_RAIN_ACTIVITY_DELTA_THRESHOLD_PCT,
         CONF_WATER_FLOW_CORRELATION_ENABLED,
         CONF_LINKED_FLOW_SENSOR_ENTITIES,
+        CONF_LINKED_LEAK_CONTACTS,
         CONF_EXPECTS_WATER_FLOW,
         CONF_FLOW_MISMATCH_THRESHOLD_MINUTES,
     ),
@@ -1939,7 +1941,7 @@ def _water_context_fields(
         ApplianceProfile.WASHER.value,
         ApplianceProfile.DISHWASHER.value,
     }
-    fields: dict[Any, Any] = {
+    fields: dict[Any, Any] = {} if profile == ApplianceProfile.POOL_PUMP else {
         vol.Optional(
             CONF_RAIN_PUMP_CORRELATION_ENABLED,
             default=bool(
@@ -1968,13 +1970,7 @@ def _water_context_fields(
             ),
         ): _number_selector(minimum=5.0, maximum=200.0, step=1),
     }
-    if profile in {
-        ApplianceProfile.WATER_PUMP.value,
-        ApplianceProfile.WELL_PUMP.value,
-        ApplianceProfile.WATER_HEATER.value,
-        ApplianceProfile.WASHER.value,
-        ApplianceProfile.DISHWASHER.value,
-    }:
+    if expects_flow_default:
         fields.update(
             {
                 vol.Optional(
@@ -1986,10 +1982,6 @@ def _water_context_fields(
                         )
                     ),
                 ): bool,
-                vol.Optional(
-                    CONF_LINKED_FLOW_SENSOR_ENTITIES,
-                    default=list(settings.get(CONF_LINKED_FLOW_SENSOR_ENTITIES, [])),
-                ): _water_flow_entity_selector(multiple=True),
                 vol.Optional(
                     CONF_EXPECTS_WATER_FLOW,
                     default=bool(
@@ -2007,6 +1999,20 @@ def _water_context_fields(
                 ): _number_selector(minimum=1, maximum=120, step=1),
             }
         )
+    if expects_flow_default or profile in WATER_PUMP_PROFILES:
+        fields[
+            vol.Optional(
+                CONF_LINKED_FLOW_SENSOR_ENTITIES,
+                default=list(settings.get(CONF_LINKED_FLOW_SENSOR_ENTITIES, [])),
+            )
+        ] = _water_flow_entity_selector(multiple=True)
+    if profile in WATER_PUMP_PROFILES:
+        fields[
+            vol.Optional(
+                CONF_LINKED_LEAK_CONTACTS,
+                default=list(settings.get(CONF_LINKED_LEAK_CONTACTS, [])),
+            )
+        ] = _selector({"entity": {"multiple": True, "domain": "binary_sensor"}}, list)
     return fields
 
 
@@ -2293,10 +2299,7 @@ def _advanced_show_standby_settings(context: Mapping[str, str]) -> bool:
 
 
 def _advanced_show_water_context_settings(context: Mapping[str, str]) -> bool:
-    return context.get("profile") in {
-        ApplianceProfile.SUMP_PUMP.value,
-        ApplianceProfile.WATER_PUMP.value,
-        ApplianceProfile.WELL_PUMP.value,
+    return context.get("profile") in WATER_PUMP_PROFILES or context.get("profile") in {
         ApplianceProfile.WATER_HEATER.value,
         ApplianceProfile.WASHER.value,
         ApplianceProfile.DISHWASHER.value,
@@ -6265,6 +6268,10 @@ def _advanced_settings_from_input(
         user_input,
         CONF_LINKED_FLOW_SENSOR_ENTITIES,
         invalid_error_key="invalid_water_flow_sensor_entities",
+    )
+    _set_optional_string_list(
+        settings, user_input, CONF_LINKED_LEAK_CONTACTS,
+        invalid_error_key="invalid_leak_contacts",
     )
     _set_optional_string_list(
         settings,

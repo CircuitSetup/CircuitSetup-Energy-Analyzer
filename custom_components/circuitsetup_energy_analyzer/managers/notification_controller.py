@@ -782,15 +782,18 @@ class NotificationController:
             features.get("appliance_key") or f"circuit:{alert.circuit_id}"
         )
         notification_type = str(features.get("notification_type") or "")
-        category = (
-            "lifecycle_update"
-            if notification_type == "lifecycle_update"
-            else (
-                "finished_running"
-                if "finished" in notification_type or "finished" in alert.feature
-                else alert_notification_category(alert.feature)
-            )
-        )
+        pump_transition = alert.feature in {
+            "pump_incident_opened",
+            "pump_incident_cleared",
+        }
+        if pump_transition:
+            category = "unusual_runtime"
+        elif notification_type == "lifecycle_update":
+            category = "lifecycle_update"
+        elif "finished" in notification_type or "finished" in alert.feature:
+            category = "finished_running"
+        else:
+            category = alert_notification_category(alert.feature)
         preferences_by_appliance = getattr(
             self._coordinator.store_data,
             "appliance_notification_preferences",
@@ -817,7 +820,8 @@ class NotificationController:
             now=now,
             source_type=source_type,
             confidence=confidence,
-            last_sent_at=last_sent,
+            # Pump incident edges already have a persistent, per-episode delivery key.
+            last_sent_at=None if pump_transition else last_sent,
         )
         if str(getattr(alert.severity, "value", alert.severity)) == "error":
             decision = type(decision)("send", "critical")

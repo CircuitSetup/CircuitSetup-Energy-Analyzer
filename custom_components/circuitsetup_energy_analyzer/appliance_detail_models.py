@@ -128,6 +128,7 @@ class ApplianceDetail:
     appliance_health: dict[str, Any] | None = None
     hvac_efficiency: dict[str, Any] | None = None
     water_flow_context: dict[str, Any] | None = None
+    pump_incidents: tuple[dict[str, Any], ...] = ()
     source_quality: dict[str, Any] | None = None
     learning_readiness: dict[str, Any] | None = None
     assignment_id: str | None = None
@@ -148,6 +149,8 @@ class ApplianceDetail:
             payload.pop("hvac_efficiency", None)
         if self.water_flow_context is None:
             payload.pop("water_flow_context", None)
+        if not self.pump_incidents:
+            payload.pop("pump_incidents", None)
         if self.source_type != "nilm_estimate" or self.confidence_kind is None:
             for field in ("confidence_kind",):
                 payload.pop(field, None)
