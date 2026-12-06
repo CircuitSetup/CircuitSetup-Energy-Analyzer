@@ -34,7 +34,7 @@ from .nilm_virtual import (
     nilm_virtual_appliance_states,
 )
 from .notifications import notification_id_for_alert
-from .profiles import get_profile_definition
+from .profiles import get_profile_definition, supports_direct_appliance_analysis
 from .sensor import (
     activity_summary_value,
     electrical_health_attributes,
@@ -246,6 +246,7 @@ def appliance_detail_for_circuit(
         appliance_health=health_attrs["appliance_health_evidence"] or None,
         hvac_efficiency=_hvac_efficiency_detail(state, config),
         water_flow_context=_water_flow_context_detail(state, config),
+        pump_incidents=_pump_incident_history(coordinator, config),
         source_quality=_direct_source_quality(config, state),
         learning_readiness=_learning_readiness(state, config.circuit_id, config),
         assignment_id=(
@@ -1825,6 +1826,23 @@ def _mapping_for_circuit(state: Any, field: str, circuit_id: str) -> dict[str, A
         return {}
     value = values.get(circuit_id)
     return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _pump_incident_history(coordinator: Any, config: CircuitConfig) -> tuple[dict, ...]:
+    if config.appliance_profile not in {
+        ApplianceProfile.WATER_PUMP,
+        ApplianceProfile.WELL_PUMP,
+    }:
+        return ()
+    if not supports_direct_appliance_analysis(config):
+        return ()
+    records = getattr(
+        getattr(coordinator, "store_data", None), "pump_incidents_by_circuit", {}
+    )
+    record = records.get(config.circuit_id, {})
+    if not record.get("incident"):
+        return ()
+    return (record["incident"], *reversed(record.get("history", [])))
 
 
 def _water_flow_context_detail(

@@ -617,6 +617,7 @@ EXPECTED_ADVANCED_SETTINGS_LABELS = {
     "rain_activity_delta_threshold_pct": "Rain Activity Threshold Percent",
     "water_flow_correlation_enabled": "Water Flow Correlation",
     "linked_flow_sensor_entities": "Linked Flow Sensors",
+    "linked_leak_contacts": "Pump leak contacts",
     "expects_water_flow": "Expects Water Flow",
     "flow_mismatch_threshold_minutes": "Flow Mismatch Threshold Minutes",
     "reset_hvac_efficiency_settings_to_defaults": (

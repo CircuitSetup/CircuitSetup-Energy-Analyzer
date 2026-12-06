@@ -1652,6 +1652,7 @@
       "invalid_mains_source_entities": "Mains NILM source entity IDs must be text values.",
       "invalid_known_load_circuits": "Known load circuits must be selected from configured appliance circuits.",
       "invalid_water_flow_sensor_entities": "Water flow sensor entity IDs must be text values.",
+      "invalid_leak_contacts": "Select leak contact entities.",
       "mixed_dual_phase_not_supported": "Shared dual-phase analysis is not supported."
     }
   },
@@ -1952,6 +1953,7 @@
               "rain_activity_delta_threshold_pct": "Rain Activity Threshold Percent",
               "water_flow_correlation_enabled": "Water Flow Correlation",
               "linked_flow_sensor_entities": "Linked Flow Sensors",
+              "linked_leak_contacts": "Pump leak contacts",
               "expects_water_flow": "Expects Water Flow",
               "flow_mismatch_threshold_minutes": "Flow Mismatch Threshold Minutes"
             },
@@ -1962,6 +1964,7 @@
               "rain_activity_delta_threshold_pct": "Percent above the weather-adjusted expected pump runtime before repeated possible-issue evidence can be raised.",
               "water_flow_correlation_enabled": "Compare binary or numeric water-flow sensors with mapped water-using appliances.",
               "linked_flow_sensor_entities": "Optional binary or numeric flow sensors to use for this appliance. Leave blank to use the global water-flow sensors.",
+              "linked_leak_contacts": "Select the leak contacts to include in this pump’s incident timeline and notifications.",
               "expects_water_flow": "Turn this off for appliances or pumps that should not correspond to the selected flow sensors.",
               "flow_mismatch_threshold_minutes": "Minutes of unexplained flow or appliance activity before the mismatch is considered evidence."
             }
@@ -3262,6 +3265,29 @@
         }
       },
       "appliance_detail": {
+        "pump_incident": {
+          "title": "Pump incident timelines",
+          "classification": "Analyzer state",
+          "running": "Running",
+          "idle": "Idle",
+          "sustained_draw": "Sustained circuit draw",
+          "short_cycling": "Frequent short starts",
+          "open": "Open",
+          "opened": "Opened",
+          "omitted": "earlier observations omitted",
+          "cleared": "Cleared",
+          "time": "Time",
+          "power": "Circuit watts",
+          "starts": "Classified starts in 15 min",
+          "flow": "Water flow",
+          "contacts": "Leak contacts",
+          "active": "Active",
+          "inactive": "Inactive",
+          "wet": "Wet",
+          "dry": "Dry",
+          "unavailable": "Unavailable",
+          "unmapped": "None configured"
+        },
         "loading": "Loading Appliance Detail...",
         "fallback_message": "No appliance detail is available for the requested appliance.",
         "fallback_next_step": "Open the generated dashboard or review the appliance summary sensors.",

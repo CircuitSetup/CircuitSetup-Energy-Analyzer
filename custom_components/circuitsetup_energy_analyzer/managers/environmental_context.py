@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
+from math import isfinite
 from statistics import median
 from typing import Any
 
@@ -9,6 +10,7 @@ from ..const import (
     CONF_EXPECTS_WATER_FLOW,
     CONF_FLOW_MISMATCH_THRESHOLD_MINUTES,
     CONF_LINKED_FLOW_SENSOR_ENTITIES,
+    CONF_LINKED_LEAK_CONTACTS,
     CONF_RAIN_ACTIVITY_DELTA_THRESHOLD_PCT,
     CONF_RAIN_INTENSITY_ENTITY,
     CONF_RAIN_PUMP_CORRELATION_ENABLED,
@@ -28,8 +30,11 @@ from ..context_sources import (
 )
 from ..contextual_baseline import rain_context, weather_mode_for_temperature
 from ..local_time import local_date
-from ..models import AlertEvidence, ApplianceProfile, CircuitConfig
+from ..models import AlertEvidence, ApplianceProfile, CircuitConfig, SensorRole
+from ..normalize import STALE_AFTER, NormalizedCircuitSample
+from ..operating_detection import operating_state_is_running
 from ..profiles import supports_direct_appliance_analysis
+from ..pump_incidents import observe as observe_pump_incident
 from ..water_correlations import (
     FlowCorrelationInput,
     RainPumpCorrelationInput,
@@ -320,6 +325,91 @@ class EnvironmentalContextManager:
             coordinator.context_builder.build(now),
         )
         return result.alerts[0] if result.alerts else None
+
+    async def async_observe_pump_incident(
+        self, config: CircuitConfig, sample: NormalizedCircuitSample, now: datetime
+    ) -> None:
+        """Join independent water evidence to a confirmed electrical classification."""
+        coordinator = self._coordinator
+        circuit_id = config.circuit_id
+        if config.appliance_profile not in {
+            ApplianceProfile.WATER_PUMP,
+            ApplianceProfile.WELL_PUMP,
+        } or not supports_direct_appliance_analysis(config):
+            if (
+                coordinator.store_data.pump_incidents_by_circuit.pop(circuit_id, None)
+                is not None
+            ):
+                self._mark_store_dirty()
+            return
+        settings = coordinator.settings_controller.advanced_settings_for_circuit(
+            circuit_id
+        )
+        context = coordinator.context_builder
+        contacts = {}
+        for entity_id in strings_from_any(settings.get(CONF_LINKED_LEAK_CONTACTS)):
+            raw = context.raw_state_for_entity(entity_id)
+            contacts[entity_id] = {
+                "name": getattr(raw, "attributes", {}).get("friendly_name")
+                or entity_id,
+                "wet": context.binary_entity_active(entity_id),
+            }
+        flow_readings = {}
+        if settings.get(
+            CONF_WATER_FLOW_CORRELATION_ENABLED, DEFAULT_WATER_FLOW_CORRELATION_ENABLED
+        ):
+            for entity_id in flow_entities_for_settings(
+                coordinator.entry_data, coordinator.options, settings
+            ):
+                raw = context.raw_state_for_entity(entity_id)
+                active = context.flow_entity_active(entity_id)
+                value = context.numeric_entity_value(entity_id)
+                reported = getattr(raw, "last_reported", None) or getattr(
+                    raw, "last_updated", None
+                )
+                if value is not None and (
+                    not isfinite(value)
+                    or value < 0
+                    or (
+                        reported is not None
+                        and not timedelta(0) <= now - reported <= STALE_AFTER
+                    )
+                ):
+                    value = active = None
+                flow_readings[entity_id] = {
+                    "active": active,
+                    "value": value,
+                    "unit": context.entity_unit_of_measurement(entity_id),
+                }
+        states = [reading["active"] for reading in flow_readings.values()]
+        flow = (
+            True if True in states else False if states and None not in states else None
+        )
+        stamp = dict(sample.source_updated_at_by_role).get(SensorRole.REAL_POWER)
+        snapshot = coordinator.state.operating_state_snapshot_by_circuit.get(circuit_id)
+        record = coordinator.store_data.pump_incidents_by_circuit.setdefault(
+            circuit_id, {}
+        )
+        transition = observe_pump_incident(
+            record,
+            now=now.timestamp(),
+            power_at=stamp.timestamp() if stamp else None,
+            watts=sample.real_power,
+            running=operating_state_is_running(snapshot),
+            flow=flow,
+            flow_readings=flow_readings,
+            contacts=contacts,
+        )
+        self._mark_store_dirty()
+        if transition:
+            phase, message = transition
+            await coordinator.notification_controller.async_notify_lifecycle_update(
+                circuit_id,
+                feature=f"pump_incident_{phase}",
+                message=message,
+                episode_key=f"pump:{record['incident']['opened_at']}:{phase}",
+                now=now,
+            )
 
     def rain_pump_context_evidence(
         self,

@@ -5417,6 +5417,33 @@ test("Appliance Detail omits session timeline and page-level controls", async ({
   await expect(panel.locator("[data-water-flow-context]")).toHaveCount(0);
 });
 
+test("Appliance Detail shows a pump incident timeline", async ({ page }) => {
+  await mockPanelApi(page, async ({ route, url }) => {
+    if (!url.pathname.endsWith("/appliance_detail")) return false;
+    const payload = structuredClone(apiPayload(url.pathname));
+    payload.detail.pump_incidents = [{
+      since: 1796074711, kind: "sustained_draw", status: "open",
+      message: "Pump circuit draw has persisted for 45 minutes.",
+      timeline: [{
+        at: 1796077411, min_w: 79, max_w: 156, starts: 1, phase: "opened", running: true,
+        flow_readings: { "sensor.flow": { active: null, value: null } },
+        contacts: { "binary_sensor.floor": { name: "Basement contact", wet: false } },
+      }],
+    }];
+    await route.fulfill({ json: payload });
+    return true;
+  });
+  const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  const incident = panel.locator("[data-pump-incidents]");
+  await expect(incident.getByRole("heading", { name: "Pump incident timelines" })).toBeVisible();
+  const row = incident.getByRole("row").last();
+  await expect(row).toContainText("79–156 W");
+  await expect(row).toContainText("Unavailable");
+  await expect(row).toContainText("Basement contact · Dry");
+  await expect(row).toContainText("Opened");
+  await expect(incident.getByRole("columnheader", { name: "Classified starts in 15 min" })).toBeVisible();
+});
+
 test("Appliance Detail shows water flow context", async ({ page }) => {
   await mockPanelApi(page, async ({ route, url }) => {
     if (!url.pathname.endsWith("/appliance_detail")) return false;

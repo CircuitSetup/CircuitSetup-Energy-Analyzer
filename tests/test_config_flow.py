@@ -6341,6 +6341,20 @@ def test_advanced_settings_schema_shows_water_context_for_water_appliances() -> 
     assert _schema_default(washer_schema, "linked_flow_sensor_entities") == [
         "binary_sensor.water_flow"
     ]
+    assert "linked_leak_contacts" not in _schema_keys(washer_schema)
+    pump_schema = _advanced_settings_schema(
+        {"linked_leak_contacts": ["binary_sensor.floor"]},
+        {
+            "circuit_id": "pump",
+            "name": "Pump",
+            "appliance_profile": "water_pump",
+            "mode": "single_phase",
+            "power_flow": "load",
+        },
+    )
+    assert _schema_default(pump_schema, "linked_leak_contacts") == [
+        "binary_sensor.floor"
+    ]
 
     dishwasher_schema = _advanced_settings_schema(
         {},

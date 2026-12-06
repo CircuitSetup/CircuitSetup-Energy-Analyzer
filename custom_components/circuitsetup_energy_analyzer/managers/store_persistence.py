@@ -213,6 +213,7 @@ class StorePersistenceManager:
             "weather_context_history_by_circuit",
             "rain_pump_context_by_circuit",
             "water_flow_context_by_circuit",
+            "pump_incidents_by_circuit",
             "water_context_history_by_circuit",
             "standby_by_circuit",
             "operating_detection_settings_by_circuit",
@@ -452,6 +453,18 @@ class StorePersistenceManager:
     def prune_water_context(self, now: datetime) -> None:
         """Apply retention caps to stored water context histories."""
         store_data = self._coordinator.store_data
+        for circuit_id, record in list(store_data.pump_incidents_by_circuit.items()):
+            cutoff = (now - self._retention_window_for_circuit(circuit_id)).timestamp()
+            if record.get("seen_at", 0) < cutoff:
+                del store_data.pump_incidents_by_circuit[circuit_id]
+                continue
+            record["history"] = [
+                item for item in record.get("history", [])
+                if item.get("cleared_at", 0) >= cutoff
+            ]
+            current = record.get("incident", {})
+            if current.get("status") == "cleared" and current["cleared_at"] < cutoff:
+                del record["incident"]
         for circuit_id, history in store_data.water_context_history_by_circuit.items():
             cutoff = now - self._retention_window_for_circuit(circuit_id)
             store_data.water_context_history_by_circuit[circuit_id] = [

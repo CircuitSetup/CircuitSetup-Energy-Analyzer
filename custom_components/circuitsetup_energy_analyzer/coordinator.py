@@ -878,6 +878,9 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             if config.circuit_id not in processing_circuit_ids:
                 continue
             await self._sync_setup_health_repairs(config.circuit_id)
+            await self.environment_context.async_observe_pump_incident(
+                config, sample, now
+            )
             water_context_alert = self.environment_context.observe_water_context(
                 config,
                 now,

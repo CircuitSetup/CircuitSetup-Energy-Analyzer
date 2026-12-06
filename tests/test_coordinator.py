@@ -1232,6 +1232,74 @@ def _completed_learning_events(
     ]
 
 
+@pytest.mark.asyncio
+async def test_pump_circuit_incident_delivers_only_open_and_clear(monkeypatch):
+    from custom_components.circuitsetup_energy_analyzer.appliance_detail import (
+        appliance_detail_for_circuit,
+    )
+    from custom_components.circuitsetup_energy_analyzer.coordinator import (
+        EnergyAnalyzerCoordinator,
+    )
+
+    start = datetime(2026, 11, 30, 20, tzinfo=UTC)
+    now = start
+    states = {
+        "sensor.pump_w": 0,
+        "sensor.flow": "unavailable",
+        "binary_sensor.basement": (
+            "off",
+            0,
+            {"friendly_name": "Basement leak contact"},
+        ),
+    }
+    coordinator = EnergyAnalyzerCoordinator(
+        _hass_with_states(states, now=now),
+        now_fn=lambda: now,
+        entry_data={
+            CONF_CIRCUITS: [
+                {
+                    "circuit_id": "pump",
+                    "name": "Well pump",
+                    "appliance_profile": "water_pump",
+                    "mode": "single_phase",
+                    "sensors": [{"entity_id": "sensor.pump_w", "role": "real_power"}],
+                }
+            ],
+            CONF_WATER_FLOW_SENSOR_ENTITIES: ["sensor.flow"],
+            CONF_ADVANCED_SETTINGS: {
+                "pump": {"linked_leak_contacts": ["binary_sensor.basement"]}
+            },
+        },
+    )
+    notify = AsyncMock()
+    monkeypatch.setattr(notifications_module, "async_create_alert_notification", notify)
+    for minute in range(60):
+        now = start + timedelta(minutes=minute)
+        states["sensor.pump_w"] = 155 if 1 <= minute < 52 else 0
+        if minute == 50:
+            states["sensor.flow"] = (1.5, 0, {"unit_of_measurement": "gal/min"})
+        coordinator.hass.states = _hass_with_states(states, now=now).states
+        await coordinator.async_process_update()
+    delivered = [
+        call.args[1]
+        for call in notify.await_args_list
+        if call.args[1].feature.startswith("pump_incident_")
+    ]
+    assert [notice.feature for notice in delivered] == [
+        "pump_incident_opened",
+        "pump_incident_cleared",
+    ]
+    assert (
+        "Water flow is unavailable. Basement leak contact is dry."
+        in delivered[0].message
+    )
+    assert "Water flow was observed" in delivered[1].message
+    detail = appliance_detail_for_circuit(coordinator, "pump").as_dict()
+    timeline = detail["pump_incidents"][0]["timeline"]
+    assert [row["phase"] for row in timeline if "phase" in row] == ["opened", "cleared"]
+    assert any(row["flow_readings"]["sensor.flow"]["value"] == 1.5 for row in timeline)
+
+
 def _learned_real_power_baselines(
     circuit_id: str,
     real_power_w: float,

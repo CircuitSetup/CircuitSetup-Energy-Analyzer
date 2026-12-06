@@ -42,6 +42,7 @@ from .const import (
     CONF_HVAC_EFFICIENCY_CHANGE_THRESHOLD_PCT,
     CONF_KNOWN_LOAD_CIRCUITS,
     CONF_LINKED_FLOW_SENSOR_ENTITIES,
+    CONF_LINKED_LEAK_CONTACTS,
     CONF_LINKED_THERMOSTAT_ENTITIES,
     CONF_MAINS_SOURCE_ENTITIES,
     CONF_NILM_DETECTION_ENABLED,
@@ -350,6 +351,7 @@ _ADVANCED_RESET_SETTING_KEYS = {
         CONF_RAIN_ACTIVITY_DELTA_THRESHOLD_PCT,
         CONF_WATER_FLOW_CORRELATION_ENABLED,
         CONF_LINKED_FLOW_SENSOR_ENTITIES,
+        CONF_LINKED_LEAK_CONTACTS,
         CONF_EXPECTS_WATER_FLOW,
         CONF_FLOW_MISMATCH_THRESHOLD_MINUTES,
     ),
@@ -2007,6 +2009,13 @@ def _water_context_fields(
                 ): _number_selector(minimum=1, maximum=120, step=1),
             }
         )
+    if profile in {ApplianceProfile.WATER_PUMP.value, ApplianceProfile.WELL_PUMP.value}:
+        fields[
+            vol.Optional(
+                CONF_LINKED_LEAK_CONTACTS,
+                default=list(settings.get(CONF_LINKED_LEAK_CONTACTS, [])),
+            )
+        ] = _selector({"entity": {"multiple": True, "domain": "binary_sensor"}}, list)
     return fields
 
 
@@ -6265,6 +6274,10 @@ def _advanced_settings_from_input(
         user_input,
         CONF_LINKED_FLOW_SENSOR_ENTITIES,
         invalid_error_key="invalid_water_flow_sensor_entities",
+    )
+    _set_optional_string_list(
+        settings, user_input, CONF_LINKED_LEAK_CONTACTS,
+        invalid_error_key="invalid_leak_contacts",
     )
     _set_optional_string_list(
         settings,

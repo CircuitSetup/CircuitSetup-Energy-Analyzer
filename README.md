@@ -207,6 +207,8 @@ Direct-meter refrigerators and freezers with watts, amps, and power factor can a
 - **Rain and pump correlation** accounts for rainfall and, for sump pumps, compressor/humidity condensate context. It needs ten dry, compressor-free context samples. It does not create a missing-pump alert simply because the pump has not run during rain. **Pump Drivers Over Time** aligns completed sump-pump cycles with rain and HVAC history; timing correlations do not establish causes.
 - **Water-flow correlation** looks for unexplained flow or appliance activity without expected flow. It needs ten retained context samples. Shared sources can be explained by another mapped appliance; water heaters can use recent flow because heating may follow a draw. No configured flow source means **Unconfigured**, not a mismatch.
 
+- **Pump incident timelines** combine circuit watts, classified starts in the last 15 minutes, flow readings, and the leak contacts selected in the pump's advanced water settings. Direct water-pump and well-pump circuits open an incident after 45 minutes of measured active draw or four completed runs of two minutes or less starting within 15 minutes. Appliance Detail retains the latest six timelines. Unusual Runtime notifications announce the opening and summarize recovery after five measured idle minutes. A short-cycling incident also needs 15 minutes since the last short run ended. Missing power evidence suspends the timers. Flow and each contact report their own availability. On shared circuits, the watts can include other loads.
+
 ![Full-day HVAC power with temperature context and water-using appliance power with flow rate](docs/images/readme/hvac-water-context.png)
 
 ### Electrical, mains, and solar
