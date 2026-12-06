@@ -80,6 +80,9 @@ class NormalizedCircuitSample(CircuitSample):
     leg_power_imbalance_ratio: float | None = None
     voltage_difference: float | None = None
     source_updated_at_by_role: tuple[tuple[SensorRole, datetime], ...] = ()
+    # Aggregate freshness uses the oldest leg, while a new observation can
+    # arrive on any contributing real-power sensor.
+    real_power_source_timestamps: tuple[datetime, ...] = ()
 
     @property
     def real_power_w(self) -> float | None:

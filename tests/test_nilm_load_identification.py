@@ -155,3 +155,13 @@ def test_user_label_overrides_review_label_preserves_estimated_name() -> None:
 
     assert result.review_label == "Dehumidifier"
     assert result.display_name == "Estimated unknown load"
+
+
+def test_missing_real_power_cannot_identify_electronics() -> None:
+    for watts in (None, float("nan"), float("inf")):
+        result = identify_estimated_load(
+            median_delta_w=watts, median_delta_var=190.0, median_delta_va=265.0,
+            occurrence_count=4, confidence=0.8,
+        )
+        assert result.likely_type == "unknown"
+        assert result.has_enough_evidence is False

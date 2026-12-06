@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -103,6 +104,8 @@ class NilmReferenceInterval:
     merged_gap_count: int
     evidence_confidence: float
     quality_flags: tuple[str, ...]
+    validation_start: datetime
+    validation_end: datetime
 
 
 @dataclass(frozen=True)
@@ -161,9 +164,6 @@ def extract_reference_intervals(
     normalized = normalize_reference_samples(rows)
     before_start = tuple(sample for sample in normalized if sample.timestamp < start)
     samples = tuple(sample for sample in normalized if start <= sample.timestamp <= end)
-    if not samples:
-        return NilmReferenceExtractionResult((), NilmReferenceDiagnostics())
-    active = False
     candidate: ReferenceActivityState | None = None
     candidate_at: datetime | None = None
     interval_start: datetime | None = None
@@ -174,203 +174,123 @@ def extract_reference_intervals(
     resumed_after_unknown_gap = False
     interval_flags: set[str] = set()
     raw: list[tuple[datetime, datetime, bool, bool, float, int, float, set[str]]] = []
-    previous: NilmReferenceSample | None = None
-    if before_start:
-        prior_state = _resolved_reference_state(before_start[-1], False, settings)
-        if prior_state is ReferenceActivityState.ACTIVE:
-            active, interval_start, left_censored = True, start, True
-        previous = before_start[-1]
+
+    def finish_interval(boundary: datetime, *, right_censored: bool = False) -> None:
+        nonlocal interval_start, unknown_total
+        assert interval_start is not None
+        if right_censored:
+            interval_flags.add("right_censored")
+        raw.append(
+            (
+                interval_start,
+                boundary,
+                left_censored,
+                right_censored,
+                unknown_total,
+                0,
+                0.0,
+                set(interval_flags),
+            )
+        )
+        interval_start = None
+        unknown_total = 0.0
+        interval_flags.clear()
+
+    def confirm_candidate(as_of: datetime) -> None:
+        nonlocal candidate, candidate_at, interval_start, left_censored
+        nonlocal resumed_after_unknown_gap
+        if candidate_at is None or candidate is None:
+            return
+        entering = candidate is ReferenceActivityState.ACTIVE
+        dwell = settings.on_dwell_seconds if entering else settings.off_dwell_seconds
+        if (as_of - candidate_at).total_seconds() < dwell:
+            return
+        if entering:
+            interval_start = max(candidate_at, start)
+            left_censored = candidate_at < start or resumed_after_unknown_gap
+            if resumed_after_unknown_gap:
+                interval_flags.add("left_uncertain_after_unknown_gap")
+                resumed_after_unknown_gap = False
+        else:
+            finish_interval(candidate_at)
+        candidate = candidate_at = None
+
+    previous = before_start[-1] if before_start else None
+    initial_state = (
+        _resolved_reference_state(previous, False, settings)
+        if previous
+        else ReferenceActivityState.UNKNOWN
+    )
+    if initial_state is ReferenceActivityState.ACTIVE:
+        interval_start, left_censored = start, True
+    coverage_start = None if initial_state is ReferenceActivityState.UNKNOWN else start
+    coverage_windows: list[tuple[datetime, datetime]] = []
+
     for sample in samples:
-        prior = previous
-        previous = sample
-        state = _resolved_reference_state(sample, active, settings)
+        prior, previous = previous, sample
+        confirm_candidate(sample.timestamp)
+        state = _resolved_reference_state(sample, interval_start is not None, settings)
         if state is ReferenceActivityState.UNKNOWN:
             unknown_at = unknown_at or sample.timestamp
-            candidate, candidate_at = None, None
-            if (
-                active
-                and (sample.timestamp - unknown_at).total_seconds()
-                > settings.maximum_unknown_gap_seconds
-            ):
-                raw.append(
-                    (
-                        interval_start or start,
-                        unknown_at,
-                        left_censored,
-                        False,
-                        unknown_total,
-                        0,
-                        0.0,
-                        {"unknown_gap_split"},
-                    )
-                )
-                active, interval_start, candidate, candidate_at = (
-                    False,
-                    None,
-                    None,
-                    None,
-                )
-                resumed_after_unknown_gap = True
+            candidate = candidate_at = None
             continue
-        confirmed_this_row = False
-        confirmed_state: ReferenceActivityState | None = None
-        confirmed_at: datetime | None = None
-        if candidate is not None and candidate_at is not None:
-            candidate_dwell = (
-                settings.on_dwell_seconds
-                if candidate is ReferenceActivityState.ACTIVE
-                else settings.off_dwell_seconds
-            )
-            if (sample.timestamp - candidate_at).total_seconds() >= candidate_dwell:
-                confirmed_state, confirmed_at = candidate, candidate_at
-                if candidate is ReferenceActivityState.ACTIVE and not active:
-                    active, interval_start, left_censored = True, candidate_at, False
-                    if resumed_after_unknown_gap:
-                        left_censored = True
-                        interval_flags = {"left_uncertain_after_unknown_gap"}
-                        resumed_after_unknown_gap = False
-                confirmed_this_row = True
-                candidate, candidate_at = None, None
         if unknown_at is not None:
             gap = (sample.timestamp - unknown_at).total_seconds()
-            if active and gap <= settings.maximum_unknown_gap_seconds:
-                unknown_total += gap
-                bridged += 1
-            elif active:
-                raw.append(
-                    (
-                        interval_start or start,
-                        unknown_at,
-                        left_censored,
-                        False,
-                        unknown_total,
-                        0,
-                        0.0,
-                        {"unknown_gap_split"},
-                    )
-                )
-                active, interval_start, candidate, candidate_at = (
-                    False,
-                    None,
-                    None,
-                    None,
-                )
-                resumed_after_unknown_gap = True
+            if (
+                gap > settings.maximum_unknown_gap_seconds
+                and coverage_start is not None
+            ):
+                coverage_windows.append((coverage_start, unknown_at))
+                coverage_start = None
+            if interval_start is not None:
+                if gap <= settings.maximum_unknown_gap_seconds:
+                    unknown_total += gap
+                    bridged += 1
+                else:
+                    interval_flags.add("unknown_gap_split")
+                    finish_interval(unknown_at, right_censored=True)
+                    resumed_after_unknown_gap = True
+                    state = _resolved_reference_state(sample, False, settings)
             unknown_at = None
-        if (
-            confirmed_this_row
-            and confirmed_state is ReferenceActivityState.INACTIVE
-            and active
-        ):
-            raw.append(
-                (
-                    interval_start or start,
-                    confirmed_at,
-                    left_censored,
-                    False,
-                    unknown_total,
-                    0,
-                    0.0,
-                    set(interval_flags),
-                )
-            )
-            active, interval_start, unknown_total = False, None, 0.0
-            state = _resolved_reference_state(sample, active, settings)
-        if state is (
-            ReferenceActivityState.ACTIVE if active else ReferenceActivityState.INACTIVE
-        ):
-            candidate, candidate_at = None, None
+        if coverage_start is None:
+            coverage_start = sample.timestamp
+        active = interval_start is not None
+        if not active and state is ReferenceActivityState.INACTIVE:
+            resumed_after_unknown_gap = False
+        if (state is ReferenceActivityState.ACTIVE) == active:
+            candidate = candidate_at = None
             continue
-        dwell = (
-            settings.on_dwell_seconds
-            if state is ReferenceActivityState.ACTIVE
-            else settings.off_dwell_seconds
-        )
-        if candidate is not state:
+        if sample.timestamp == start and state is ReferenceActivityState.ACTIVE:
+            interval_start, left_censored = start, True
+        elif candidate is not state:
             candidate = state
             candidate_at, _ = _interpolated_transition_boundary(
                 prior, sample, state, settings
             )
-            if sample.timestamp == start and state is ReferenceActivityState.ACTIVE:
-                active, interval_start, left_censored = True, start, True
-            continue
-        assert candidate_at is not None
-        if (sample.timestamp - candidate_at).total_seconds() < dwell:
-            continue
-        if state is ReferenceActivityState.ACTIVE:
-            active, interval_start, left_censored = True, candidate_at, False
-            if resumed_after_unknown_gap:
-                left_censored = True
-                interval_flags = {"left_uncertain_after_unknown_gap"}
-                resumed_after_unknown_gap = False
-        elif active:
-            raw.append(
-                (
-                    interval_start or start,
-                    candidate_at,
-                    left_censored,
-                    False,
-                    unknown_total,
-                    0,
-                    0.0,
-                    set(interval_flags),
-                )
-            )
-            active, interval_start, unknown_total = False, None, 0.0
-        candidate, candidate_at = None, None
-    if (
-        unknown_at is None
-        and candidate is not None
-        and candidate_at is not None
-        and (end - candidate_at).total_seconds()
-        >= (
-            settings.on_dwell_seconds
-            if candidate is ReferenceActivityState.ACTIVE
-            else settings.off_dwell_seconds
-        )
-    ):
-        if candidate is ReferenceActivityState.ACTIVE and not active:
-            active, interval_start, left_censored = True, candidate_at, False
-            if resumed_after_unknown_gap:
-                left_censored = True
-                interval_flags = {"left_uncertain_after_unknown_gap"}
-                resumed_after_unknown_gap = False
-        elif candidate is ReferenceActivityState.INACTIVE and active:
-            raw.append(
-                (
-                    interval_start or start,
-                    candidate_at,
-                    left_censored,
-                    False,
-                    unknown_total,
-                    0,
-                    0.0,
-                    set(),
-                )
-            )
-            active = False
-    if active:
-        raw.append(
-            (
-                interval_start or start,
-                end,
-                left_censored,
-                True,
-                unknown_total,
-                0,
-                0.0,
-                interval_flags | {"right_censored"},
-            )
-        )
+            confirm_candidate(sample.timestamp)
+
+    confirm_candidate(end)
+    if coverage_start is not None:
+        coverage_windows.append((coverage_start, unknown_at or end))
+    if interval_start is not None:
+        if unknown_at is not None:
+            interval_flags.add("unknown_gap_split")
+        finish_interval(unknown_at or end, right_censored=True)
     merged: list[
         tuple[datetime, datetime, bool, bool, float, int, float, set[str]]
     ] = []
     merged_count = 0
+
+    def coverage_window(timestamp: datetime) -> tuple[datetime, datetime]:
+        index = bisect_right(coverage_windows, timestamp, key=lambda span: span[0])
+        return coverage_windows[index - 1]
+
     for item in raw:
         if item[1] <= item[0]:
             continue
         if (
             merged
+            and merged[-1][0] >= coverage_window(item[0])[0]
             and (item[0] - merged[-1][1]).total_seconds() <= settings.merge_gap_seconds
             and "unknown_gap_split" not in item[7]
             and "unknown_gap_split" not in merged[-1][7]
@@ -428,6 +348,7 @@ def extract_reference_intervals(
                 gap_count,
                 max(0.0, min(1.0, confidence)),
                 tuple(sorted(flags)),
+                *coverage_window(interval_start),
             )
         )
     return NilmReferenceExtractionResult(
@@ -478,10 +399,10 @@ def _resolved_reference_state(
         return sample.state
     if settings.on_threshold is None:
         return ReferenceActivityState.UNKNOWN
-    if sample.numeric_value >= settings.on_threshold:
-        return ReferenceActivityState.ACTIVE
     if sample.numeric_value <= settings.off_threshold:  # type: ignore[operator]
         return ReferenceActivityState.INACTIVE
+    if sample.numeric_value >= settings.on_threshold:
+        return ReferenceActivityState.ACTIVE
     return ReferenceActivityState.ACTIVE if active else ReferenceActivityState.INACTIVE
 
 
@@ -655,20 +576,39 @@ def calculate_reference_power_metrics(
         not isfinite(maximum_power_gap_seconds) or maximum_power_gap_seconds < 0
     ):
         raise ValueError("maximum power gap must be finite and non-negative")
-    series = tuple(
-        sample
-        for sample in normalize_power_samples(samples)
-        if start <= sample.timestamp <= end
-    )
+    normalized = normalize_power_samples(samples)
+    timestamps = [sample.timestamp for sample in normalized]
+    first = bisect_left(timestamps, start)
+    stop = bisect_right(timestamps, end)
+    # Keep the adjacent measurements so an interpolated reference transition
+    # can fall between two power readings. Never extrapolate an endpoint.
+    nearby = normalized[max(0, first - 1) : stop + 1]
     duration = (end - start).total_seconds()
     cadence = _cadence(
-        tuple(sample for sample in series if _valid_power_sample(sample))
+        tuple(sample for sample in nearby if _valid_power_sample(sample))
     )
     maximum_gap = (
         maximum_power_gap_seconds
         if maximum_power_gap_seconds is not None
         else _freshness_seconds(cadence, thresholds)
     )
+
+    def bracketed(boundary: datetime, index: int) -> bool:
+        if not 0 < index < len(normalized):
+            return False
+        left, right = normalized[index - 1 : index + 1]
+        return (
+            left.timestamp < boundary < right.timestamp
+            and (right.timestamp - left.timestamp).total_seconds() <= maximum_gap
+            and _valid_power_sample(left)
+            and _valid_power_sample(right)
+        )
+
+    if bracketed(start, first):
+        first -= 1
+    if bracketed(end, stop):
+        stop += 1
+    series = normalized[first:stop]
     flags: set[str] = set()
     valid_count = 0
     invalid_count = 0
@@ -710,11 +650,18 @@ def calculate_reference_power_metrics(
             or seconds > maximum_gap
         ):
             continue
-        segment_power = (left_power + right_power) / 2
+        clip_start, clip_end = max(left_time, start), min(right_time, end)
+        if clip_end <= clip_start:
+            continue
+        slope = (right_power - left_power) / seconds
+        start_power = left_power + slope * (clip_start - left_time).total_seconds()
+        end_power = right_power - slope * (right_time - clip_end).total_seconds()
+        seconds = (clip_end - clip_start).total_seconds()
+        segment_power = (start_power + end_power) / 2
         covered += seconds
         energy_ws += segment_power * seconds
         weighted_segments.append((segment_power, seconds))
-        covered_spans.append((left_time, right_time))
+        covered_spans.append((clip_start, clip_end))
     longest_gap = _longest_uncovered_power_gap(covered_spans, start, end)
     coverage = covered / duration
     if coverage < thresholds.complete_energy_coverage:
@@ -815,15 +762,23 @@ def aggregate_power_samples(
 ) -> tuple[NilmAggregatePoint, ...]:
     """Sum synchronized fresh legs; missing/stale legs are explicit gaps, never zero."""
     normalized = normalize_power_samples(samples)
-    sources = tuple(
-        source_entity_ids or tuple(sorted({s.source_entity_id for s in normalized}))
+    sources = (
+        tuple(dict.fromkeys(source_entity_ids))
+        if source_entity_ids is not None
+        else tuple(sorted({s.source_entity_id for s in normalized}))
     )
     by_source = {
         source: tuple(s for s in normalized if s.source_entity_id == source)
         for source in sources
     }
     cadences = {source: _cadence(series) for source, series in by_source.items()}
-    timestamps = sorted({sample.timestamp for sample in normalized})
+    timestamps = sorted(
+        {
+            sample.timestamp
+            for sample in normalized
+            if sample.source_entity_id in by_source
+        }
+    )
     points: list[NilmAggregatePoint] = []
     for timestamp in timestamps:
         contributing: list[NilmPowerSample] = []
@@ -885,6 +840,9 @@ def derive_manual_interval_evidence(
     if end <= start:
         raise ValueError("end must be after start")
     normalized = normalize_power_samples(samples)
+    if source_entity_ids is not None:
+        selected = set(source_entity_ids)
+        normalized = tuple(s for s in normalized if s.source_entity_id in selected)
     points = aggregate_power_samples(
         normalized, source_entity_ids=source_entity_ids, thresholds=thresholds
     )

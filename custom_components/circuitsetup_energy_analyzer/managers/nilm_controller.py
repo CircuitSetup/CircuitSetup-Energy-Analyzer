@@ -127,6 +127,8 @@ def _reference_link_settings(
     requested_off = _reference_link_number(off_threshold, "reference_off_threshold")
     if requested_on is not None or requested_off is not None:
         resolved_on, resolved_off = requested_on, requested_off
+    elif threshold_w is not None:
+        resolved_on = resolved_off = legacy
     elif has_power_entity or legacy is not None:
         resolved_on = _reference_link_number(current_on, "reference_on_threshold")
         resolved_off = _reference_link_number(current_off, "reference_off_threshold")
@@ -3912,6 +3914,8 @@ class NilmController:
         target_signature_id: str,
     ) -> None:
         """Persist that one NILM signature should be treated as another."""
+        if source_signature_id == target_signature_id:
+            raise ValueError("Source and target NILM signatures must be different.")
         target = self.signature_for_review(circuit_id, target_signature_id)
         source = self.signature_for_review(circuit_id, source_signature_id)
         source["review_state"] = "merged"
@@ -3931,10 +3935,11 @@ class NilmController:
             target_fingerprint,
         ) or self.assignment_for_signature(circuit_id, source_fingerprint)
         if assignment is not None:
-            self._append_unique(
-                assignment.setdefault("signature_fingerprints", []),
-                source_fingerprint,
-            )
+            for fingerprint in (source_fingerprint, target_fingerprint):
+                self._append_unique(
+                    assignment.setdefault("signature_fingerprints", []),
+                    fingerprint,
+                )
             assignment["updated_at"] = self._coordinator.current_time().isoformat()
             source["assignment_id"] = assignment["assignment_id"]
             target["assignment_id"] = assignment["assignment_id"]

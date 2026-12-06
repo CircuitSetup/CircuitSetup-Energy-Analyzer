@@ -57,6 +57,16 @@ def test_stale_split_phase_leg_produces_a_gap_instead_of_a_false_sum() -> None:
     assert "stale_source" in points[-1].quality_flags
 
 
+def test_selected_real_power_sources_each_contribute_once() -> None:
+    points = aggregate_power_samples(
+        [sample(0, 100), NilmPowerSample(BASE + timedelta(seconds=5), 500, "other")],
+        source_entity_ids=("sensor.mains", "sensor.mains"),
+    )
+    assert [
+        (point.timestamp, point.power_w, point.source_count) for point in points
+    ] == [(BASE, 100, 1)]
+
+
 def test_start_and_stop_eligibility_are_independent() -> None:
     start_only = derive_manual_interval_evidence(
         [sample(-20, 200), sample(0, 700), sample(30, 700)],

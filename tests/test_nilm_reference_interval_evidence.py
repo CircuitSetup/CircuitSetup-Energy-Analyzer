@@ -276,6 +276,93 @@ def power_sample(
     )
 
 
+@pytest.mark.parametrize("horizon", (45, 100))
+def test_trailing_unknown_has_no_observed_right_boundary(horizon: int) -> None:
+    result = extract_reference_intervals(
+        rows((0, "off"), (10, "on"), (35, "on"), (40, "unavailable")),
+        start=BASE,
+        end=BASE + timedelta(seconds=horizon),
+        settings=SETTINGS,
+    )
+    (interval,) = result.intervals
+    assert interval.end == BASE + timedelta(seconds=40)
+    assert interval.right_censored
+    assert result.diagnostics.bridged_unknown_gap_count == 0
+
+
+def test_persistent_pre_window_binary_state_covers_an_unchanged_window() -> None:
+    result = extract_reference_intervals(
+        rows((-90, "on")),
+        start=BASE,
+        end=BASE + timedelta(seconds=60),
+        settings=SETTINGS,
+    )
+    (interval,) = result.intervals
+    assert (interval.start, interval.end) == (BASE, BASE + timedelta(seconds=60))
+    assert interval.left_censored and interval.right_censored
+
+
+def test_reference_crossing_cannot_backdate_before_requested_window() -> None:
+    result = extract_reference_intervals(
+        rows((-30, 0), (10, 20), (40, 20)),
+        start=BASE,
+        end=BASE + timedelta(seconds=50),
+        settings=SETTINGS,
+    )
+    (interval,) = result.intervals
+    assert interval.start == BASE
+    assert interval.left_censored
+
+
+def test_unknown_split_keeps_each_runs_coverage_and_flags_independent() -> None:
+    result = extract_reference_intervals(
+        rows(
+            (0, "on"),
+            (10, "unknown"),
+            (15, "on"),
+            (30, "unknown"),
+            (65, "on"),
+            (90, "off"),
+            (120, "off"),
+            (150, "on"),
+            (180, "off"),
+        ),
+        start=BASE,
+        end=BASE + timedelta(seconds=210),
+        settings=SETTINGS,
+    )
+    first, resumed, later = result.intervals
+    assert first.unknown_duration_seconds == 5
+    assert first.right_censored
+    assert resumed.unknown_duration_seconds == 0
+    assert resumed.left_censored
+    assert later.state_coverage == later.evidence_confidence == 1
+    assert later.quality_flags == ()
+
+
+def test_newly_confirmed_on_keeps_hysteresis_deadband_active() -> None:
+    result = extract_reference_intervals(
+        rows((0, 0), (10, 12), (40, 7), (80, 7), (120, 0)),
+        start=BASE,
+        end=BASE + timedelta(seconds=160),
+        settings=SETTINGS,
+    )
+    (interval,) = result.intervals
+    assert interval.end == BASE + timedelta(seconds=91.428571)
+
+
+def test_default_zero_watt_threshold_excludes_idle_history() -> None:
+    result = extract_reference_intervals(
+        rows((0, 0), (300, 0), (600, 90), (900, 0)),
+        start=BASE,
+        end=BASE + timedelta(seconds=1200),
+        settings=NilmReferenceExtractionSettings(on_threshold=0, off_threshold=0),
+    )
+    assert [(i.start, i.end) for i in result.intervals] == [
+        (BASE + timedelta(seconds=600), BASE + timedelta(seconds=900))
+    ]
+
+
 def test_reference_power_metrics_normalize_compatible_units() -> None:
     metrics = calculate_reference_power_metrics(
         (
@@ -291,6 +378,26 @@ def test_reference_power_metrics_normalize_compatible_units() -> None:
     assert metrics.median_power_w == 1000
     assert metrics.measured_energy_kwh == pytest.approx(1 / 60)
     assert metrics.energy_complete is True
+
+
+def test_reference_power_integrates_only_the_requested_part_of_a_ramp() -> None:
+    samples = (power_sample(0, 0), power_sample(20, 200))
+    metrics = calculate_reference_power_metrics(
+        samples,
+        start=BASE + timedelta(seconds=4),
+        end=BASE + timedelta(seconds=10),
+        maximum_power_gap_seconds=20,
+    )
+    assert metrics.average_power_w == 70
+    assert metrics.covered_duration_seconds == 6
+    assert metrics.measured_energy_kwh == pytest.approx(420 / 3_600_000)
+    sparse = calculate_reference_power_metrics(
+        samples,
+        start=BASE + timedelta(seconds=4),
+        end=BASE + timedelta(seconds=10),
+        maximum_power_gap_seconds=10,
+    )
+    assert sparse.partial_energy_kwh is None
 
 
 def test_reference_power_metrics_preserve_missing_and_invalid_samples() -> None:

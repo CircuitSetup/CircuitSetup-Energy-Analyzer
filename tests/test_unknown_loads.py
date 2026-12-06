@@ -2261,3 +2261,71 @@ def test_stale_check_requires_metadata_for_unresolved_legacy_rows() -> None:
     }
 
     assert unknown_loads.unknown_load_inventory_needs_rebuild(state)
+
+
+def test_explicit_zero_evidence_strength_is_not_replaced_by_legacy_confidence() -> None:
+    from dataclasses import replace
+
+    candidate = replace(
+        signature("zero-evidence", 500.0, 20.0, 501.0), evidence_strength=0.0
+    )
+    assert estimate_unknown_load(candidate)["evidence_strength"] == 0.0
+
+
+def test_edge_only_inventory_clips_runtime_to_each_named_window() -> None:
+    now = BASE_TIME + timedelta(days=10)
+    candidate = signature(
+        "on-500", 500.0, 20.0, 501.0, split_phase_type="single_leg_a", dominant_leg="a"
+    )
+    events = [edge(0, 500.0, var=20.0), edge(60, -500.0, var=-20.0, direction="off")]
+    result = build_unknown_load_inventory(
+        circuit_id="mains", signatures=[candidate], edges=events, now=now
+    )
+    load = result["unknown_loads"][0]
+    assert load["runtime_today_minutes"] == 0.0
+    assert load["runtime_7_days_minutes"] == 0.0
+    assert load["runtime_30_days_minutes"] == 60.0
+    assert load["runtime_windows"]["today"]["included_session_count"] == 0
+    assert load["runtime_windows"]["30_days"]["included_session_count"] == 1
+    assert load["estimated_energy_today_kwh"] == 0.0
+    assert load["estimated_energy_30_days_kwh"] == 0.5
+    assert result["unknown_estimated_energy_today_kwh"] == 0.0
+    assert result["unknown_estimated_energy_7_days_kwh"] == 0.0
+    assert result["unknown_estimated_energy_30_days_kwh"] == 0.5
+
+
+def test_edge_only_current_runtime_excludes_earlier_completed_runs() -> None:
+    candidate = signature(
+        "on-500", 500.0, 20.0, 501.0, split_phase_type="single_leg_a", dominant_leg="a"
+    )
+    events = [
+        edge(0, 500.0, var=20.0),
+        edge(60, -500.0, var=-20.0, direction="off"),
+        edge(120, 500.0, var=20.0),
+    ]
+    result = build_unknown_load_inventory(
+        circuit_id="mains",
+        signatures=[candidate],
+        edges=events,
+        now=BASE_TIME + timedelta(minutes=150),
+    )
+    load = result["unknown_loads"][0]
+    assert load["current_runtime_minutes"] == 30.0
+    assert load["runtime_today_minutes"] == 90.0
+
+
+def test_edge_only_rebuild_preserves_component_labels() -> None:
+    candidate = signature("on-500", 500.0, 20.0, 501.0)
+    original = build_unknown_load_inventory(
+        circuit_id="mains", signatures=[candidate], edges=[], now=BASE_TIME
+    )
+    original["unknown_loads"][0].update(user_label="Basement pump", labels=["reviewed"])
+    rebuilt = build_unknown_load_inventory(
+        circuit_id="mains",
+        signatures=[candidate],
+        edges=[],
+        now=BASE_TIME,
+        existing_state=original,
+    )
+    assert rebuilt["unknown_loads"][0]["user_label"] == "Basement pump"
+    assert rebuilt["unknown_loads"][0]["labels"] == ["reviewed"]

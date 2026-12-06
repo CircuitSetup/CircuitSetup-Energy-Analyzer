@@ -16,6 +16,7 @@ from custom_components.circuitsetup_energy_analyzer.models import (
     SensorRef,
     SensorRole,
 )
+from custom_components.circuitsetup_energy_analyzer.nilm import NilmEdgeDetector
 
 
 @pytest.mark.parametrize(
@@ -119,6 +120,48 @@ def test_dual_phase_stale_current_uses_combined_power_threshold() -> None:
     assert sample.current is None
     assert "sensor.dryer_l1_current stale" in sample.quality_issues
     assert "sensor.dryer_l2_current stale" in sample.quality_issues
+
+
+@pytest.mark.parametrize("mode", [CircuitMode.MAINS_NILM, CircuitMode.DUAL_PHASE])
+def test_nilm_detects_updates_on_one_fresh_leg_without_recounting_snapshots(mode):
+    now = datetime(2026, 7, 1, tzinfo=UTC)
+    config = CircuitConfig(
+        circuit_id="feed",
+        name="Feed",
+        appliance_profile=ApplianceProfile.MAINS_NILM,
+        mode=mode,
+        sensors=(
+            SensorRef("sensor.a", SensorRole.REAL_POWER, leg="l1"),
+            SensorRef("sensor.b", SensorRole.REAL_POWER, leg="l2"),
+        ),
+    )
+    states = {}
+    builder = SourceSampleBuilder(SimpleNamespace(states=states))
+    detector = NilmEdgeDetector(min_delta_w=100, confirmation_samples=2)
+
+    def power(watts, time):
+        return SimpleNamespace(
+            state=str(watts), last_updated=time, attributes={"unit_of_measurement": "W"}
+        )
+
+    states["sensor.a"] = states["sensor.b"] = power(10, now)
+    assert detector.process(builder.sample_for_config(config, now)) == []
+    first = now + timedelta(seconds=5)
+    states["sensor.a"] = power(510, first)
+    assert detector.process(builder.sample_for_config(config, first)) == []
+    assert (
+        detector.process(
+            builder.sample_for_config(config, first + timedelta(seconds=1))
+        )
+        == []
+    )
+    confirmed = first + timedelta(seconds=2)
+    states["sensor.a"] = power(511, confirmed)
+    sample = builder.sample_for_config(config, confirmed)
+    assert dict(sample.source_updated_at_by_role)[SensorRole.REAL_POWER] == now
+    (edge,) = detector.process(sample)
+    assert edge.timestamp == first
+    assert edge.delta_w == pytest.approx(500, abs=1)
 
 
 def test_mains_nilm_suppresses_stale_current_while_aggregate_power_is_inactive() -> (

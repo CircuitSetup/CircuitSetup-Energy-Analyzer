@@ -6120,7 +6120,7 @@ def test_session_pairing_does_not_learn_energy_from_partial_residual_trace() -> 
     assert session.measured_energy_kwh is None
     assert session.partial_energy_kwh == pytest.approx(0.002)
     assert session.energy_source == "residual_trace_partial"
-    assert session.estimated_energy_kwh == pytest.approx(0.017)
+    assert session.estimated_energy_kwh == pytest.approx(0.016667)
 
 
 def test_session_pairing_memoizes_and_bounds_trace_evidence(
@@ -7215,3 +7215,85 @@ def test_nilm_publication_gates_extend_the_validation_readiness_contract() -> No
         "feedback_evidence_unavailable"
         in publication_without_feedback["publication_readiness"]["reasons"]
     )
+
+
+@pytest.mark.parametrize("repeated_at", [10, 9])
+def test_edge_detector_does_not_confirm_with_repeated_or_backdated_samples(repeated_at):
+    detector = NilmEdgeDetector(min_delta_w=100, confirmation_samples=2)
+    assert detector.process(sample(0, 0)) == []
+    assert detector.process(sample(10, 1000)) == []
+    assert detector.process(sample(repeated_at, 1000)) == []
+    assert detector.process(sample(20, 0)) == []
+
+
+def test_edge_detector_requires_fresh_real_power_to_confirm():
+    detector = NilmEdgeDetector(min_delta_w=100, confirmation_samples=2)
+
+    def reading(at, power, source_at):
+        return timed_sample(
+            at,
+            power,
+            reactive_power=None,
+            apparent_power=None,
+            power_factor=None,
+            updated_at={SensorRole.REAL_POWER: source_at},
+        )
+
+    assert detector.process(reading(0, 0, 0)) == []
+    assert detector.process(reading(10, 1000, 10)) == []
+    assert detector.process(reading(11, 1000, 10)) == []
+    assert detector.process(reading(20, 0, 20)) == []
+    assert detector.process(reading(30, 1000, 30)) == []
+    confirmed = detector.process(reading(40, 1000, 40))
+    assert [(item.timestamp, item.delta_w) for item in confirmed] == [
+        (BASE_TIME + timedelta(seconds=30), 1000)
+    ]
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), -float("inf")])
+def test_edge_detector_nonfinite_power_breaks_continuity(invalid):
+    detector = NilmEdgeDetector(min_delta_w=100)
+    assert detector.process(sample(0, 0)) == []
+    assert detector.process(sample(10, invalid)) == []
+    assert detector.process(sample(20, 1000)) == []
+    edges = detector.process(sample(30, 0))
+    assert [item.delta_w for item in edges] == [-1000]
+
+
+def test_assignment_model_preserves_residual_trace_plateau_provenance():
+    model = build_nilm_assignment_model(
+        {"assignment_id": "pump", "confirmed_session_ids": ["one"]},
+        [
+            {
+                "session_id": "one",
+                "assignment_id": "pump",
+                "end": "2026-06-01T10:00:00+00:00",
+                "on_delta_w": 80,
+                "off_delta_w": -80,
+                "plateau_power_w": 75,
+                "confidence": 1.0,
+            }
+        ],
+    )
+    assert model["states"][1]["power_source"] == "plateau"
+    assert model["run_profile"]["plateau_w"]["source_counts"] == {"residual_trace": 1}
+
+
+def test_short_nilm_sessions_preserve_sub_watt_hour_energy():
+    sessions = pair_nilm_sessions_for_signatures(
+        [edge(0, 40), edge(30, -40)],
+        mains_circuit_id="mains",
+        signature_specs=[{"signature_fingerprint": "small-load", "median_delta_w": 40}],
+    )
+    assert len(sessions) == 1
+    assert sessions[0].estimated_energy_kwh == pytest.approx(0.000333)
+
+
+def test_recurring_signature_support_pairs_oldest_edges_before_expiry():
+    signatures = cluster_recurring_signatures([
+        edge(0, 101), edge(1000, 100), edge(100000, 100),
+        edge(1100, -100), edge(44000, -100), edge(100100, -100),
+    ])
+    assert len(signatures) == 2
+    assert all(signature.paired_occurrence_count == 3 for signature in signatures)
+    assert all(signature.on_off_support == 1.0 for signature in signatures)

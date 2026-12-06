@@ -4518,7 +4518,7 @@ export function createNilmWorkspaceMethods({
   }
 
   _nilmSessionDuration(session) {
-    const explicitDuration = Number(session && session.duration_seconds);
+    const explicitDuration = this._nilmFiniteNumber(session && session.duration_seconds);
     if (Number.isFinite(explicitDuration)) {
       return this._formatDuration(explicitDuration);
     }
@@ -4547,7 +4547,7 @@ export function createNilmWorkspaceMethods({
   }
 
   _formatNilmWatts(value) {
-    const number = Number(value);
+    const number = this._nilmFiniteNumber(value);
     return Number.isFinite(number) ? this._formatNumber(number) : this._panelText("common.unknown");
   }
 

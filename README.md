@@ -253,6 +253,8 @@ The graph shows measured source watts; separated power and energy are estimates.
 
 A linked `switch`, `binary_sensor`, or `input_boolean` can provide authoritative on/off state while available. A linked real-power sensor supplies validation evidence without replacing NILM energy. **Link and Import History** and **Refresh Reference History** import recorder-backed intervals without duplicating them.
 
+Reference power thresholds are in watts. The importer converts recorded power readings before applying the thresholds. If the reference goes unavailable for the rest of the selected window, the imported interval stops at the outage and the appliance's actual stop time remains unknown. Predictions during an uncovered outage stay unevaluated.
+
 Interval edits remain unsaved until **Save** or **Save Changes**; **Cancel** discards the draft. **Expected** keeps a reviewed load in the model without publishing it. After restart, component state waits for fresh source evidence. NILM estimates are not safety or control evidence.
 
 ## Alerts and feedback

@@ -1070,8 +1070,40 @@ def test_nilm_reference_intervals_generate_from_on_off_history() -> None:
     ]
 
 
+def test_reference_history_uses_each_samples_recorded_unit() -> None:
+    from custom_components.circuitsetup_energy_analyzer.services import (
+        _nilm_reference_power_metrics,
+    )
+
+    rows = {
+        "sensor.pump": [
+            {
+                "last_changed": "2026-08-01T00:00:00Z",
+                "state": "100",
+                "attributes": {"unit_of_measurement": "W"},
+            },
+            {
+                "last_changed": "2026-08-01T00:00:30Z",
+                "state": "0.1",
+                "attributes": {"unit_of_measurement": "kW"},
+            },
+        ]
+    }
+    metrics = _nilm_reference_power_metrics(
+        rows,
+        "sensor.pump",
+        start="2026-08-01T00:00:00Z",
+        end="2026-08-01T00:00:30Z",
+        unit="kW",
+    )
+    assert metrics["average_power_w"] == 100
+
+
 def test_nilm_reference_intervals_do_not_fabricate_a_boundary_across_unknown_history(
 ) -> None:
+    from custom_components.circuitsetup_energy_analyzer.nilm_validation import (
+        match_nilm_validation_intervals,
+    )
     from custom_components.circuitsetup_energy_analyzer.services import (
         ServiceValidationError,
         _nilm_reference_intervals_from_history,
@@ -1113,8 +1145,24 @@ def test_nilm_reference_intervals_do_not_fabricate_a_boundary_across_unknown_his
     )
 
     assert [(item["start"], item["end"]) for item in intervals] == [
+        ("2026-08-01T00:10:00+00:00", "2026-08-01T00:20:00+00:00"),
         ("2026-08-01T00:40:00+00:00", "2026-08-01T00:50:00+00:00"),
     ]
+    result = match_nilm_validation_intervals(
+        [
+            {
+                "session_id": "during-outage",
+                "start": "2026-08-01T00:25:00Z",
+                "end": "2026-08-01T00:35:00Z",
+            }
+        ],
+        [
+            dict(item, ground_truth_entity_id="binary_sensor.dishwasher")
+            for item in intervals
+        ],
+        circuit_id="mains",
+    )
+    assert result.unevaluated_session_ids == ("during-outage",)
 
     with pytest.raises(ServiceValidationError) as exc_info:
         _nilm_reference_intervals_from_history(
@@ -1334,7 +1382,7 @@ def test_nilm_reference_evidence_withholds_material_negative_power_metrics(
 
     evidence = _nilm_reference_evidence(
         NilmReferenceInterval(
-            start, end, None, None, False, False, 1.0, 0.0, 0, 1.0, ()
+            start, end, None, None, False, False, 1.0, 0.0, 0, 1.0, (), start, end
         ),
         settings=NilmReferenceExtractionSettings(
             on_threshold=None,
@@ -3739,8 +3787,11 @@ async def test_nilm_label_interval_service_ignores_boolean_transition() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("unit", "running"), [("W", "90"), ("kW", "0.09")])
 async def test_nilm_sensor_label_interval_service_generates_from_history(
     monkeypatch: pytest.MonkeyPatch,
+    unit: str,
+    running: str,
 ) -> None:
     from custom_components.circuitsetup_energy_analyzer import services
     from custom_components.circuitsetup_energy_analyzer.services import (
@@ -3803,7 +3854,7 @@ async def test_nilm_sensor_label_interval_service_generates_from_history(
                 },
                 {
                     "entity_id": entity_id,
-                    "state": "90",
+                    "state": running,
                     "last_changed": "2026-06-02T12:10:00+00:00",
                 },
                 {
@@ -3820,6 +3871,11 @@ async def test_nilm_sensor_label_interval_service_generates_from_history(
     hass = SimpleNamespace(
         data={DOMAIN: {"entry-1": coordinator}},
         services=FakeServices(),
+        states=SimpleNamespace(
+            get=lambda _: SimpleNamespace(
+                attributes={"unit_of_measurement": unit, "device_class": "power"}
+            )
+        ),
         bus=SimpleNamespace(async_fire=lambda event_type, event_data=None: None),
     )
 
