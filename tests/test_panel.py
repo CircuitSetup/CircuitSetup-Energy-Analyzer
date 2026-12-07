@@ -7292,6 +7292,104 @@ def test_nilm_workspace_payload_filters_sessions_by_feedback_fingerprint() -> No
     )
 
 
+@pytest.mark.parametrize(
+    "review", [None, "confirmed_session_ids", "rejected_session_ids"]
+)
+def test_nilm_workspace_counts_reclassified_edge_pair_once(review: str | None) -> None:
+    from custom_components.circuitsetup_energy_analyzer.nilm import NilmEdge
+    from custom_components.circuitsetup_energy_analyzer.panel_nilm import (
+        nilm_workspace_collection_payload,
+        nilm_workspace_payload,
+    )
+
+    coordinator = _nilm_workspace_coordinator(
+        entry_id="entry-1", name="Mains", entity_id="sensor.mains_power"
+    )
+    signature = {
+        "signature_id": "load-1",
+        "feedback_fingerprint": "original-mixed",
+        "typical_watts": 472.0,
+    }
+    coordinator.state.nilm_unknown_loads_by_circuit = {
+        "mains": {"unknown_loads": [signature]}
+    }
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    end = start + timedelta(minutes=48)
+    edges = [
+        NilmEdge(start, 445, -58, 450, 0.0, "on"),
+        NilmEdge(end, -499, 1, -499, 0.0, "off"),
+    ]
+    coordinator._nilm_unmatched_edges = {"mains": edges}
+    (original,) = nilm_workspace_payload([coordinator], circuit_id="mains")["sessions"]
+    saved_id = original["session_id"]
+    coordinator.store_data.nilm_session_history_by_circuit = {
+        "mains": [{**original, "measured_energy_kwh": 0.37}]
+    }
+    if review:
+        coordinator.store_data.nilm_appliance_assignments_by_circuit = {
+            "mains": [
+                {
+                    "assignment_id": "pump",
+                    "display_name": "Pump",
+                    "session_ids": [saved_id],
+                    review: [saved_id],
+                }
+            ]
+        }
+
+    signature["feedback_fingerprint"] = "reclassified-leg-b"
+    edges.extend(
+        [
+            NilmEdge(start + timedelta(hours=3), 445, -58, 450, 0.0, "on"),
+            NilmEdge(end + timedelta(hours=3), -499, 1, -499, 0.0, "off"),
+        ]
+    )
+    workspace = nilm_workspace_payload([coordinator], circuit_id="mains")
+    page = nilm_workspace_collection_payload(
+        [coordinator], circuit_id="mains", collection="sessions"
+    )
+    assert workspace["session_count"] == page["total_count"] == 2
+    for sessions in (workspace["sessions"], page["items"]):
+        saved, sibling = sorted(sessions, key=lambda row: row["start"])
+        assert saved["session_id"] == saved_id
+        assert saved["signature_fingerprint"] == "original-mixed"
+        assert saved["measured_energy_kwh"] == 0.37
+        assert sibling["signature_fingerprint"] == "reclassified-leg-b"
+        assert sibling["session_id"] != saved_id
+        if review:
+            assert saved["assignment_id"] == "pump"
+            assert not saved.get("actions")
+        else:
+            assert saved["actions"]["assign"]["data"]["session_id"] == saved_id
+
+
+@pytest.mark.parametrize(
+    "stored_edges",
+    [
+        {"on_edge_id": "other-on"},
+        {"off_edge_id": "other-off"},
+        {"off_edge_id": None},
+        {"off_edge_id": None, "end": None},
+    ],
+)
+def test_nilm_session_merge_requires_both_edges_to_match(
+    stored_edges: dict[str, str | None],
+) -> None:
+    from custom_components.circuitsetup_energy_analyzer.panel_nilm import (
+        _merge_nilm_session_payloads,
+    )
+
+    generated = {
+        "session_id": "new",
+        "on_edge_id": "on",
+        "off_edge_id": "off",
+        "end": "2026-01-01T00:48:00+00:00",
+    }
+    retained = {**generated, "session_id": "saved", **stored_edges}
+    merged = _merge_nilm_session_payloads([generated], [retained])
+    assert merged == [generated, retained]
+
+
 def test_nilm_workspace_payload_restores_persisted_session_history() -> None:
     from custom_components.circuitsetup_energy_analyzer.panel_nilm import (
         nilm_workspace_payload,
