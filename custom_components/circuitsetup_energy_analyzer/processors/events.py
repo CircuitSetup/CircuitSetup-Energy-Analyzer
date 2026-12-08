@@ -8,6 +8,7 @@ from datetime import timedelta
 from typing import Any
 
 from ..alert_feedback import mapping_datetime
+from ..cycles import resume_retained_run
 from ..events import CircuitEventDetector
 from ..models import (
     ApplianceProfile,
@@ -21,6 +22,7 @@ from ..operating_detection import (
     operating_snapshot_to_dict,
     resolve_operating_detection_from_settings,
 )
+from ..profiles import supports_direct_appliance_analysis
 from .base import FeatureResult, ProcessingContext, StateUpdate
 
 
@@ -74,10 +76,25 @@ class CircuitEventProcessor:
             resolved.circuit_mode.value,
         )
         detector = self.detectors.get(circuit_config.circuit_id)
+        store_dirty = False
         if (
             detector is None
             or self._resolved_by_circuit.get(circuit_config.circuit_id) != key
         ):
+            retained_run_start, store_dirty = (
+                resume_retained_run(
+                    context.store_data.events,
+                    circuit_id=circuit_config.circuit_id,
+                    now=sample.timestamp,
+                    learning_started_at=mapping_datetime(
+                        context.store_data.learning_started_at_by_circuit.get(
+                            circuit_config.circuit_id
+                        )
+                    ),
+                )
+                if supports_direct_appliance_analysis(circuit_config)
+                else (None, False)
+            )
             detector = CircuitEventDetector(
                 on_threshold_w=resolved.profile.on_threshold_w,
                 off_threshold_w=resolved.profile.off_threshold_w,
@@ -89,6 +106,7 @@ class CircuitEventProcessor:
                 threshold_source=resolved.source,
                 appliance_profile=resolved.appliance_profile,
                 circuit_mode=resolved.circuit_mode,
+                retained_run_start=retained_run_start,
             )
             self.detectors[circuit_config.circuit_id] = detector
             self._resolved_by_circuit[circuit_config.circuit_id] = key
@@ -128,7 +146,7 @@ class CircuitEventProcessor:
         return FeatureResult(
             events=events,
             state_updates=state_updates,
-            store_dirty=bool(events),
+            store_dirty=store_dirty or bool(events),
         )
 
 
@@ -143,6 +161,8 @@ def _suppress_legacy_mains_power_quality_event(
 
 
 def _baseline_eligible(event: CircuitEvent, maintenance: Any) -> bool:
+    if event.features.get("baseline_eligible") is False:
+        return False
     if not isinstance(maintenance, Mapping):
         return True
     if maintenance.get("active") is True:

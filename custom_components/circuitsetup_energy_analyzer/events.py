@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from .models import ApplianceProfile, CircuitEvent, CircuitMode, CircuitSample
 from .operating_detection import (
     OperatingDetectionProfile,
@@ -30,6 +32,7 @@ class CircuitEventDetector:
         *,
         appliance_profile: ApplianceProfile = ApplianceProfile.MIXED,
         circuit_mode: CircuitMode = CircuitMode.SINGLE_PHASE,
+        retained_run_start: datetime | None = None,
     ) -> None:
         self._machine = OperatingStateMachine(
             ResolvedOperatingDetection(
@@ -47,6 +50,7 @@ class CircuitEventDetector:
                 circuit_mode=circuit_mode,
             ),
             voltage_sag_ratio=voltage_sag_ratio,
+            retained_run_start=retained_run_start,
         )
         self._last_result: OperatingDetectionResult | None = None
 
