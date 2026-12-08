@@ -9,8 +9,17 @@ from custom_components.circuitsetup_energy_analyzer.const import CONF_CIRCUITS
 from custom_components.circuitsetup_energy_analyzer.coordinator import (
     EnergyAnalyzerCoordinator,
 )
-from custom_components.circuitsetup_energy_analyzer.models import SensorRole
+from custom_components.circuitsetup_energy_analyzer.cycles import (
+    RUN_CYCLE_RUNTIME_TODAY_FEATURE,
+    cycle_baseline_feature_values,
+)
+from custom_components.circuitsetup_energy_analyzer.models import (
+    CircuitEvent,
+    EventType,
+    SensorRole,
+)
 from custom_components.circuitsetup_energy_analyzer.normalize import STALE_AFTER
+from custom_components.circuitsetup_energy_analyzer.storage import FeatureStoreData
 
 
 def _coordinator(now, readings, *, mode="dual_phase", store_data=None):
@@ -38,6 +47,94 @@ def _coordinator(now, readings, *, mode="dual_phase", store_data=None):
                 }
             ]
         },
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_power", [1500, 4], ids=["running", "already_idle"])
+async def test_restart_closes_retained_session_without_left_on_alert(first_power):
+    restart = datetime(2026, 12, 7, 20, tzinfo=UTC)
+    start = restart - timedelta(minutes=295 if first_power == 1500 else 360)
+    now = [restart]
+    coordinator = _coordinator(
+        now,
+        [("sensor.power", "real_power", None, "unavailable", "W", restart)],
+        mode="single_phase",
+        store_data=FeatureStoreData(
+            events=[CircuitEvent(start, "dryer", EventType.START)],
+            activity_alert_settings_by_circuit={"dryer": {"max_active_minutes": 310}},
+        ),
+    )
+    reading = coordinator.hass.states["sensor.power"]
+
+    for seconds, watts in (
+        (0, "unavailable"),
+        (10, first_power),
+        (20, "unavailable"),
+        (30, first_power),
+        (60, 4),
+        (110, 4),
+        (2400, 4),
+        (2410, 4),
+        (2420, 4),
+    ):
+        now[0] = restart + timedelta(seconds=seconds)
+        reading.state = str(watts)
+        reading.last_updated = now[0]
+        await coordinator.async_process_update()
+
+    transitions = [
+        event
+        for event in coordinator.store_data.events
+        if event.event_type in {EventType.START, EventType.STOP}
+    ]
+    assert [event.event_type for event in transitions] == [
+        EventType.START,
+        EventType.STOP,
+    ]
+    assert transitions[1].timestamp == restart + timedelta(
+        seconds=60 if first_power == 1500 else 30
+    )
+    assert transitions[1].features["baseline_eligible"] is False
+    assert coordinator.state.run_cycle_status_by_circuit["dryer"] == "idle"
+    assert all(
+        observation["feature"] != "activity_left_on"
+        for observation in coordinator.state.recent_observations_by_circuit.get(
+            "dryer", []
+        )
+    )
+    assert all(
+        alert.feature != "activity_left_on" for alert in coordinator.store_data.alerts
+    )
+
+
+@pytest.mark.asyncio
+async def test_restart_excludes_open_session_from_cycle_learning():
+    now = [datetime(2026, 12, 8, 0, 1, tzinfo=UTC)]
+    coordinator = _coordinator(
+        now,
+        [("sensor.power", "real_power", None, 1500, "W", now[0])],
+        mode="single_phase",
+        store_data=FeatureStoreData(
+            events=[
+                CircuitEvent(now[0] - timedelta(minutes=2), "dryer", EventType.START)
+            ],
+        ),
+    )
+    await coordinator.async_process_update()
+
+    assert coordinator.state.run_cycle_status_by_circuit["dryer"] == "running"
+    values = cycle_baseline_feature_values(
+        coordinator.store_data.events,
+        circuit_id="dryer",
+        now=now[0],
+    )
+    assert values[RUN_CYCLE_RUNTIME_TODAY_FEATURE] == []
+    assert all(
+        sample["source"] != "run_cycle"
+        for sample in coordinator.store_data.contextual_baseline_samples_by_circuit.get(
+            "dryer", []
+        )
     )
 
 

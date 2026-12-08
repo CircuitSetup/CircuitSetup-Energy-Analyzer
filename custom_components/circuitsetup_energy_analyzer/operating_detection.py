@@ -705,6 +705,7 @@ class OperatingStateMachine:
         resolved: ResolvedOperatingDetection,
         *,
         voltage_sag_ratio: float = 0.08,
+        retained_run_start: datetime | None = None,
     ) -> None:
         self._resolved = resolved
         self._profile = resolved.profile
@@ -718,6 +719,7 @@ class OperatingStateMachine:
         self._last_power_w: float | None = None
         self._last_on_power_w: float | None = None
         self._run_started_at: datetime | None = None
+        self._retained_run_start = retained_run_start
         self._stable_off_power_w: deque[float] = deque(
             maxlen=_OPERATING_LEARNING_SAMPLE_LIMIT
         )
@@ -770,6 +772,11 @@ class OperatingStateMachine:
 
         if watts is None:
             return self._handle_invalid_or_missing_power(sample)
+
+        if self._last_valid_power_at is None and self._retained_run_start is not None:
+            self._run_started_at = self._retained_run_start
+            self._state_since = self._retained_run_start
+            self._state = self._stable_state = OperatingState.RUNNING
 
         self._last_valid_power_at = sample.timestamp
         self._record_stable_learning_sample(sample, watts)
@@ -919,6 +926,11 @@ class OperatingStateMachine:
                     features["run_duration_s"] = (
                         event_timestamp - run_started_at
                     ).total_seconds()
+                    if run_started_at == self._retained_run_start:
+                        # The detector could not observe the full run across restart.
+                        features["baseline_eligible"] = False
+                        if self._last_on_power_w is None:
+                            features["transition_reason"] = "source_data_unavailable"
                 running_values = list(self._stable_running_power_w)
                 if (
                     self._run_idle_upper_w is not None
@@ -1330,6 +1342,8 @@ class OperatingStateMachine:
             "run_duration_s": (stop_timestamp - self._run_started_at).total_seconds(),
             "transition_reason": "source_data_unavailable",
         }
+        if self._run_started_at == self._retained_run_start:
+            features["baseline_eligible"] = False
         features.update(self._pending_transition_features(self._candidate_since))
         return CircuitEvent(
             timestamp=stop_timestamp,

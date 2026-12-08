@@ -12,6 +12,7 @@ from ..cycles import summarize_circuit_cycles
 from ..models import ApplianceProfile, CircuitConfig, CircuitMode
 from ..normalize import NormalizedCircuitSample
 from ..operating_detection import (
+    OperatingState,
     operating_state_is_running,
     resolve_operating_detection_from_settings,
 )
@@ -56,7 +57,13 @@ class ActivityAlertProcessor:
                 {},
             ).get(circuit_config.circuit_id, {}),
         ).profile.merge_gap_seconds
-        if _operating_state_is_unavailable(context, circuit_config.circuit_id):
+        snapshots = getattr(context.state, "operating_state_snapshot_by_circuit", {})
+        snapshot = (
+            snapshots.get(circuit_config.circuit_id)
+            if isinstance(snapshots, dict)
+            else None
+        )
+        if snapshot is not None and operating_state_is_running(snapshot) is None:
             return FeatureResult()
         summary = summarize_circuit_cycles(
             context.store_data.events,
@@ -76,6 +83,11 @@ class ActivityAlertProcessor:
             suppress_active_duration_alert=(
                 _is_mains_nilm(circuit_config)
                 or circuit_config.mode is CircuitMode.MIXED
+                or sample.real_power is None
+                or (
+                    snapshot is not None
+                    and snapshot.get("state") != OperatingState.RUNNING
+                )
             ),
         )
         if evidence is None:
@@ -112,17 +124,6 @@ def _observation_key(feature: str, summary: Any) -> str:
     if summary.last_stop is not None:
         return f"{feature}:{summary.last_stop.isoformat()}"
     return f"{feature}:{summary.date}"
-
-
-def _operating_state_is_unavailable(
-    context: ProcessingContext,
-    circuit_id: str,
-) -> bool:
-    snapshots = getattr(context.state, "operating_state_snapshot_by_circuit", {}) or {}
-    if not isinstance(snapshots, dict):
-        return False
-    snapshot = snapshots.get(circuit_id)
-    return snapshot is not None and operating_state_is_running(snapshot) is None
 
 
 def _is_mains_nilm(config: CircuitConfig) -> bool:

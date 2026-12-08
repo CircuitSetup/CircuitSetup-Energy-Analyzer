@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from math import isfinite
 from types import MappingProxyType
@@ -362,6 +362,44 @@ def cycle_summary_payload(summary: CircuitCycleSummary) -> dict[str, Any]:
         "scope": "today",
         "evidence_source": "retained_start_stop_events",
     }
+
+
+def resume_retained_run(
+    events: list[CircuitEvent],
+    *,
+    circuit_id: str,
+    now: datetime,
+    learning_started_at: datetime | None,
+) -> tuple[datetime | None, bool]:
+    """Recover an open run and exclude the interrupted cycle from learning."""
+    now_instant = _timeline_instant(now)
+    latest = next(
+        (
+            event
+            for event in reversed(_circuit_cycle_events(events, circuit_id))
+            if _timeline_instant(event.timestamp) <= now_instant
+        ),
+        None,
+    )
+    if latest is None or latest.event_type is not EventType.START:
+        return None, False
+
+    started_at = _timeline_instant(latest.timestamp)
+    if (
+        learning_started_at is not None
+        and started_at < _timeline_instant(learning_started_at)
+    ):
+        return None, False
+
+    changed = latest.features.get("baseline_eligible") is not False
+    if changed:
+        events[events.index(latest)] = replace(
+            latest, features={**latest.features, "baseline_eligible": False}
+        )
+
+    if now.tzinfo is None:
+        started_at = started_at.replace(tzinfo=None)
+    return started_at, changed
 
 
 def build_normalized_run_sessions(

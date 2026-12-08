@@ -18798,7 +18798,7 @@ async def test_runtime_notifies_configured_activity_left_on(monkeypatch) -> None
         def get(self, entity_id: str):
             assert entity_id == "sensor.fridge_power"
             return SimpleNamespace(
-                state="0",
+                state="210",
                 attributes={"unit_of_measurement": "W"},
                 last_updated=holder["time"],
             )
