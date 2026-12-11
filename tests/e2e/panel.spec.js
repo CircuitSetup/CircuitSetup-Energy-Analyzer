@@ -5401,6 +5401,7 @@ test("Appliance Detail keeps real power with an interior var name token", async 
 test("Appliance Detail omits session timeline and page-level controls", async ({ page }) => {
   await mockPanelApi(page);
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   await expect(panel.getByRole("heading", { name: "Today vs Normal" })).toBeVisible();
   const predictiveHealth = panel.locator("[data-appliance-behavior-health]");
   await expect(predictiveHealth).toBeVisible();
@@ -5434,6 +5435,7 @@ test("Appliance Detail shows a pump incident timeline", async ({ page }) => {
     return true;
   });
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   const incident = panel.locator("[data-pump-incidents]");
   await expect(incident.getByRole("heading", { name: "Pump incident timelines" })).toBeVisible();
   const row = incident.getByRole("row").last();
@@ -5480,6 +5482,7 @@ test("Appliance Detail shows water flow context", async ({ page }) => {
     page,
     "?appliance_detail=1&circuit_id=kitchen",
   );
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   const context = panel.locator("[data-water-flow-context]");
 
   await expect(context).toBeVisible();
@@ -5541,6 +5544,7 @@ test("Appliance Detail omits unavailable water flow context metrics", async ({
     page,
     "?appliance_detail=1&circuit_id=kitchen",
   );
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   const context = panel.locator("[data-water-flow-context]");
 
   await expect(context).toContainText("Future Status");
@@ -5557,6 +5561,7 @@ test("Appliance Detail omits unavailable water flow context metrics", async ({
 test("Appliance Detail shows weather-normalized HVAC response", async ({ page }) => {
   await mockPanelApi(page);
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   const efficiency = panel.locator("[data-hvac-efficiency]");
 
   await expect(efficiency).toBeVisible();
@@ -5685,6 +5690,7 @@ test("Sump Pump detail attributes completed cycles to rain and HVAC humidity", a
   });
 
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=sump");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   const drivers = panel.locator("[data-sump-driver-history]");
 
   await expect(drivers).toBeVisible();
@@ -5862,6 +5868,7 @@ test("Sump Pump rain calculation converts inches and keeps partial history unkno
 test("Appliance Detail keeps HVAC runtime independent of temperature units", async ({ page }) => {
   await mockPanelApi(page);
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   await page.evaluate(() => {
     window.__panel._hass.config.unit_system = { temperature: "°C" };
     window.__panel._render();
@@ -5906,6 +5913,7 @@ test("Appliance Detail omits unavailable HVAC efficiency metrics", async ({ page
     return true;
   });
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   const efficiency = panel.locator("[data-hvac-efficiency]");
 
   await expect(efficiency).toContainText("Upstairs");
@@ -8953,6 +8961,7 @@ test("Appliance Insights filters attention and NILM appliances", async ({ page, 
 test("Appliance Detail exposes ranges and comparisons", async ({ page, isMobile }) => {
   await mockPanelApi(page);
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
 
   await expect(panel.locator(".appliance-detail-facts")).toHaveCount(0);
   const behavior = panel.locator("[data-appliance-behavior-health]");
@@ -9074,6 +9083,7 @@ test("Appliance Detail preserves detailed history and adjacent periods", async (
     return false;
   });
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   await expect.poll(() => page.evaluate(() => (
     window.__panel._applianceDetailChartSeries[0].points.length
   ))).toBe(2000);
@@ -9183,6 +9193,7 @@ test("Appliance Detail omits a cost axis without an effective rate", async ({ pa
     return true;
   });
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   const dailyCost = panel.locator("[data-appliance-daily-cost]");
 
   await expect(dailyCost.locator("svg.chart")).toHaveCount(1);

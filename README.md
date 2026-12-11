@@ -155,7 +155,9 @@ Open an appliance tile or **Appliance Insights** to inspect a circuit. Investiga
 
 ![Appliance Insights with activity, energy comparisons, source quality, and readiness](docs/images/readme/appliance-insights.png)
 
-**Appliance Detail** brings together:
+**Appliance Detail** starts with activity, watts, energy, cost, data freshness and the first thing to check. The colored band shows the typical range at this time of day, with a marker for today's usage. Expand **What changed?** for a breakdown in percentage points when evidence is available.
+
+Expand the sections below for:
 
 - Alert evidence and source watts/amps history, with 24-hour, 7-day, and 30-day ranges.
 - **Today vs Normal**, comparing energy, runtime, run count, cost, and demand at the same point in the local day. Projections and completed-day normal ranges are labeled separately.
