@@ -431,6 +431,7 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
 
   disconnectedCallback() {
     this._chartResizeObserver?.disconnect();
+    this._cancelAlertDecision();
     this._evidenceRequestId++;
     this._panelTranslationGeneration += 1;
     this._panelTranslationLanguage = null;
@@ -536,6 +537,7 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
   }
 
   async _loadEvidence(options = {}) {
+    this._cancelAlertDecision();
     const routeKey = options.routeKey || this._routeKey();
     const routeChanged = options.routeChanged
       ?? Boolean(this._loadedRouteKey && routeKey !== this._loadedRouteKey);
@@ -612,6 +614,10 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
       await this._loadApplianceInsights(requestId, routeKey);
       return;
     }
+    if (this._preferencePage()) {
+      await this._loadPreferences(requestId, routeKey);
+      return;
+    }
     const query = params.toString();
     const apiPath = `${EVIDENCE_CALL_API_PATH}${query ? `?${query}` : ""}`;
     const fetchPath = `${EVIDENCE_API_PATH}${query ? `?${query}` : ""}`;
@@ -651,6 +657,74 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
       this._loading = false;
       this._render();
     }
+  }
+
+  _preferencePage() {
+    const params = new URL(this._routeKey(), window.location.origin).searchParams;
+    return params.get("saved_feedback") === "1" ? "feedback" : "";
+  }
+
+  _preferencePath(page) {
+    const params = new URLSearchParams({ [page]: "1" });
+    const current = new URL(this._routeKey(), window.location.origin);
+    const entry = current.searchParams.get("entry_id") || this._payload?.actions?.acknowledge?.data?.entry_id;
+    if (entry) params.set("entry_id", entry);
+    return `${current.pathname}?${params}`;
+  }
+
+  _preferencesApi(entry) {
+    const params = new URLSearchParams({ view: this._preferencePage() });
+    if (entry) params.set("entry_id", entry);
+    return `circuitsetup_energy_analyzer/preferences?${params}`;
+  }
+
+  async _loadPreferences(requestId, routeKey) {
+    const entry = new URL(routeKey, window.location.origin).searchParams.get("entry_id");
+    const path = this._preferencesApi(entry);
+    try {
+      const data = await this._requestJson(path, `/api/${path}`);
+      if (this._isCurrentRequest(requestId, routeKey)) this._payload = data;
+    } catch (error) {
+      if (this._isCurrentRequest(requestId, routeKey)) this._error = error.message;
+    } finally {
+      if (this._isCurrentRequest(requestId, routeKey)) {
+        this._loading = false;
+        this._render();
+      }
+    }
+  }
+
+  async _savePreference(entry, data, button) {
+    if (this._busyAction) return;
+    const context = this._actionContext();
+    const path = this._preferencesApi(entry);
+    this._busyAction = "preferences";
+    button.disabled = true;
+    try {
+      const result = await this._postJson(path, `/api/${path}`, data);
+      if (!context.isCurrent()) return;
+      if (result.status !== "ok") throw new Error(result.status);
+      this._busyAction = "";
+      await this._loadEvidence({ routeKey: context.routeKey });
+    } catch {
+      if (!context.isCurrent()) return;
+      this._busyAction = "";
+      this._error = this._panelText("feedback.save_failed");
+      this._render();
+    }
+  }
+
+  _renderSavedFeedback() {
+    if (!this._payload) return "";
+    const rows = this._payload.items || [];
+    return `<section class="panel">
+      ${rows.length ? rows.map((row, i) => `<div class="section-surface">
+        <h2>${this._escape(row.name)} · ${this._escape(this._friendlyFeature(row.feature || ""))}</h2>
+        <p>${this._escape(row.entry_id)} · ${this._escape(this._panelText(`feedback.${row.status}`) || row.status)} · ${this._escape(this._formatDateTime(row.decided_at))}</p>
+        ${row.expires_at ? `<p>${this._escape(this._panelTextFormat("feedback.expires", {date: this._formatDateTime(row.expires_at)}))}</p>` : ""}
+        ${row.clearable ? `<button data-clear-feedback="${i}">${this._escape(this._panelText("feedback.clear"))}</button>` : ""}
+      </div>`).join("") : this._escape(this._panelText("feedback.empty"))}
+    </section>`;
   }
 
   async _requestJson(apiPath, fetchPath) {

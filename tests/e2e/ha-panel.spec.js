@@ -81,7 +81,7 @@ test("real Home Assistant loads panel routes and accepts a reversible mutation",
   expect(new URL(page.url()).searchParams.get("alert_id")).toBe(process.env.HA_SHARED_ALERT_ID);
   await panel.locator('[data-alert-decision][value="mark_expected"]').check();
   await panel.locator("#apply_alert_decision").click();
-  await expect(panel).toContainText("Marked as expected behavior.");
+  await expect(panel).toContainText("Marked as expected behavior.", { timeout: 16_000 });
 
   await page.goto(evidenceRoute + `?circuit_id=fridge&entry_id=${configEntryId}`);
   await expect(panel.locator("h1")).toHaveText("Kitchen Fridge", {

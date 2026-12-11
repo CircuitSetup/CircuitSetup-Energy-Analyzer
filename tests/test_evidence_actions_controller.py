@@ -491,3 +491,24 @@ def test_evidence_action_controller_adjusts_repeated_count_for_unhelpful() -> No
     controller = EvidenceActionController(coordinator)
 
     assert controller.adjusted_min_repeated_for_observation(observation, 3) == 5
+
+
+@pytest.mark.asyncio
+async def test_saved_feedback_clear_only_current_notification_rule() -> None:
+    coordinator = _ActionCoordinator()
+    controller = EvidenceActionController(coordinator)
+    feedback = coordinator.store_data.alert_feedback
+    common = {"circuit_id": "oven", "feature": "daily_energy",
+              "decided_at": coordinator.now.isoformat()}
+    feedback["one"] = dict(common, status="expected")
+    feedback["two"] = dict(common, status="confirmed")
+    feedback["three"] = dict(common, status="unhelpful",
+                             expires_at=coordinator.now.isoformat())
+    rows = controller.saved_feedback()
+    assert {row["id"] for row in rows if row["clearable"]} == {"one"}
+    assert not await controller.async_clear_feedback("two", common["decided_at"])
+    assert not await controller.async_clear_feedback("three", common["decided_at"])
+    assert not await controller.async_clear_feedback("one", "older")
+    assert await controller.async_clear_feedback("one", common["decided_at"])
+    assert set(feedback) == {"two", "three"}
+    assert coordinator.saved == [coordinator.now]

@@ -2915,6 +2915,22 @@
       }
     },
     "panel": {
+      "feedback": {
+        "title": "Saved alert feedback",
+        "intro": "Clearing a notification rule keeps past learning and recorded assessments intact.",
+        "pending": "Saving in 8 seconds. Leaving this page cancels your response.",
+        "undo": "Undo",
+        "clear": "Clear notification rule",
+        "empty": "No saved feedback for this meter.",
+        "save_failed": "Could not save. Refresh and check for a newer decision.",
+        "expires": "Expires {date}",
+        "hvac": "This also starts a new heating or cooling baseline.",
+        "expected": "Expected",
+        "unhelpful": "Not helpful",
+        "confirmed": "Confirmed issue",
+        "correct": "Correct match",
+        "wrong": "Incorrect match"
+      },
       "chart_tools": {
         "expand": "Expand chart",
         "close": "Close chart",
@@ -3296,11 +3312,11 @@
           "restore": "Restore"
         },
         "helpers": {
-          "dismiss": "Clear this alert for now without teaching the analyzer.",
+          "dismiss": "Clear this alert once. A later occurrence can alert you again.",
           "confirm_estimated_run": "Confirm this completed estimated run, improve the assignment, and clear this notification.",
           "mark_confirmed": "Confirm this is a real issue. For HVAC efficiency alerts, exclude these abnormal episodes from future baselines.",
-          "mark_expected": "Teach the analyzer this behavior is expected so similar alerts are less likely.",
-          "mark_unhelpful": "Tell the analyzer this alert was inaccurate or not useful. This does not mark the behavior as normal.",
+          "mark_expected": "Mute notifications for this matching pattern for 90 days. Your thresholds and sensitivity stay the same.",
+          "mark_unhelpful": "Require more repeated evidence for matching alerts for 45 days.",
           "not_this_appliance": "Mark this completed run as the wrong appliance, return the assignment to review, and clear this notification."
         }
       },

@@ -86,6 +86,7 @@ from .panel_views import (
     NilmWorkspaceHistoryView,
     NilmWorkspaceItemView,
     NilmWorkspaceView,
+    PreferencesView,
     SetupHealthView,
 )
 from .panel_views import (
@@ -1417,7 +1418,15 @@ def _payload_for_alert(
             "status": status,
             "requested_alert_id": requested_alert_id,
             "requested_circuit_id": requested_circuit_id,
-            "alert": detail,
+            "alert": {
+                **detail,
+                "resets_hvac_baseline": (
+                    alert.features.get("health_feature") == "hvac_thermostat_efficiency"
+                    and str(alert.features.get("stream_id") or "").startswith(
+                        f"{alert.circuit_id}|"
+                    )
+                ),
+            },
             "circuit": _circuit_payload(config),
             "actions": _actions_for_context(
                 coordinator,
@@ -2561,6 +2570,7 @@ def _register_view(hass: Any) -> None:
         register_view(NilmWorkspaceItemView())
         register_view(NilmWorkspaceHistoryView())
         register_view(NilmIntervalEvidenceView())
+        register_view(PreferencesView())
 
 
 async def _async_register_panel(hass: Any) -> bool:

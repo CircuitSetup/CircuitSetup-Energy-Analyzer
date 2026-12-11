@@ -44,6 +44,35 @@ export function createEvidenceViewMethods({
     }
   }
 
+  _cancelAlertDecision() {
+    if (!this._pendingDecision) return;
+    clearTimeout(this._pendingDecision.timer);
+    window.removeEventListener("pagehide", this._pendingDecision.cancel);
+    this._pendingDecision = null;
+  }
+
+  _queueAlertDecision() {
+    if (this._busyAction || this._pendingDecision || !this._alertDecision) return;
+    const context = this._actionContext();
+    const decision = this._alertDecision;
+    const alert = this._payload?.alert;
+    const cancel = () => {
+      this._cancelAlertDecision();
+      this._render();
+      this.shadowRoot.querySelector("#apply_alert_decision")?.focus();
+    };
+    const timer = setTimeout(() => {
+      this._cancelAlertDecision();
+      if (!context.isCurrent() || !this.isConnected || alert !== this._payload?.alert) return;
+      this._alertDecision = decision;
+      this._applyAlertDecision();
+    }, 8000);
+    this._pendingDecision = { timer, cancel };
+    window.addEventListener("pagehide", cancel);
+    this._render();
+    this.shadowRoot.querySelector("#undo_alert_decision")?.focus();
+  }
+
   async _applyAlertDecision() {
     if (!this._alertDecision) {
       this._setInlineFeedback("alert-response", "error", this._panelText("errors.alert_decision_required"));
@@ -139,12 +168,7 @@ export function createEvidenceViewMethods({
       </section>
       ${this._renderAlertComparison(alert)}
       ${this._renderSafetyNotice(alert)}
-      <section class="evidence-section evidence-investigation">
-        <div class="section-surface" data-evidence-graph>
-          <h2>${this._escape(this._panelText("evidence.sections.graph"))}</h2>
-          ${this._renderChart(alert)}
-        </div>
-        <div class="evidence-explanation" data-evidence-explanation>
+        <div class="evidence-explanation" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))" data-evidence-explanation>
           <section class="section-surface">
             <h2>${this._escape(this._panelText("evidence.sections.what_happened"))}</h2>
             <p>${this._escape(alert.what_happened || alert.message || this._panelText("evidence.fallbacks.what_happened"))}</p>
@@ -158,8 +182,11 @@ export function createEvidenceViewMethods({
             <p>${this._escape(alert.what_to_check_first || this._changeSummary(alert))}</p>
           </section>
         </div>
-      </section>
       ${this._renderAlertResponse()}
+        <div class="section-surface" data-evidence-graph>
+          <h2>${this._escape(this._panelText("evidence.sections.graph"))}</h2>
+          ${this._renderChart(alert)}
+        </div>
       <details class="evidence-section disclosure section-surface" data-evidence-technical>
         <summary>${this._escape(this._panelText("evidence.sections.technical_details"))}</summary>
         <div class="summary">
@@ -203,13 +230,19 @@ export function createEvidenceViewMethods({
     if (!availableChoices.length) {
       return "";
     }
+    if (this._pendingDecision) {
+      return `<section class="response-section section-surface">
+        <p role="status">${this._escape(this._panelText("feedback.pending"))}</p>
+        <button id="undo_alert_decision">${this._escape(this._panelText("feedback.undo"))}</button>
+      </section>`;
+    }
     const busy = availableChoices.some(([key]) => this._busyAction === key);
     return `<section class="evidence-section response-section section-surface">
       <fieldset class="decision-group">
         <legend>${this._escape(this._panelText("actions.groups.respond_title"))}</legend>
         <p class="muted">${this._escape(this._panelText("actions.groups.respond_description"))}</p>
         <div class="decision-tiles">
-          ${availableChoices.map(([key, icon, label, helper]) => `<label class="decision-tile"><input type="radio" name="alert_decision" value="${key}" data-alert-decision ${this._alertDecision === key ? "checked" : ""} ${busy ? "disabled" : ""}><ha-icon icon="${icon}"></ha-icon><span><strong>${this._escape(this._panelText(label))}</strong><small>${this._escape(this._panelText(helper))}</small></span></label>`).join("")}
+          ${availableChoices.map(([key, icon, label, helper]) => `<label class="decision-tile"><input type="radio" name="alert_decision" value="${key}" data-alert-decision ${this._alertDecision === key ? "checked" : ""} ${busy ? "disabled" : ""}><ha-icon icon="${icon}"></ha-icon><span><strong>${this._escape(this._panelText(label))}</strong><small>${this._escape(this._panelText(helper))}${key === "mark_expected" && this._payload.alert?.resets_hvac_baseline ? " " + this._escape(this._panelText("feedback.hvac")) : ""}</small></span></label>`).join("")}
         </div>
       </fieldset>
       <button type="button" id="apply_alert_decision" ${this._alertDecision && !busy ? "" : "disabled"}>${this._escape(this._panelText("actions.labels.apply"))}</button>

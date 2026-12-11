@@ -269,12 +269,14 @@ When an alert appears:
 
 1. Select **Open evidence** in the notification. **Alert Evidence** shows the observed/expected comparison, history graph, explanation, and technical details.
 2. Check source availability, units, CT direction, phase pairing, and appliance assignment before investigating the appliance.
-3. Choose a response in the evidence panel and select **Apply**.
+3. Choose a response and select **Apply**. You have eight seconds to select **Undo**. Leaving the panel during that time also cancels the response. Direct Home Assistant service calls take effect immediately.
+
+Administrators can open **Saved alert feedback** from Setup Health or alert evidence to review decisions and clear active notification rules. Clearing a rule preserves earlier learning and assessments. For thermostat efficiency alerts, marking a pattern expected starts a new baseline.
 
 | Response | Effect |
 |---|---|
-| Acknowledge | Clears the current episode; a later recurrence can alert again. |
-| Expected | Remembers the matching pattern for about 90 days. |
+| Dismiss | Clears the current episode; a later recurrence can alert again. |
+| Expected | Mutes matching notifications for 90 days without changing sensitivity or thresholds. |
 | Confirmed issue | Retains your assessment; affected HVAC response episodes are excluded from learning. |
 | Not helpful | Requires more repeated matching evidence for about 45 days. |
 

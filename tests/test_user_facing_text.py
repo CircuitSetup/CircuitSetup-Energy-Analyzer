@@ -8742,8 +8742,8 @@ def test_alert_evidence_render_contracts() -> None:
       }, { name: "Kitchen Refrigerator" });
       const positions = [
         html.indexOf('data-evidence-comparison="visual"'),
-        html.indexOf("data-evidence-graph"),
         html.indexOf("data-evidence-explanation"),
+        html.indexOf("data-evidence-graph"),
         html.indexOf("data-evidence-technical"),
       ];
       assert.ok(positions.every((position) => position >= 0));

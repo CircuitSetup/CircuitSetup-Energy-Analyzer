@@ -19,8 +19,56 @@ from .panel_contracts import (
     NILM_WORKSPACE_COLLECTION_API_PATH,
     NILM_WORKSPACE_HISTORY_API_PATH,
     NILM_WORKSPACE_ITEM_API_PATH,
+    PREFERENCES_API_PATH,
     SETUP_HEALTH_API_PATH,
 )
+
+
+class PreferencesView(HomeAssistantView):
+    """Admin-only management of saved decisions, scoped by meter."""
+
+    url = PREFERENCES_API_PATH
+    name = f"api:{DOMAIN}:preferences"
+    requires_auth = True
+
+    @staticmethod
+    def _meters(request: Any) -> dict[str, Any]:
+        from . import panel
+
+        return {
+            key: item
+            for item in panel._loaded_coordinators(request.app[KEY_HASS])
+            if (key := panel._coordinator_entry_id(item))
+        }
+
+    @require_admin
+    async def get(self, request: Any) -> Any:
+        meters = self._meters(request)
+        selected = request.query.get("entry_id")
+        if selected and selected not in meters:
+            return web.json_response({"error": "missing_meter"}, status=404)
+        return web.json_response({
+            "items": [
+                {**row, "entry_id": key}
+                for key, meter in meters.items()
+                if not selected or selected == key
+                for row in meter.evidence_actions.saved_feedback()
+            ]
+        })
+
+    @require_admin
+    async def post(self, request: Any) -> Any:
+        data = await request.json()
+        meter = self._meters(request).get(request.query.get("entry_id"))
+        if not meter or not isinstance(data, Mapping):
+            return web.json_response({"error": "invalid_request"}, status=400)
+        if data.get("action") != "clear_feedback":
+            return web.json_response({"error": "invalid_action"}, status=400)
+        if not await meter.evidence_actions.async_clear_feedback(
+            data.get("id"), data.get("decided_at")
+        ):
+            return web.json_response({"error": "stale_feedback"}, status=409)
+        return web.json_response({"status": "ok"})
 
 
 class AlertEvidenceView(HomeAssistantView):

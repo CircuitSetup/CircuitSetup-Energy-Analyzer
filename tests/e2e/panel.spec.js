@@ -9371,15 +9371,19 @@ test("Suggested Settings labels an unset current value as not set", async ({ pag
 
 test("alert responses and setting preview actions call their services", async ({ page, isMobile }) => {
   test.skip(isMobile, "Mobile route and accessibility coverage runs separately.");
+  await page.clock.install();
   await mockPanelApi(page);
   const panel = await openPanel(page, "?alert_id=alert-kitchen-energy");
 
   await panel.locator('[data-alert-decision][value="mark_expected"]').check();
   await panel.locator("#apply_alert_decision").click();
+  await page.clock.fastForward(8100);
   await panel.locator('[data-alert-decision][value="mark_confirmed"]').check();
   await panel.locator("#apply_alert_decision").click();
+  await page.clock.fastForward(8100);
   await panel.locator('[data-alert-decision][value="mark_unhelpful"]').check();
   await panel.locator("#apply_alert_decision").click();
+  await page.clock.fastForward(8100);
 
   const recommendations = panel.locator('[data-alert-disclosure="recommendations"]');
   await recommendations.locator("summary").first().click();
