@@ -124,7 +124,7 @@ The dashboard uses the current entity registry, so renamed entities are respecte
 - **Energy & Costs:** available context graphs, HVAC & Thermostats, and published NILM appliance power.
 - **Insights:** mains coverage, NILM review, contextual summaries, billing-cycle totals, and selected Expert diagnostics. Empty optional views are omitted.
 
-Use the shared date control to move between periods, compare the preceding equal-length range, or download CSV. Graphs have tooltips, double-click zoom, and a History arrow that opens the displayed range in Home Assistant History.
+Use the shared date control to move between periods, compare the preceding equal-length range, or download CSV. Select a legend item to isolate a series and select it again to restore the others. **Expand chart** opens zoom, pan, reset and touch controls. The daily energy graph offers a normal range when a completed-day baseline is available. Graphs have tooltips, double-click zoom, and a History arrow that opens the displayed range in Home Assistant History.
 
 For a custom dashboard, see the [example YAML](docs/dashboard-example.yaml).
 

@@ -2915,6 +2915,17 @@
       }
     },
     "panel": {
+      "chart_tools": {
+        "expand": "Expand chart",
+        "close": "Close chart",
+        "viewer": "Expanded chart",
+        "zoom_in": "Zoom in",
+        "zoom_out": "Zoom out",
+        "earlier": "Earlier",
+        "later": "Later",
+        "reset": "Reset chart",
+        "normal_range": "Normal range"
+      },
       "detail_summary": {
         "points": "{value} percentage points",
         "heading": "Appliance summary",

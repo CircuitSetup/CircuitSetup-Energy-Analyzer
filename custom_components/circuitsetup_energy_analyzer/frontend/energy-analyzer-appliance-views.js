@@ -1633,8 +1633,14 @@ export function createApplianceViewMethods({
       energy.length && { name: this._panelText("appliance_detail.kwh_per_day"), unit: "kWh", points: energy },
       cost.length && { name: this._panelText("appliance_detail.cost_per_day"), unit: "currency", axis: energy.length ? "right" : "left", points: cost },
     ].filter(Boolean);
+    const baseline = (detail.today_vs_normal || []).find(item => ["daily_energy", "daily_energy_kwh"].includes(item.metric_id));
+    const normalRange = energy.length && typeof baseline?.full_period_normal_low === "number"
+      && typeof baseline?.full_period_normal_high === "number"
+      && Number.isFinite(baseline.full_period_normal_low) && Number.isFinite(baseline.full_period_normal_high)
+      ? { min: baseline.full_period_normal_low, max: baseline.full_period_normal_high, unit: "kWh" } : null;
     const charts = dailySeries.length ? this._chartSvg(dailySeries, {
       y_axis_label: energy.length ? "kWh" : currency,
+      ...(normalRange ? { normal_range: normalRange } : {}),
       ...(energy.length && cost.length ? { right_y_axis_label: currency } : {}),
     }) : "";
     return `<section class="panel" data-appliance-daily-cost>

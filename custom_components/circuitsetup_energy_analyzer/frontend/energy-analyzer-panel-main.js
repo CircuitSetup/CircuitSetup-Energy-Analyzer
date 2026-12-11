@@ -430,6 +430,7 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._chartResizeObserver?.disconnect();
     this._evidenceRequestId++;
     this._panelTranslationGeneration += 1;
     this._panelTranslationLanguage = null;
