@@ -77,6 +77,8 @@ For mains, utility comparison, environmental sensors or retention options, selec
 
 Administrators can open **Analyzer settings** from the analyzer panel. Choose a meter and circuit, then search for a setting. Save or cancel one edit at a time. You can change sensitivity, notification categories and delivery, a daily energy goal or the meter’s weekly digest. If another edit was saved first, reload to review it before trying again.
 
+Search for **version** in Analyzer settings to see the running and installed versions under **Advanced diagnostics**. If they differ after an update, restart Home Assistant to load the installed version.
+
 The settings page links to Home Assistant’s **Configure** menu for sources, costs, retention, layout and advanced options. **Saved alert feedback** lists prior decisions separately.
 
 ### Assign circuits correctly

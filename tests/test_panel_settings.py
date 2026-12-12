@@ -166,3 +166,17 @@ async def test_invalid_values_never_write(meter, action, value):
     meter.store_persistence.async_save_if_dirty.assert_not_awaited()
     meter.settings_controller.async_set_energy_goal_settings.assert_not_awaited()
     meter.settings_controller.async_set_circuit_sensitivity.assert_not_awaited()
+
+
+def test_installed_version_rereads_manifest_and_handles_partial_update(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(panel_settings, "__file__", str(tmp_path / "panel_settings.py"))
+    manifest = tmp_path / "manifest.json"
+    assert panel_settings.installed_version() is None
+    manifest.write_text('{"version": "1.2.3"}', encoding="utf-8")
+    assert panel_settings.installed_version() == "1.2.3"
+    manifest.write_text('{"version":', encoding="utf-8")
+    assert panel_settings.installed_version() is None
+    manifest.write_text('{"version": "1.2.4"}', encoding="utf-8")
+    assert panel_settings.installed_version() == "1.2.4"

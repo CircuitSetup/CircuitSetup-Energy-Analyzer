@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 const token = process.env.HA_ACCESS_TOKEN;
@@ -157,6 +158,9 @@ test("real settings stay scoped to one meter and reject a stale save", async ({r
     return response.json();
   };
   const kitchen = await read("browser-kitchen");
+  const manifest = JSON.parse(readFileSync("custom_components/circuitsetup_energy_analyzer/manifest.json", "utf8"));
+  expect(kitchen.running_version).toBe(manifest.version);
+  expect(kitchen.installed_version).toBe(manifest.version);
   const garage = await read("browser-garage");
   expect(garage.circuits[0].name).toBe("Garage Fridge");
   const update = () => request.post(settings + "browser-garage", {
