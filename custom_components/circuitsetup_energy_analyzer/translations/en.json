@@ -1549,6 +1549,15 @@
   "config": {
     "step": {
       "user": {
+        "title": "Choose your energy meter",
+        "description": "Select meter devices or individual sensors manually. Advanced setup includes mains, environmental context, utility comparison and retention.",
+        "data": {
+          "source_devices": "Energy meter devices",
+          "extra_source_entities": "Manual sensor selection",
+          "advanced_setup": "Use Advanced setup"
+        }
+      },
+      "advanced_setup": {
         "title": "Configure CircuitSetup Energy Analyzer",
         "description": "Step 1: select source devices or extra source sensors. Submit saves these source settings.",
         "data": {
@@ -1576,6 +1585,39 @@
           "thermostat_temperature_sensor_entities": "Optional indoor temperature sensors that can replace a thermostat's current-temperature attribute for a mapped zone.",
           "sensitivity": "Controls how quickly possible issue alerts are raised. Quiet raises fewer alerts, Balanced is the default, and Sensitive is more responsive.",
           "retention_mode": "Controls retained diagnostic evidence and events. Lightweight keeps 18 days, Standard keeps 45 days, and Diagnostic keeps 180 days; longer retention uses more storage."
+        }
+      },
+      "guided_assign": {
+        "title": "Name and identify this circuit",
+        "description": "{setup_progress}\n\nConfirm the friendly name and appliance type. Current classification: {appliance_profile} / {circuit_mode} / {power_flow}.",
+        "data": {
+          "include_circuit": "Analyze this appliance",
+          "remove_from_analysis": "Remove From Analysis",
+          "included_sensors": "Included Sensors",
+          "circuit_name": "Circuit Name",
+          "appliance_profile": "Appliance Type",
+          "circuit_composition": "Circuit Composition",
+          "nilm_detection_enabled": "Enable NILM Detection",
+          "nilm_detection_sensitivity": "NILM Detection Sensitivity",
+          "circuit_retention_mode": "Circuit Retention"
+        },
+        "data_description": {
+          "include_circuit": "Turn this off to keep the selected sensors available without creating an appliance analysis.",
+          "remove_from_analysis": "Removes this appliance from analyzer configuration after reload. Source sensors stay in Home Assistant and can be selected again later.",
+          "included_sensors": "Unchecked sensors stay available in source selection but are not used for this appliance.",
+          "circuit_name": "Edit the display name used for this analyzed circuit.",
+          "appliance_profile": "Choose the appliance type used for automatic analysis and alerts. This is ignored for Several loads with no primary.",
+          "circuit_composition": "Choose One appliance, A primary appliance plus other loads, or Several loads with no primary.",
+          "nilm_detection_enabled": "Turns on NILM edge detection for this mixed or aggregate circuit. Leave off unless this circuit contains multiple loads you want to separate.",
+          "nilm_detection_sensitivity": "Controls how small a power transition NILM should try to detect. Quiet detects larger transitions, Balanced is the default, and Sensitive detects smaller transitions.",
+          "circuit_retention_mode": "Overrides retained diagnostic history for this circuit. Lightweight keeps 18 days, Standard keeps 45 days, and Diagnostic keeps 180 days; longer retention uses more storage."
+        }
+      },
+      "verify": {
+        "title": "Verify your setup",
+        "description": "Review these checks before finishing. Sources and assignments can be adjusted later in Configure.\n\n{summary}",
+        "data": {
+          "create_dashboard_after_setup": "Create the recommended dashboard after setup"
         }
       },
       "assign": {

@@ -61,6 +61,10 @@ For manual installation, copy `custom_components/circuitsetup_energy_analyzer` i
 
 Normal setup and tuning use the Home Assistant UI; no YAML or JSON editing is required.
 
+For guided setup, choose **Energy meter devices** or **Manual sensor selection**. Review each circuit with its current readings, confirm the name and appliance type, then check the verification screen for unavailable sources, negative readings or incomplete assignments. Leave **Create the recommended dashboard after setup** selected to build it once.
+
+For mains, utility comparison, environmental sensors or retention options, select **Use Advanced setup** and follow these steps.
+
 1. Select your meter under **Source Devices**. Use **Extra Source Entities** for individual sensors outside that device selection.
 2. Add **Mains Source Entities** only for whole-panel measurements. Mains enable balance, solar, utility comparison, and optional mains NILM.
 3. Add any environmental sources you want to use; the table below explains each one.

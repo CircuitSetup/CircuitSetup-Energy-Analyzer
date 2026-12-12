@@ -1226,6 +1226,21 @@ def _selectable_source_entity_ids(
     )
 
 
+def _guided_setup_schema(source_entity_ids: Iterable[str] | None = None) -> Any:
+    """Keep first-run source selection focused on the meter and manual sensors."""
+    return vol.Schema(
+        {
+            vol.Optional(CONF_SOURCE_DEVICES, default=[]): _source_device_selector(),
+            vol.Optional(
+                CONF_EXTRA_SOURCE_ENTITIES, default=[]
+            ): _energy_entity_list_selector(
+                _selectable_source_entity_ids(source_entity_ids)
+            ),
+            vol.Optional("advanced_setup", default=False): bool,
+        }
+    )
+
+
 def _setup_schema(source_entity_ids: Iterable[str] | None = None) -> Any:
     return vol.Schema(
         {
@@ -1357,6 +1372,23 @@ def _assignment_schema(group: Mapping[str, Any]) -> Any:
         }
     )
     return vol.Schema(schema)
+
+
+def _guided_assignment_schema(group: Mapping[str, Any]) -> Any:
+    """Use existing assignment validation with advanced fields left at defaults."""
+    schema = _assignment_schema(group)
+    hidden = {
+        CONF_NILM_DETECTION_ENABLED,
+        CONF_NILM_DETECTION_SENSITIVITY,
+        FIELD_CIRCUIT_RETENTION_MODE,
+    }
+    return vol.Schema(
+        {
+            key: value
+            for key, value in schema.schema.items()
+            if str(key.schema) not in hidden
+        }
+    )
 
 
 def _assignment_composition(group: Mapping[str, Any]) -> str:
@@ -2859,6 +2891,32 @@ def _assignment_review_form(
             ),
         )
     group = groups[index]
+    if getattr(flow, "_guided_setup", False):
+        group = dict(group)
+        states = getattr(getattr(flow, "hass", None), "states", None)
+        readings = []
+        for entity_id in group.get("entity_ids", ()):
+            state = states.get(entity_id) if states is not None else None
+            if state is not None and str(
+                getattr(state, "attributes", {}).get("unit_of_measurement", "")
+            ) in {"W", "kW"}:
+                readings.append(
+                    f"{entity_id}: {state.state} "
+                    f"{state.attributes['unit_of_measurement']}"
+                )
+        group["name"] = group.get("name", "")
+        placeholders = _assignment_description_placeholders(
+            group, index=index, total=len(groups)
+        )
+        placeholders["setup_progress"] = (
+            f"Circuit {index + 1} of {len(groups)}. " + "; ".join(readings)
+        )
+        return flow.async_show_form(
+            step_id="guided_assign",
+            data_schema=_guided_assignment_schema(group),
+            errors=errors or {},
+            description_placeholders=placeholders,
+        )
     return flow.async_show_form(
         step_id="assign",
         data_schema=_assignment_schema(group),
@@ -3772,6 +3830,11 @@ class CircuitSetupEnergyAnalyzerConfigFlow(config_entries.ConfigFlow, domain=DOM
     ) -> config_entries.ConfigFlowResult:
         """Handle user setup."""
         errors: dict[str, str] = {}
+        if user_input is None:
+            self._guided_setup = True
+        elif user_input.get("advanced_setup"):
+            self._guided_setup = False
+            return await self.async_step_advanced_setup()
 
         if user_input is not None:
             try:
@@ -3788,19 +3851,97 @@ class CircuitSetupEnergyAnalyzerConfigFlow(config_entries.ConfigFlow, domain=DOM
                 if not self._assignment_groups:
                     final_config = _final_config_without_assignment_review(validated)
                     self._pending_final_config = final_config
+                    if getattr(self, "_guided_setup", False):
+                        return await self.async_step_verify()
                     if _should_show_setup_nilm_step(final_config):
                         return await self.async_step_nilm()
                     return await self.async_step_utility()
                 return assignment_result
 
         return self.async_show_form(
-            step_id="user",
-            data_schema=_setup_schema(
+            step_id=(
+                "user" if getattr(self, "_guided_setup", True) else "advanced_setup"
+            ),
+            data_schema=(
+                _guided_setup_schema
+                if getattr(self, "_guided_setup", False)
+                else _setup_schema
+            )(
                 await _async_discover_energy_source_entities(
                     getattr(self, "hass", None),
                 )
             ),
             errors=errors,
+        )
+
+    async def async_step_advanced_setup(self, user_input=None):
+        """Retain the complete original setup as an optional path."""
+        self._guided_setup = False
+        if user_input is not None:
+            return await self.async_step_user(user_input)
+        return self.async_show_form(
+            step_id="advanced_setup",
+            data_schema=_setup_schema(
+                await _async_discover_energy_source_entities(
+                    getattr(self, "hass", None)
+                )
+            ),
+        )
+
+    async def async_step_verify(self, user_input=None):
+        """Review live source warnings before creating the entry."""
+        config = dict(self._pending_final_config or {})
+        if user_input is not None:
+            config["create_dashboard_after_setup"] = bool(
+                user_input.get("create_dashboard_after_setup", False)
+            )
+            return self.async_create_entry(title=TITLE, data=config)
+        states = getattr(getattr(self, "hass", None), "states", None)
+        warnings = []
+        circuits = config.get(CONF_CIRCUITS, [])
+        if not circuits:
+            warnings.append("No circuit assignments were included.")
+        for circuit in circuits:
+            name = str(circuit.get("name", "Circuit"))
+            sensors = circuit.get("sensors", [])
+            if not any(sensor.get("role") == "real_power" for sensor in sensors):
+                warnings.append(f"{name}: incomplete sensor assignment.")
+            for sensor in sensors:
+                entity_id = sensor.get("entity_id", "")
+                state = states.get(entity_id) if states is not None else None
+                if state is None or str(state.state) in {"unknown", "unavailable"}:
+                    warnings.append(f"{name}: {entity_id} is missing or unavailable.")
+                    continue
+                try:
+                    value = float(state.state)
+                except (ValueError, TypeError):
+                    warnings.append(f"{name}: {entity_id} has no numeric reading.")
+                    continue
+                if (
+                    sensor.get("role") == "real_power"
+                    and value < 0
+                    and circuit.get("power_flow", "load") == "load"
+                ):
+                    warnings.append(f"{name}: negative load power; check CT direction.")
+            if (
+                circuit.get("mode") in {"dual_phase", "dedicated_dual_phase"}
+                and len(
+                    {sensor.get("leg") for sensor in sensors
+                     if sensor.get("role") == "real_power" and sensor.get("leg")}
+                ) < 2
+            ):
+                warnings.append(
+                    f"{name}: check phase assignment; a second leg may be missing."
+                )
+        return self.async_show_form(
+            step_id="verify",
+            data_schema=vol.Schema(
+                {vol.Optional("create_dashboard_after_setup", default=True): bool}
+            ),
+            description_placeholders={
+                "summary": "\n".join(warnings)
+                or "Selected sources and assignments are ready."
+            },
         )
 
     async def async_step_assign(
@@ -3821,11 +3962,17 @@ class CircuitSetupEnergyAnalyzerConfigFlow(config_entries.ConfigFlow, domain=DOM
                 return assignment_result
             final_config = assignment_result
             self._pending_final_config = final_config
+            if getattr(self, "_guided_setup", False):
+                return await self.async_step_verify()
             if _should_show_setup_nilm_step(final_config):
                 return await self.async_step_nilm()
             return await self.async_step_utility()
 
         return _assignment_review_form(self)
+
+    async def async_step_guided_assign(self, user_input=None):
+        """Continue the guided assignment review."""
+        return await self.async_step_assign(user_input)
 
     async def async_step_nilm(
         self,

@@ -753,8 +753,11 @@ EXPECTED_SERVICE_FIELD_NAMES = {
 
 def test_config_flow_labels_are_human_readable_and_described() -> None:
     strings = _translations()
-    data = strings["config"]["step"]["user"]["data"]
-    descriptions = strings["config"]["step"]["user"]["data_description"]
+    guided = strings["config"]["step"]["user"]
+    assert set(guided["data"]) == {"source_devices", "extra_source_entities", "advanced_setup"}
+    assert "manual" in guided["data"]["extra_source_entities"].lower()
+    data = strings["config"]["step"]["advanced_setup"]["data"]
+    descriptions = strings["config"]["step"]["advanced_setup"]["data_description"]
 
     assert data == EXPECTED_FLOW_LABELS
     assert descriptions.keys() == EXPECTED_FLOW_LABELS.keys()
@@ -777,7 +780,7 @@ def test_config_flow_labels_are_human_readable_and_described() -> None:
         assert days in descriptions["retention_mode"]
     assert (
         "saves these source settings"
-        in strings["config"]["step"]["user"]["description"].lower()
+        in strings["config"]["step"]["advanced_setup"]["description"].lower()
     )
 
 

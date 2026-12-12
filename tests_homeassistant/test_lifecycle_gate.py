@@ -198,11 +198,26 @@ async def test_config_entry_setup_reload_unload_lifecycle(
         "120.5",
         {"unit_of_measurement": "kWh", "device_class": "energy"},
     )
+    from custom_components.circuitsetup_energy_analyzer.managers import (
+        dashboard_controller,
+    )
+
+    dashboard_requests = []
+
+    async def create_dashboard(controller):
+        dashboard_requests.append(controller._coordinator.started)
+
+    monkeypatch.setattr(
+        dashboard_controller.DashboardController,
+        "async_create_dashboard",
+        create_dashboard,
+    )
     entry = MockConfigEntry(
         domain=DOMAIN,
         entry_id="lifecycle-entry",
         title="Lifecycle Gate",
         data={
+            "create_dashboard_after_setup": True,
             CONF_SOURCE_ENTITIES: [
                 "sensor.fridge_power",
                 "sensor.fridge_energy",
@@ -251,6 +266,8 @@ async def test_config_entry_setup_reload_unload_lifecycle(
 
     reloaded_coordinator = hass.data[DOMAIN][entry.entry_id]
     assert coordinator.started is False
+    assert dashboard_requests == [True]
+    assert "create_dashboard_after_setup" not in entry.data
     assert reloaded_coordinator is not coordinator
     assert reloaded_coordinator.started is True
     assert reloaded_coordinator.source_entities == coordinator.source_entities
