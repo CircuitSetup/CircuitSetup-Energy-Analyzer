@@ -5216,6 +5216,55 @@ def test_cluster_recurring_signatures_reads_each_edge_feature_once(
     assert calls <= len(retained_edges) * len(nilm_domain._CLUSTER_FEATURES)
 
 
+def test_recurring_support_does_not_resort_stops_for_every_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = nilm_domain._nilm_cluster_edge_key
+    calls = 0
+
+    def counted_key(item: NilmEdge) -> tuple:
+        nonlocal calls
+        calls += 1
+        return original(item)
+
+    monkeypatch.setattr(nilm_domain, "_nilm_cluster_edge_key", counted_key)
+    edges = [
+        transition
+        for start in range(0, 64 * 600, 600)
+        for transition in (edge(start, 300), edge(start + 60, -300))
+    ]
+
+    signatures = cluster_recurring_signatures(reversed(edges))
+
+    assert [item.paired_occurrence_count for item in signatures] == [64, 64]
+    assert calls <= 4 * len(edges)
+
+
+def test_recurring_support_shares_stops_without_reusing_or_losing_them() -> None:
+    # Both clusters fit the same stops. The first cluster starts later and
+    # must leave the early stop available to the second cluster.
+    signatures = cluster_recurring_signatures([
+        *(edge(t, 300) for t in (1000, 2000, 3000)),
+        *(edge(t, 420) for t in (0, 1100, 1900)),
+        *(edge(t, -360) for t in (30, 1030, 2030, 3030)),
+    ])
+
+    assert {
+        item.median_delta_w: item.paired_occurrence_count
+        for item in signatures if item.median_delta_w > 0
+    } == {300: 3, 420: 1}
+
+
+def test_recurring_support_includes_only_stops_inside_duration_limits() -> None:
+    signatures = cluster_recurring_signatures([
+        edge(0, 300), edge(29, -300), edge(30, -300),
+        edge(100_000, 300), edge(143_200, -300),
+        edge(200_000, 300), edge(243_201, -300),
+    ])
+
+    assert [item.paired_occurrence_count for item in signatures] == [2, 2]
+
+
 def test_cluster_recurring_signatures_separates_same_w_by_apparent_power() -> None:
     signatures = cluster_recurring_signatures(
         [

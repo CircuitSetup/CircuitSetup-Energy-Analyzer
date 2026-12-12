@@ -6693,53 +6693,42 @@ def _cluster_on_off_support(
     policy: NilmClusteringPolicy,
 ) -> dict[int, tuple[int, float]]:
     support: dict[int, tuple[int, float]] = {}
-    used_edges: set[tuple[int, int]] = set()
-    indexed = list(enumerate(clusters))
-    for on_index, on_cluster in indexed:
+    available_stops: dict[int, list[datetime]] = {}
+    min_duration = timedelta(seconds=30)
+    off_clusters = [cluster for cluster in clusters if cluster.direction == "off"]
+    for on_cluster in clusters:
         if on_cluster.direction != "on":
             continue
         candidates = [
-            (distance, off_index, off_cluster)
-            for off_index, off_cluster in indexed
-            if off_cluster.direction == "off"
+            (distance, off_cluster)
+            for off_cluster in off_clusters
             if (distance := _opposite_cluster_distance(on_cluster, off_cluster, policy))
             is not None
         ]
-        candidates.sort(key=lambda item: (item[0], _nilm_cluster_sort_key(item[2])))
+        candidates.sort(key=lambda item: (item[0], _nilm_cluster_sort_key(item[1])))
         if not candidates or (
             len(candidates) > 1
             and candidates[1][0] - candidates[0][0] <= policy.ambiguous_best_fit_margin
         ):
             continue
-        _distance, off_index, off_cluster = candidates[0]
-        pairs = 0
-        for member_index, on_edge in enumerate(
-            sorted(
-                on_cluster.members,
-                key=lambda edge: (edge.timestamp, _nilm_cluster_edge_key(edge)),
-            )
-        ):
-            if (on_index, member_index) in used_edges:
-                continue
-            available = [
-                (candidate_index, off_edge)
-                for candidate_index, off_edge in enumerate(
-                    sorted(off_cluster.members, key=_nilm_cluster_edge_key)
-                )
-                if (off_index, candidate_index) not in used_edges
-                if timedelta(seconds=30)
-                <= off_edge.timestamp - on_edge.timestamp
-                <= timedelta(hours=12)
-            ]
-            if not available:
-                continue
-            candidate_index, _off_edge = min(
-                available,
-                key=lambda item: (item[1].timestamp, _nilm_cluster_edge_key(item[1])),
-            )
-            used_edges.add((on_index, member_index))
-            used_edges.add((off_index, candidate_index))
-            pairs += 1
+        _, off_cluster = candidates[0]
+        # Support uses only timestamps. Match the oldest eligible start in
+        # one pass, keeping unused stops for other compatible ON clusters.
+        stops = available_stops.get(id(off_cluster))
+        if stops is None:
+            stops = sorted(edge.timestamp for edge in off_cluster.members)
+        starts = iter(sorted(edge.timestamp for edge in on_cluster.members))
+        start = next(starts, None)
+        remaining: list[datetime] = []
+        for stop in stops:
+            while start is not None and stop - start > NILM_SESSION_MAX_DURATION:
+                start = next(starts, None)
+            if start is None or stop - start < min_duration:
+                remaining.append(stop)
+            else:
+                start = next(starts, None)
+        available_stops[id(off_cluster)] = remaining
+        pairs = len(stops) - len(remaining)
         if not pairs:
             continue
         on_support = (2.0 * pairs) / (

@@ -1623,6 +1623,17 @@ class NilmSampleProcessor:
         payloads: list[dict[str, Any]] = []
         seen: set[str] = set()
         ambiguous_existing_ids: set[str] = set()
+        assignments = context.store_data.nilm_appliance_assignments_by_circuit.get(
+            circuit_id, []
+        )
+        by_circuit: defaultdict[str, list[CircuitEvent]] = defaultdict(list)
+        for event in self._helper_events_by_source.get(circuit_id, []):
+            by_circuit[event.circuit_id].append(event)
+        edges = self.unmatched_edges_by_circuit.get(circuit_id, [])
+        recent_edges = []
+        if assignments or by_circuit:
+            cutoff = context.now - timedelta(minutes=10)
+            recent_edges = [edge for edge in edges if edge.timestamp >= cutoff]
         for signature, current_record in zip(
             signature_list,
             current_records,
@@ -1689,23 +1700,10 @@ class NilmSampleProcessor:
                 "legacy_feedback_fingerprint": legacy_feedback_fingerprint,
                 "fingerprint_revision": 2,
             }
-            matching_edges = [
-                edge
-                for edge in self.unmatched_edges_by_circuit[circuit_id]
-                if _nilm_signature_edge_score(edge, payload) is not None
-            ]
-            signature_edges = [
-                edge for edge in matching_edges
-                if edge.timestamp >= context.now - timedelta(minutes=10)
-            ]
             assignment = next(
                 (
                     item
-                    for item in (
-                        context.store_data.nilm_appliance_assignments_by_circuit.get(
-                            circuit_id, []
-                        )
-                    )
+                    for item in assignments
                     if isinstance(item, dict)
                     and _nilm_assignment_owns_signature(
                         item,
@@ -1721,13 +1719,11 @@ class NilmSampleProcessor:
                 feedback_fingerprint,
             ):
                 self._helper_links_dirty = True
-            if assignment is None:
+            if assignment is None and assignments:
                 legacy_owner = _confirmed_placeholder_owner(
                     payload,
-                    matching_edges,
-                    context.store_data.nilm_appliance_assignments_by_circuit.get(
-                        circuit_id, []
-                    ),
+                    edges,
+                    assignments,
                     context.store_data.nilm_session_history_by_circuit.get(
                         circuit_id, []
                     ),
@@ -1746,17 +1742,19 @@ class NilmSampleProcessor:
                     legacy_owner["updated_at"] = context.now.isoformat()
                     assignment = legacy_owner
                     self._helper_links_dirty = True
+            signature_edges = []
+            if assignment is not None or by_circuit:
+                signature_edges = [
+                    edge for edge in recent_edges
+                    if _nilm_signature_edge_score(edge, payload) is not None
+                ]
             if assignment is not None and _record_assignment_model_drift(
                 assignment, feedback_fingerprint, signature_edges
             ):
                 self._helper_links_dirty = True
             if assignment is not None:
                 _enrich_nilm_payload_confidence(payload, assignment)
-            observations = self._helper_events_by_source.get(circuit_id, [])
-            if observations:
-                by_circuit: defaultdict[str, list[CircuitEvent]] = defaultdict(list)
-                for event in observations:
-                    by_circuit[event.circuit_id].append(event)
+            if by_circuit:
                 payload["helper_candidates"] = [
                     nilm_helper_candidate_to_dict(candidate)
                     for candidate in discover_nilm_helper_candidates(
@@ -1764,9 +1762,7 @@ class NilmSampleProcessor:
                     )
                 ]
                 self._helper_links_dirty |= _refresh_confirmed_helper_links(
-                    context.store_data.nilm_appliance_assignments_by_circuit.get(
-                        circuit_id, []
-                    ),
+                    assignments,
                     feedback_fingerprint,
                     payload["helper_candidates"],
                 )
@@ -4457,23 +4453,7 @@ def _confirmed_placeholder_owner(
         or _nonnegative_int(signature.get("occurrence_count")) < 3
     ):
         return None
-    starts = {
-        edge.timestamp
-        for edge in edges
-        if edge.direction == "on"
-        and _nilm_signature_edge_score(edge, signature) is not None
-    }
-    if len(starts) < 2:
-        return None
-    matching_sessions = [
-        session
-        for session in sessions
-        if isinstance(session, Mapping)
-        and str(session.get("signature_fingerprint") or "").strip().casefold()
-        == "unassigned"
-        and _runtime_datetime(session.get("start")) in starts
-    ]
-    owners: list[dict[str, Any]] = []
+    candidates = []
     for assignment in assignments:
         if not isinstance(assignment, dict):
             continue
@@ -4496,6 +4476,30 @@ def _confirmed_placeholder_owner(
             for value in _list_items(assignment.get("confirmed_session_ids"))
             if str(value or "").strip()
         }
+        if confirmed:
+            candidates.append((assignment, assignment_id, confirmed))
+    if not candidates:
+        return None
+
+    # Only legacy recovery needs matches beyond the recent helper window.
+    starts = {
+        edge.timestamp
+        for edge in edges
+        if edge.direction == "on"
+        and _nilm_signature_edge_score(edge, signature) is not None
+    }
+    if len(starts) < 2:
+        return None
+    matching_sessions = [
+        session
+        for session in sessions
+        if isinstance(session, Mapping)
+        and str(session.get("signature_fingerprint") or "").strip().casefold()
+        == "unassigned"
+        and _runtime_datetime(session.get("start")) in starts
+    ]
+    owners: list[dict[str, Any]] = []
+    for assignment, assignment_id, confirmed in candidates:
         matches = sum(
             1
             for session in matching_sessions

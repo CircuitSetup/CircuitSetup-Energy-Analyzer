@@ -23,6 +23,22 @@ def test_identifies_heating_before_generic_resistive_for_large_balanced_240v() -
     assert "heating" in result.evidence_reason
 
 
+def test_small_va_change_does_not_imply_unity_pf_or_heating() -> None:
+    for va in (0.0, 400.0, -400.0):
+        result = identify_estimated_load(
+            median_delta_w=2000.0,
+            median_delta_var=25.0,
+            median_delta_va=va,
+            median_delta_pf=0.01,
+            split_phase_type="balanced_240v",
+            occurrence_count=6,
+            confidence=0.86,
+        )
+
+        assert result.likely_type == "unknown"
+        assert result.typical_power_factor is None
+
+
 def test_identifies_resistive_when_va_confirms_near_unity_pf() -> None:
     result = identify_estimated_load(
         median_delta_w=500.0,
@@ -157,8 +173,8 @@ def test_user_label_overrides_review_label_preserves_estimated_name() -> None:
     assert result.display_name == "Estimated unknown load"
 
 
-def test_missing_real_power_cannot_identify_electronics() -> None:
-    for watts in (None, float("nan"), float("inf")):
+def test_missing_or_zero_real_power_cannot_identify_electronics() -> None:
+    for watts in (None, float("nan"), float("inf"), 0.0):
         result = identify_estimated_load(
             median_delta_w=watts, median_delta_var=190.0, median_delta_va=265.0,
             occurrence_count=4, confidence=0.8,

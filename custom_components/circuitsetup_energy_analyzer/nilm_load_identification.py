@@ -6,6 +6,7 @@ from typing import Any
 
 MIN_OCCURRENCES = 3
 MIN_CONFIDENCE = 0.5
+NEAR_UNITY_PF = 0.95
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,7 +42,7 @@ def identify_estimated_load(
     typical_power_factor = _typical_power_factor(typical_watts, typical_va)
     voltage_class = _voltage_class(split_phase_type)
     has_enough_evidence = (
-        _finite_float(median_delta_w) is not None
+        typical_watts > 0.0
         and occurrence_count >= MIN_OCCURRENCES
         and _finite_float(confidence) is not None
         and confidence >= MIN_CONFIDENCE
@@ -97,8 +98,11 @@ def _likely_type(
 ) -> str:
     if typical_var is None or reactive_ratio is None:
         return "unknown"
+    if typical_va is not None and typical_power_factor is None:
+        # A conflicting VA change cannot use the missing-VA fallback.
+        return "unknown"
     near_unity_pf = (
-        typical_power_factor >= 0.95
+        typical_power_factor >= NEAR_UNITY_PF
         if typical_power_factor is not None
         else abs(pf_delta) <= 0.08
         if pf_delta is not None
@@ -233,7 +237,9 @@ def _rounded_abs(value: Any) -> float | None:
 
 
 def _typical_power_factor(watts: float, va: float | None) -> float | None:
-    if va is None or va <= 0:
+    # Aggregate changes can have a much smaller VA step than W step.
+    # Only allow clipping to unity within the same near-unity tolerance.
+    if va is None or va <= 0 or va < watts * NEAR_UNITY_PF:
         return None
     return round(min(1.0, abs(watts) / va), 3)
 
