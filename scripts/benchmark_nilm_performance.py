@@ -1,6 +1,6 @@
 """Manual NILM hot-path benchmark.
 
-Run with ``python scripts/benchmark_nilm_performance.py``.
+Run with ``python -m scripts.benchmark_nilm_performance``.
 
 This is deliberately outside ``tests/`` so normal pytest discovery never runs it.
 """
@@ -169,6 +169,54 @@ def _steady_sample_measurement(session_count: int) -> dict[str, object]:
         "dirty_save_frequency": sum(dirty_results) / REPEATS,
         "serialized_feature_store_bytes": after,
         "serialized_store_unchanged": before == after,
+    }
+
+
+def _recurring_load_measurement(watts: tuple[float, ...]) -> dict[str, object]:
+    """Measure initial detection and classification with 512 retained edges."""
+    edges = []
+    for cycle in range(256):
+        power = watts[cycle % len(watts)] + (cycle % 5 - 2)
+        start = BASE_TIME + timedelta(minutes=cycle * 10)
+        for minute, sign in ((0, 1), (2, -1)):
+            edges.append(
+                NilmEdge(
+                    timestamp=start + timedelta(minutes=minute),
+                    delta_w=sign * power,
+                    delta_var=sign * 20.0,
+                    delta_va=sign * (power + 2.0),
+                    delta_pf=sign * 0.01,
+                    direction="on" if sign == 1 else "off",
+                    dominant_leg="a",
+                    split_phase_type="single_leg_a",
+                )
+            )
+    config = _mains_config()
+    sample = _steady_sample(edges[-1].timestamp + timedelta(seconds=1))
+
+    def first_sample() -> FeatureStoreData:
+        processor = _processor()
+        processor.unmatched_edges_by_circuit["mains"] = list(edges)
+        context = ProcessingContext(
+            now=sample.timestamp,
+            hass=SimpleNamespace(data={}),
+            state=AnalyzerState(),
+            store_data=FeatureStoreData(),
+            options={},
+            entry_data={},
+            known_load_circuit_ids=frozenset(),
+            sensitivity="standard",
+            time_zone="UTC",
+        )
+        processor.process(sample, config, context, events=())
+        return context.store_data
+
+    store = first_sample()
+    return {
+        "edges": len(edges),
+        "signatures": len(store.nilm_signatures["mains"]),
+        "sessions": len(store.nilm_session_history_by_circuit["mains"]),
+        "first_sample": _timed(first_sample),
     }
 
 
@@ -405,6 +453,12 @@ def run_benchmarks() -> dict[str, object]:
             "residual_trace": max(TRACE_COUNTS),
         },
         "session_counts": {},
+        "recurring_loads": {
+            "one_load": _recurring_load_measurement((155,)),
+            "eight_loads": _recurring_load_measurement(
+                (155, 285, 495, 850, 1450, 2470, 4200, 7100)
+            ),
+        },
         "trace_counts": {},
         "session_refresh": {},
         "panel_routes": {},

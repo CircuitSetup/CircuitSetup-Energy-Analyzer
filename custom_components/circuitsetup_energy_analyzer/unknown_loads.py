@@ -1997,7 +1997,9 @@ def _component_edge_score(
     edge: NilmEdge,
 ) -> float | None:
     prototype = _component_edge_prototype(component, edge)
-    return _signature_edge_score(prototype, edge) if prototype is not None else None
+    if prototype is None:
+        return None
+    return _signature_electrical_score(prototype, edge)
 
 
 def _component_simultaneous_match(
@@ -2034,48 +2036,37 @@ def _component_edge_prototype(
     return component.on_signature if component.pair_status == "on_only" else None
 
 
-def _signature_edge_score(signature: NilmSignature, edge: NilmEdge) -> float | None:
-    reference = NilmSignature(
-        signature_id=signature.signature_id,
-        median_delta_w=edge.delta_w,
-        median_delta_var=edge.delta_var,
-        median_delta_va=edge.delta_va,
-        median_delta_pf=edge.delta_pf,
-        dominant_leg=edge.dominant_leg,
-        split_phase_type=edge.split_phase_type,
-    )
-    return _signature_electrical_score(signature, reference)
-
-
 def _signature_electrical_score(
     left: NilmSignature,
-    right: NilmSignature,
+    right: NilmSignature | NilmEdge,
 ) -> float | None:
     left_watts = abs(float(left.median_delta_w))
-    right_watts = abs(float(right.median_delta_w))
+    if isinstance(right, NilmEdge):
+        right_watts = abs(float(right.delta_w))
+        var, va, pf = right.delta_var, right.delta_va, right.delta_pf
+    else:
+        right_watts = abs(float(right.median_delta_w))
+        var = right.median_delta_var
+        va = right.median_delta_va
+        pf = right.median_delta_pf
     if not _within_tolerance(right_watts, left_watts, 0.2, 50.0):
         return None
     scores = [_tolerance_score(right_watts, left_watts, 0.2, 50.0)]
-    for left_value, right_value, ratio, floor in (
-        (left.median_delta_var, right.median_delta_var, 0.35, 75.0),
-    ):
-        if left_value is None or right_value is None:
-            continue
-        if not _within_tolerance(abs(right_value), abs(left_value), ratio, floor):
+    if left.median_delta_var is not None and var is not None:
+        if not _within_tolerance(abs(var), abs(left.median_delta_var), 0.35, 75.0):
             return None
         scores.append(
-            _tolerance_score(abs(right_value), abs(left_value), ratio, floor)
+            _tolerance_score(abs(var), abs(left.median_delta_var), 0.35, 75.0)
         )
     for left_value, right_value, ratio, floor in (
-        (left.median_delta_va, right.median_delta_va, 0.35, 75.0),
-        (left.median_delta_pf, right.median_delta_pf, 0.5, 0.10),
+        (left.median_delta_va, va, 0.35, 75.0),
+        (left.median_delta_pf, pf, 0.5, 0.10),
     ):
         if left_value is None or right_value is None:
             continue
-        if _within_tolerance(abs(right_value), abs(left_value), ratio, floor):
-            scores.append(
-                _tolerance_score(abs(right_value), abs(left_value), ratio, floor)
-            )
+        # Missing evidence is neutral. A measured mismatch contributes zero
+        # instead of disappearing from the average and improving the score.
+        scores.append(_tolerance_score(abs(right_value), abs(left_value), ratio, floor))
     for left_value, right_value in (
         (left.split_phase_type, right.split_phase_type),
         (left.dominant_leg, right.dominant_leg),
@@ -3486,14 +3477,7 @@ def _evidence(
             "Limited recurring evidence; keep this as unknown until more samples "
             "are observed."
         )
-    elif likely_type == "heating_element_candidate":
-        evidence.append(
-            "Possible heating element candidate: balanced 240 V, high W, "
-            "low VAR, and PF near unity."
-        )
-    elif likely_type == "resistive":
-        evidence.append(evidence_reason)
-    elif likely_type == "motor":
+    elif likely_type in {"heating_element_candidate", "resistive", "motor"}:
         evidence.append(evidence_reason)
     elif likely_type == "power_electronics":
         evidence.append(

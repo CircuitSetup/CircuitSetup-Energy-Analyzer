@@ -271,6 +271,12 @@ Start with the recognition question. Compare the watts, duration and last occurr
 
 The graph shows measured source watts; separated power and energy are estimates. Open sessions are provisional, overlapping loads may remain ambiguous, and unexplained energy stays unassigned. Supporting VA, VAR, current, and power factor improve matching without being counted as watts. Known-load masking and overlays apply only to mains; helper circuits are corroborating evidence, not subtraction meters or component owners.
 
+When two loads draw similar watts, the analyzer compares their changes in apparent power (VA) and power factor when available. Missing measurements leave the comparison open. If the VA change is too small to support the watt change, the analyzer leaves the load type unknown. Your labels still take precedence.
+
+With **Balanced** or **Sensitive** detection, a low-noise circuit can learn a smaller step down to 40 W. The analyzer waits for two similar, confirmed on/off cycles lasting at least 30 seconds each before detecting the next run. Learning starts over after a data gap or restart. **Quiet** keeps its usual threshold.
+
+When two loads start one reading apart, the analyzer can separate them after two matching stops if different supply legs or distinct recurring signatures support the split. For a completed run with competing appliance matches, it also considers learned run times and the direction of reactive power changes at startup and shutdown. A regular start time can support a duration match. Timing alone cannot identify a running appliance. Reviewed multi-stage runs teach which stage starts and stops the appliance.
+
 A linked `switch`, `binary_sensor`, or `input_boolean` can provide authoritative on/off state while available. A linked real-power sensor supplies validation evidence without replacing NILM energy. **Link and Import History** and **Refresh Reference History** import recorder-backed intervals without duplicating them.
 
 Reference power thresholds are in watts. The importer converts recorded power readings before applying the thresholds. If the reference goes unavailable for the rest of the selected window, the imported interval stops at the outage and the appliance's actual stop time remains unknown. Predictions during an uncovered outage stay unevaluated.

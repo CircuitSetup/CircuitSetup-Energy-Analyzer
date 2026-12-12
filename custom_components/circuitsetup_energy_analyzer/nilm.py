@@ -91,6 +91,7 @@ class _NormalizedAssignmentEvidence:
     on_delta_var: float | None = None
     off_delta_var: float | None = None
     power_coverage: float | None = None
+    started_at: datetime | None = None
 
 
 def build_nilm_assignment_model(
@@ -248,6 +249,9 @@ def build_nilm_assignment_model(
         model["active_power_envelope_w"] = _profile(
             [record.plateau_w for record in weighted_plateau], weighted_plateau
         )
+    stage_changes, start_states, stop_states = _state_path_transition_prototypes(
+        session_items, positives, assignment_id, model["states"]
+    )
     for index, (power, members) in enumerate(
         _state_members(state_powers, state_evidence), 1
     ):
@@ -256,19 +260,27 @@ def build_nilm_assignment_model(
         state_on = [
             record
             for record in on
-            if record.evidence_id in member_ids
-            or (
-                record.plateau_w is None
-                and abs(record.on_delta_w - power) <= max(15.0, power * 0.20)
+            if (
+                start_states[record.evidence_id] == state_id
+                if record.evidence_id in start_states
+                else record.evidence_id in member_ids
+                or (
+                    record.plateau_w is None
+                    and abs(record.on_delta_w - power) <= max(15.0, power * 0.20)
+                )
             )
         ]
         state_off = [
             record
             for record in off
-            if record.evidence_id in member_ids
-            or (
-                record.plateau_w is None
-                and abs(abs(record.off_delta_w) - power) <= max(15.0, power * 0.20)
+            if (
+                stop_states[record.evidence_id] == state_id
+                if record.evidence_id in stop_states
+                else record.evidence_id in member_ids
+                or (
+                    record.plateau_w is None
+                    and abs(abs(record.off_delta_w) - power) <= max(15.0, power * 0.20)
+                )
             )
         ]
         if not plateau:
@@ -297,14 +309,7 @@ def build_nilm_assignment_model(
                     to_state_id="off",
                 )
             )
-    model["transition_prototypes"].extend(
-        _state_path_transition_prototypes(
-            session_items,
-            positives,
-            assignment_id,
-            model["states"],
-        )
-    )
+    model["transition_prototypes"].extend(stage_changes)
     profile_records = [
         record for record in positives if record.duration_s and record.duration_s > 0
     ]
@@ -319,6 +324,8 @@ def build_nilm_assignment_model(
         record for record in profile_records if record.energy_kwh is not None
     ]
     model["run_profile"]["energy_kwh"] = _energy_profile(energy_records)
+    if cycle := _reviewed_cycle_profile(profile_records):
+        model["run_profile"]["cycle"] = cycle
     model["run_profile"]["plateau_w"]["source_counts"] = _count_values(
         record.plateau_source for record in plateau
     )
@@ -627,6 +634,7 @@ def _evidence_record(
         power_coverage=(
             min(max(coverage, 0.0), 1.0) if coverage is not None else None
         ),
+        started_at=_nilm_datetime(source.get("start")),
     )
 
 
@@ -746,6 +754,62 @@ def _profile(
     }
 
 
+def _utc_start_minute(timestamp: datetime) -> int:
+    utc = _nilm_aware(timestamp).astimezone(UTC)
+    return utc.hour * 60 + utc.minute
+
+
+def _minute_offset(minute: float, center: float) -> float:
+    """Signed clock distance, including runs either side of midnight."""
+    return (minute - center + 720) % 1440 - 720
+
+
+def _reviewed_cycle_profile(
+    records: list[_NormalizedAssignmentEvidence],
+) -> dict[str, float]:
+    """Summarize consistent reviewed cycles once, during model training."""
+    runs = [
+        r
+        for r in records
+        if r.source_type == "session"
+        and r.quality >= 0.7
+        and r.started_at
+        and r.on_delta_w is not None
+        and r.off_delta_w is not None
+    ]
+    if (
+        _weighted_support(runs) < NILM_DURATION_MIN_EFFECTIVE_SUPPORT
+        or _distinct_days(runs) < NILM_DURATION_MIN_DISTINCT_DAYS
+    ):
+        return {}
+    result = {}
+    minutes = [_utc_start_minute(r.started_at) for r in runs]
+    offsets = [_minute_offset(m, minutes[0]) for m in minutes]
+    if max(offsets) - min(offsets) <= 90:
+        result["start_minute_utc"] = (minutes[0] + median(offsets)) % 1440
+    # Keep the sign, which is lost when comparing VAR magnitudes alone.
+    reactive = [
+        r for r in runs if r.on_delta_var is not None and r.off_delta_var is not None
+    ]
+    if (
+        _weighted_support(reactive) >= NILM_DURATION_MIN_EFFECTIVE_SUPPORT
+        and _distinct_days(reactive) >= NILM_DURATION_MIN_DISTINCT_DAYS
+    ):
+        start = median(r.on_delta_var for r in reactive)
+        stop = median(r.off_delta_var for r in reactive)
+        if (
+            start * stop < 0
+            and min(abs(start), abs(stop)) >= 75
+            and all(
+                abs(r.on_delta_var - start) <= abs(start) * 0.25
+                and abs(r.off_delta_var - stop) <= abs(stop) * 0.25
+                for r in reactive
+            )
+        ):
+            result.update(start_var=start, stop_var=stop)
+    return result
+
+
 def _duration_profile(
     records: list[_NormalizedAssignmentEvidence],
 ) -> dict[str, Any]:
@@ -860,8 +924,10 @@ def _state_path_transition_prototypes(
     records: list[_NormalizedAssignmentEvidence],
     assignment_id: str,
     states: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Build active-state transitions only from completed reviewed state paths."""
+) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, str]]:
+    """Learn stage changes and which stages actually started and stopped."""
+    start_states: dict[str, str] = {}
+    stop_states: dict[str, str] = {}
     by_id = {
         record.evidence_id: record
         for record in records
@@ -876,11 +942,26 @@ def _state_path_transition_prototypes(
         path = session.get("state_path")
         if (
             record is None
+            or str(session.get("assignment_id") or "").strip()
+            not in {"", assignment_id}
             or _nilm_datetime(session.get("end")) is None
             or not isinstance(path, list)
+            or not path
         ):
             continue
         mapped = [_map_state_path_entry(item, active) for item in path]
+        if len(active) > 1:
+            for state, delta, target in (
+                (mapped[0], record.on_delta_w, start_states),
+                (mapped[-1], record.off_delta_w, stop_states),
+            ):
+                if (
+                    state
+                    and delta is not None
+                    and abs(abs(delta) - state["power_w"])
+                    <= max(15.0, 0.20 * state["power_w"])
+                ):
+                    target[record.evidence_id] = state["id"]
         for source, target in zip(mapped, mapped[1:], strict=False):
             if source is None or target is None or source["id"] == target["id"]:
                 continue
@@ -890,6 +971,8 @@ def _state_path_transition_prototypes(
                     record,
                     on_delta_w=delta if delta > 0 else None,
                     off_delta_w=delta if delta < 0 else None,
+                    on_delta_var=None,
+                    off_delta_var=None,
                 )
             )
     prototypes: list[dict[str, Any]] = []
@@ -910,7 +993,7 @@ def _state_path_transition_prototypes(
                 to_state_id=target_id,
             )
         )
-    return prototypes
+    return prototypes, start_states, stop_states
 
 
 def _map_state_path_entry(
@@ -4225,6 +4308,31 @@ def _nilm_fingerprint_topology_compatible(
     )
 
 
+@dataclass(slots=True)
+class _SmallLoadCycles:
+    """Per-source evidence below the configured step threshold."""
+
+    pending: tuple[CircuitSample, CircuitSample] | None = None
+    start: tuple[datetime, float, float] | None = None
+    last_stop: datetime | None = None
+    watts: float = 0.0
+    cycles: int = 0
+    active: bool = False
+
+    def interrupt(self) -> None:
+        """Drop unconfirmed evidence, keeping an already emitted start."""
+        self.pending = None
+        if not self.active:
+            self.start = None
+
+    def matches(self, watts: float, when: datetime) -> bool:
+        return (
+            self.last_stop is not None
+            and when - self.last_stop <= timedelta(days=7)
+            and abs(watts - self.watts) <= max(4.0, self.watts * 0.1)
+        )
+
+
 class NilmEdgeDetector:
     """Detect significant mains real-power transitions."""
 
@@ -4253,19 +4361,29 @@ class NilmEdgeDetector:
         self._ramp_direction = 0
         self._stable_changes_w: deque[float] = deque(maxlen=64)
         self._sample_intervals_seconds: deque[float] = deque(maxlen=64)
+        self._noise_spread_w: float | None = None
+        self._small = _SmallLoadCycles()
+        self._middle_step: CircuitSample | None = None
+        self._adjacent_starts: tuple[NilmEdge, NilmEdge, NilmEdge] | None = None
 
     @property
     def has_pending_transition(self) -> bool:
         """Return whether a transition still needs confirmation."""
-        return self._pending is not None
+        return self._pending is not None or (
+            self._small.pending is not None and self._small.cycles >= 2
+        )
 
     @property
     def noise_spread_w(self) -> float:
         """Return the MAD of the last 64 changes that were below threshold."""
         if not self._stable_changes_w:
             return 0.0
-        center = median(self._stable_changes_w)
-        return float(median(abs(value - center) for value in self._stable_changes_w))
+        if self._noise_spread_w is None:
+            center = median(self._stable_changes_w)
+            self._noise_spread_w = float(
+                median(abs(value - center) for value in self._stable_changes_w)
+            )
+        return self._noise_spread_w
 
     @property
     def effective_min_delta_w(self) -> float:
@@ -4301,6 +4419,9 @@ class NilmEdgeDetector:
         if sample.real_power is None or not isfinite(sample.real_power):
             self._previous = None
             self._pending = None
+            self._small = _SmallLoadCycles()
+            self._middle_step = None
+            self._adjacent_starts = None
             self._ramp_baseline = None
             self._ramp_direction = 0
             return []
@@ -4319,6 +4440,7 @@ class NilmEdgeDetector:
         change_w = float(sample.real_power) - float(previous.real_power)
         if abs(change_w) < self.effective_min_delta_w:
             self._stable_changes_w.append(change_w)
+            self._noise_spread_w = None
 
         if self.confirmation_samples > 1:
             edges = self._process_confirmed(previous, sample)
@@ -4336,12 +4458,15 @@ class NilmEdgeDetector:
         sample: CircuitSample,
     ) -> list[NilmEdge]:
         pending = self._pending
+        middle, self._middle_step = self._middle_step, None
         effective_window = self.effective_confirmation_max_interval
         if (
             effective_window is not None
             and self._sample_intervals_seconds
             and sample.timestamp - previous.timestamp > effective_window
         ):
+            self._small = _SmallLoadCycles()
+            self._adjacent_starts = None
             self._pending = None
             self._ramp_baseline = None
             self._ramp_direction = 0
@@ -4373,6 +4498,15 @@ class NilmEdgeDetector:
                     )
                     if edge is not None:
                         edge = replace(edge, timestamp=candidate.timestamp)
+                        if middle is not None and edge.direction == "on":
+                            first = self._edge_between(baseline, middle)
+                            second = self._edge_between(middle, sample)
+                            if first and second and second.direction == "on":
+                                self._adjacent_starts = (
+                                    edge,
+                                    first,
+                                    replace(second, timestamp=candidate.timestamp),
+                                )
                     return [edge] if edge is not None else []
                 self._pending = (baseline, candidate, count, transition_kind)
                 return []
@@ -4386,20 +4520,174 @@ class NilmEdgeDetector:
             if self._same_level(sample, baseline, baseline):
                 self._pending = None
                 return []
+            if (
+                transition_kind == "step"
+                and self.confirmation_samples == 2
+                and middle is None
+                and candidate.real_power > baseline.real_power
+                and sample.real_power - candidate.real_power
+                >= self.effective_min_delta_w
+            ):
+                self._middle_step = candidate
             previous = baseline
 
         if (
             abs(float(sample.real_power) - float(previous.real_power))
             >= self.effective_min_delta_w
         ):
+            self._small.interrupt()
             self._ramp_baseline = None
             self._ramp_direction = 0
             self._pending = (previous, sample, 1, "step")
         elif (ramp := self._ramp_candidate(previous, sample)) is not None:
+            self._small.interrupt()
             self._pending = (*ramp, 1, "ramp")
         else:
             self._pending = None
+            if pending is None and self.confirmation_samples == 2:
+                return self._observe_small_cycle(previous, sample)
         return []
+
+    def separate_adjacent_starts(
+        self, edges: list[NilmEdge], signatures: tuple[Mapping[str, Any], ...]
+    ) -> bool:
+        """Revisit only the last unmatched compound start after two distinct stops."""
+        if self._adjacent_starts is None:
+            return False
+        aggregate, first, second = self._adjacent_starts
+        tail = edges[-3:]
+        if tail and tail[-1] == aggregate:
+            return False
+        if len(tail) >= 2 and tail[-2] == aggregate and tail[-1].direction == "off":
+            return False
+        self._adjacent_starts = None
+        if (
+            len(tail) != 3
+            or tail[0] != aggregate
+            or any(
+                e.direction != "off"
+                or e.origin != "aggregate"
+                or e.transition_kind != "step"
+                for e in tail[1:]
+            )
+        ):
+            return False
+        # Avoid displacing an established aggregate (including a staged appliance).
+        # On crowded circuits leave the original event alone rather than scan history.
+        if len(signatures) > 32:
+            return False
+        known = [
+            s for s in signatures if (_model_number(s.get("median_delta_w")) or 0) > 0
+        ]
+        if any(_nilm_signature_edge_score(aggregate, s) is not None for s in known):
+            return False
+        separate_legs = {first.dominant_leg, second.dominant_leg} == {"a", "b"}
+        if not separate_legs:
+            matches = [
+                {
+                    i
+                    for i, s in enumerate(known)
+                    if not s.get("ignored")
+                    and (_nilm_signature_edge_score(e, s) or 0) >= 0.8
+                }
+                for e in (first, second)
+            ]
+            if (
+                any(len(indices) != 1 for indices in matches)
+                or matches[0] == matches[1]
+            ):
+                return False
+        for stop_a, stop_b in (tail[1:], tail[:0:-1]):
+            if all(
+                (not separate_legs or start.dominant_leg == stop.dominant_leg)
+                and abs(start.delta_w + stop.delta_w) <= 0.1 * start.delta_w
+                and (
+                    _nilm_session_pair_score(
+                        start,
+                        stop,
+                        min_duration=timedelta(seconds=30),
+                        max_duration=NILM_SESSION_MAX_DURATION,
+                    )
+                    or 0.0
+                )
+                >= 0.75
+                for start, stop in ((first, stop_a), (second, stop_b))
+            ):
+                edges[-3:-2] = [first, second]
+                return True
+        return False
+
+    def _observe_small_cycle(
+        self, previous: CircuitSample, sample: CircuitSample
+    ) -> list[NilmEdge]:
+        """Learn two clean, repeated round trips before admitting a small load."""
+        tracker = self._small
+        pending, tracker.pending = tracker.pending, None
+        floor = max(self.absolute_min_delta_w, 40.0)
+        change = float(sample.real_power) - float(previous.real_power)
+        if not floor < self.min_delta_w <= 100.0:
+            self._small = _SmallLoadCycles()
+            return []
+        if not pending and abs(change) < floor:
+            return []
+        if len(self._stable_changes_w) < 8 or self.noise_spread_w > 5.0:
+            tracker.interrupt()
+            return []
+        if (
+            tracker.start
+            and sample.timestamp - tracker.start[0] > NILM_SESSION_MAX_DURATION
+        ):
+            tracker.active = False
+            tracker.start = None
+        if pending is None:
+            if tracker.active and (
+                change > 0 or not tracker.matches(-change, sample.timestamp)
+            ):
+                return []
+            if abs(change) < self.min_delta_w and (change > 0 or tracker.start):
+                tracker.pending = (previous, sample)
+            return []
+
+        baseline, candidate = pending
+        delta = float(sample.real_power) - float(baseline.real_power)
+        if not (
+            floor <= abs(delta) < self.min_delta_w
+            and self._same_level(sample, candidate, baseline)
+        ):
+            tracker.interrupt()
+            return []
+        when = candidate.timestamp
+        if delta > 0:
+            tracker.start = (when, delta, float(baseline.real_power))
+            if tracker.cycles < 2 or not tracker.matches(delta, when):
+                return []
+            tracker.active = True
+        else:
+            start = tracker.start
+            if not start:
+                return []
+            started, watts, idle = start
+            tolerance = max(4.0, watts * 0.1)
+            if abs(delta + watts) > tolerance:
+                tracker.interrupt()
+                return []
+            tracker.start = None
+            if not tracker.active:
+                if (
+                    when - started < timedelta(seconds=30)
+                    or abs(float(sample.real_power) - idle) > tolerance
+                ):
+                    return []
+                if not tracker.matches(watts, started):
+                    tracker.cycles = 0
+                    tracker.watts = watts
+                tracker.last_stop = when
+                tracker.cycles += 1
+                return []
+            tracker.active = False
+            tracker.last_stop = when
+        edge = self._edge_between(baseline, sample, learned_small_load=True)
+        return [replace(edge, timestamp=when)] if edge else []
 
     def _ramp_candidate(
         self,
@@ -4449,9 +4737,10 @@ class NilmEdgeDetector:
         sample: CircuitSample,
         *,
         transition_kind: str = "step",
+        learned_small_load: bool = False,
     ) -> NilmEdge | None:
         delta_w = float(sample.real_power) - float(previous.real_power)
-        if abs(delta_w) < self.effective_min_delta_w:
+        if not learned_small_load and abs(delta_w) < self.effective_min_delta_w:
             return None
 
         confirmation_window = self.confirmation_max_interval
@@ -6693,53 +6982,42 @@ def _cluster_on_off_support(
     policy: NilmClusteringPolicy,
 ) -> dict[int, tuple[int, float]]:
     support: dict[int, tuple[int, float]] = {}
-    used_edges: set[tuple[int, int]] = set()
-    indexed = list(enumerate(clusters))
-    for on_index, on_cluster in indexed:
+    available_stops: dict[int, list[datetime]] = {}
+    min_duration = timedelta(seconds=30)
+    off_clusters = [cluster for cluster in clusters if cluster.direction == "off"]
+    for on_cluster in clusters:
         if on_cluster.direction != "on":
             continue
         candidates = [
-            (distance, off_index, off_cluster)
-            for off_index, off_cluster in indexed
-            if off_cluster.direction == "off"
+            (distance, off_cluster)
+            for off_cluster in off_clusters
             if (distance := _opposite_cluster_distance(on_cluster, off_cluster, policy))
             is not None
         ]
-        candidates.sort(key=lambda item: (item[0], _nilm_cluster_sort_key(item[2])))
+        candidates.sort(key=lambda item: (item[0], _nilm_cluster_sort_key(item[1])))
         if not candidates or (
             len(candidates) > 1
             and candidates[1][0] - candidates[0][0] <= policy.ambiguous_best_fit_margin
         ):
             continue
-        _distance, off_index, off_cluster = candidates[0]
-        pairs = 0
-        for member_index, on_edge in enumerate(
-            sorted(
-                on_cluster.members,
-                key=lambda edge: (edge.timestamp, _nilm_cluster_edge_key(edge)),
-            )
-        ):
-            if (on_index, member_index) in used_edges:
-                continue
-            available = [
-                (candidate_index, off_edge)
-                for candidate_index, off_edge in enumerate(
-                    sorted(off_cluster.members, key=_nilm_cluster_edge_key)
-                )
-                if (off_index, candidate_index) not in used_edges
-                if timedelta(seconds=30)
-                <= off_edge.timestamp - on_edge.timestamp
-                <= timedelta(hours=12)
-            ]
-            if not available:
-                continue
-            candidate_index, _off_edge = min(
-                available,
-                key=lambda item: (item[1].timestamp, _nilm_cluster_edge_key(item[1])),
-            )
-            used_edges.add((on_index, member_index))
-            used_edges.add((off_index, candidate_index))
-            pairs += 1
+        _, off_cluster = candidates[0]
+        # Support uses only timestamps. Match the oldest eligible start in
+        # one pass, keeping unused stops for other compatible ON clusters.
+        stops = available_stops.get(id(off_cluster))
+        if stops is None:
+            stops = sorted(edge.timestamp for edge in off_cluster.members)
+        starts = iter(sorted(edge.timestamp for edge in on_cluster.members))
+        start = next(starts, None)
+        remaining: list[datetime] = []
+        for stop in stops:
+            while start is not None and stop - start > NILM_SESSION_MAX_DURATION:
+                start = next(starts, None)
+            if start is None or stop - start < min_duration:
+                remaining.append(stop)
+            else:
+                start = next(starts, None)
+        available_stops[id(off_cluster)] = remaining
+        pairs = len(stops) - len(remaining)
         if not pairs:
             continue
         on_support = (2.0 * pairs) / (
@@ -6949,6 +7227,7 @@ class _NilmSessionCandidate:
     assignment_id: str | None
     score: float
     trace_evidence: _NilmSessionTraceEvidence | None = None
+    spec_index: int = 0
 
 
 def _nilm_ambiguity_candidate_id(
@@ -7375,8 +7654,16 @@ def pair_nilm_sessions_for_signatures(
     best_pair_scores: dict[tuple[int, int], float] = {}
     preliminary_profile_scores: dict[tuple[int, int], list[float | None]] = {}
     preliminary_off_indices_by_on: dict[int, set[int]] = defaultdict(set)
+    shortest = min(profile[0] for profile in pairing_profiles)
+    longest = max(profile[1] for profile in pairing_profiles)
     for on_index, on_edge in enumerate(on_edges):
         for off_index, off_edge in enumerate(off_edges):
+            # Stops are chronological. Skip windows no assignment can accept.
+            elapsed = off_edge.timestamp - on_edge.timestamp
+            if elapsed < shortest:
+                continue
+            if elapsed > longest:
+                break
             profile_scores: list[float | None] = []
             pair_has_candidate = False
             for (
@@ -7432,7 +7719,9 @@ def pair_nilm_sessions_for_signatures(
     candidate_off_indices_by_on: dict[int, set[int]] = defaultdict(set)
     for on_index, off_index in candidate_pairs:
         candidate_off_indices_by_on[on_index].add(off_index)
-    trace_pairs = set(candidate_pairs[:NILM_SESSION_TRACE_PAIR_MAX_ITEMS])
+    trace_pairs = (
+        candidate_pairs[:NILM_SESSION_TRACE_PAIR_MAX_ITEMS] if normalized_trace else ()
+    )
     trace_evidence_cache: dict[
         tuple[NilmEdge, NilmEdge, NilmResidualTraceMetadata | None],
         _NilmSessionTraceEvidence | None,
@@ -7471,7 +7760,7 @@ def pair_nilm_sessions_for_signatures(
             spec_indices,
         ) in enumerate(pairing_profiles):
             pair_score = base_profile_scores[profile_index]
-            if pair in trace_pairs:
+            if trace_evidence is not None and trace_evidence.matching_eligible:
                 pair_score = _nilm_session_pair_score(
                     on_edge,
                     off_edge,
@@ -7502,6 +7791,7 @@ def pair_nilm_sessions_for_signatures(
                         assignment_id=_nilm_session_spec_assignment_id(spec),
                         score=score,
                         trace_evidence=trace_evidence,
+                        spec_index=spec_index,
                     )
                 )
 
@@ -7580,6 +7870,17 @@ def pair_nilm_sessions_for_signatures(
         alternate_off_indices = {alternate.off_index for alternate in close_alternates}
         pair = (candidate.on_index, candidate.off_index)
         pair_ambiguous = pair in ambiguous_pairs
+        if pair_ambiguous and not close_alternates:
+            resolved = _resolve_reviewed_cycle(
+                by_pair[pair],
+                specs,
+                on_signature_scores[candidate.on_index],
+                off_signature_scores[candidate.off_index],
+            )
+            if resolved is not None:
+                candidate = resolved
+                pair_ambiguous = False
+                ambiguity_reason_codes_by_pair.pop(pair, None)
         alternate_match_count = len(alternate_off_indices) + (
             len(by_pair[pair]) - 1 if pair_ambiguous else 0
         )
@@ -7748,6 +8049,102 @@ def pair_nilm_sessions_for_signatures(
         _with_nilm_session_overlap(session, ordered_sessions)
         for session in ordered_sessions
     ]
+
+
+def _resolve_reviewed_cycle(
+    candidates: list[_NilmSessionCandidate],
+    specs: list[Mapping[str, Any]],
+    on_scores: list[float | None],
+    off_scores: list[float | None],
+) -> _NilmSessionCandidate | None:
+    """Break only electrical ties on an already selected, unambiguous time span."""
+    if not 2 <= len(candidates) <= NILM_AMBIGUITY_CANDIDATE_MAX_ITEMS:
+        return None
+    owners: dict[str, _NilmSessionCandidate] = {}
+    for item in sorted(candidates, key=lambda c: (-c.score, c.signature_fingerprint)):
+        if not item.assignment_id:
+            return None
+        owners.setdefault(item.assignment_id, item)
+    if len(owners) < 2:
+        return None
+    candidates = list(owners.values())
+    for scores in (on_scores, off_scores):
+        fits = [scores[c.spec_index] or 0.0 for c in candidates]
+        if min(fits) < 0.8 or max(fits) - min(fits) > 0.02:
+            return None
+
+    first = candidates[0]
+    start, stop = first.on_edge, first.off_edge
+    seconds = (stop.timestamp - start.timestamp).total_seconds()
+    duration_fits = []
+    schedules = []
+    reactive_fits = []
+    for candidate in candidates:
+        spec = specs[candidate.spec_index]
+        duration_fits.append(
+            _nilm_session_duration_likelihood(
+                seconds, _nilm_session_spec_duration_profile(spec)
+            )
+        )
+        profile = spec.get("run_profile")
+        cycle = profile.get("cycle") if isinstance(profile, Mapping) else None
+        if not isinstance(cycle, Mapping):
+            cycle = {}
+        minute = _model_number(cycle.get("start_minute_utc"))
+        schedules.append(
+            abs(_minute_offset(_utc_start_minute(start.timestamp), minute))
+            if minute is not None and 0 <= minute < 1440
+            else None
+        )
+        on_var = _model_number(cycle.get("start_var"))
+        off_var = _model_number(cycle.get("stop_var"))
+        reactive_fits.append(
+            max(abs(start.delta_var / on_var - 1), abs(stop.delta_var / off_var - 1))
+            if on_var
+            and off_var
+            and min(abs(on_var), abs(off_var)) >= 75
+            and on_var * off_var < 0
+            and start.delta_var is not None
+            and stop.delta_var is not None
+            else None
+        )
+
+    # Neither a schedule alone nor missing evidence can decide ownership.
+    if None in duration_fits:
+        return None
+    for i, candidate in enumerate(candidates):
+        if duration_fits[i] != 1.0:
+            continue
+        if reactive_fits[i] is not None and reactive_fits[i] > 0.25:
+            continue
+        trace = candidate.trace_evidence
+        if trace and trace.matching_eligible and trace.measured_energy_kwh is not None:
+            energy = _nilm_session_energy_likelihood(
+                trace.measured_energy_kwh,
+                _nilm_session_spec_energy_profile(specs[candidate.spec_index]),
+            )
+            if energy is not None and energy < 0.5:
+                continue
+        if all(
+            j == i
+            or duration_fits[j] == 0.0
+            or (
+                duration_fits[j] <= 0.5
+                and schedules[i] is not None
+                and schedules[i] <= 45
+                and schedules[j] is not None
+                and schedules[j] >= 120
+            )
+            or (
+                reactive_fits[i] is not None
+                and reactive_fits[i] <= 0.25
+                and reactive_fits[j] is not None
+                and reactive_fits[j] >= 1.0
+            )
+            for j in range(len(candidates))
+        ):
+            return candidate
+    return None
 
 
 def _nilm_cycle_local_session_candidates(
@@ -8491,11 +8888,11 @@ def _nilm_session_duration_likelihood(
     """Score a candidate duration only when learned evidence is sufficient."""
     if not isinstance(profile, Mapping) or duration_seconds <= 0.0:
         return None
-    support = _nilm_number(profile.get("effective_support"))
-    distinct_days = _nilm_number(profile.get("distinct_days"))
-    p10 = _nilm_number(profile.get("p10_seconds", profile.get("p10")))
-    p90 = _nilm_number(profile.get("p90_seconds", profile.get("p90")))
-    median_seconds = _nilm_number(
+    support = _model_number(profile.get("effective_support"))
+    distinct_days = _model_number(profile.get("distinct_days"))
+    p10 = _model_number(profile.get("p10_seconds", profile.get("p10")))
+    p90 = _model_number(profile.get("p90_seconds", profile.get("p90")))
+    median_seconds = _model_number(
         profile.get("median_seconds", profile.get("median"))
     )
     if (

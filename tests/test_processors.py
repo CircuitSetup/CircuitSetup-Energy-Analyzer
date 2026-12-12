@@ -14657,7 +14657,7 @@ def test_signature_payload_rebinds_confirmed_placeholder_owner() -> None:
     now = datetime(2026, 8, 4, 12, 5, tzinfo=UTC)
     edges = [
         NilmEdge(
-            timestamp=now - timedelta(minutes=5 - index),
+            timestamp=now - timedelta(hours=5 - index),
             delta_w=watts,
             delta_var=reactive,
             direction="on",
@@ -16120,7 +16120,9 @@ def test_nilm_sample_processor_keeps_mixed_known_load_edges_unmatched() -> None:
     )
 
 
-def test_nilm_sample_processor_collects_helper_candidate_statistics() -> None:
+def test_nilm_sample_processor_collects_helper_candidate_statistics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from collections import defaultdict
 
     from custom_components.circuitsetup_energy_analyzer import processors
@@ -16129,6 +16131,7 @@ def test_nilm_sample_processor_collects_helper_candidate_statistics() -> None:
         NilmEdge,
         cluster_recurring_signatures,
     )
+    from custom_components.circuitsetup_energy_analyzer.processors import nilm_sample
     from custom_components.circuitsetup_energy_analyzer.processors.base import (
         ProcessingContext,
     )
@@ -16175,8 +16178,19 @@ def test_nilm_sample_processor_collects_helper_candidate_statistics() -> None:
         helper_candidate_events=lambda _id, values: values,
         observe_topology=lambda _config, _match, _context: [],
     )
-    processor.unmatched_edges_by_circuit["ac-2"] = edges
+    old_edges = [
+        replace(item, timestamp=item.timestamp - timedelta(days=1)) for item in edges
+    ]
+    processor.unmatched_edges_by_circuit["ac-2"] = old_edges + edges
     processor._helper_events_by_source["ac-2"] = events
+    scored_times = []
+    score = nilm_sample._nilm_signature_edge_score
+
+    def record_score(item, spec):
+        scored_times.append(item.timestamp)
+        return score(item, spec)
+
+    monkeypatch.setattr(nilm_sample, "_nilm_signature_edge_score", record_score)
 
     payload = processor._nilm_signature_payloads(
         "ac-2", cluster_recurring_signatures(edges), context
@@ -16185,6 +16199,7 @@ def test_nilm_sample_processor_collects_helper_candidate_statistics() -> None:
     candidate = payload["helper_candidates"][0]
     assert candidate["helper_circuit_id"] == "hvac-2"
     assert candidate["matched_on_count"] == candidate["matched_off_count"] == 3
+    assert all(timestamp >= now for timestamp in scored_times)
     context.store_data.nilm_signatures["ac-2"] = [payload]
 
     config = CircuitConfig(

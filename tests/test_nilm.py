@@ -36,6 +36,7 @@ from custom_components.circuitsetup_energy_analyzer.normalize import (
     NormalizedCircuitSample,
 )
 from custom_components.circuitsetup_energy_analyzer.processors.nilm_sample import (
+    _nilm_session_history_payloads,
     _nilm_session_specs,
 )
 
@@ -352,6 +353,44 @@ def test_assignment_model_builds_supported_state_dwell_profiles_from_completed_p
     assert transitions["state_up"]["from_state_id"] == "active_1"
     assert transitions["state_up"]["to_state_id"] == "active_2"
     assert transitions["state_up"]["effective_support"] == 8.0
+
+
+def test_reviewed_stage_changes_do_not_inherit_motor_start_or_stop_var() -> None:
+    sessions = [
+        {
+            "session_id": str(i),
+            "start": BASE_TIME + timedelta(days=i),
+            "end": BASE_TIME + timedelta(days=i, minutes=20),
+            "on_delta_w": 100.0,
+            "off_delta_w": -300.0,
+            "on_delta_var": 250.0,
+            "off_delta_var": -250.0,
+            "median_power_w": 100.0 if i % 2 else 300.0,
+            "confidence": 1.0,
+            "state_path": [
+                {"state_id": "active_1", "power_w": 100.0},
+                {"state_id": "active_2", "power_w": 300.0},
+            ],
+        }
+        for i in range(8)
+    ]
+    model = build_nilm_assignment_model(
+        {
+            "assignment_id": "washer",
+            "confirmed_session_ids": [str(i) for i in range(8)],
+        },
+        sessions,
+    )
+    prototypes = model["transition_prototypes"]
+    assert {(p["from_state_id"], p["to_state_id"]) for p in prototypes} == {
+        ("off", "active_1"),
+        ("active_1", "active_2"),
+        ("active_2", "off"),
+    }
+    by_kind = {p["kind"]: p for p in prototypes}
+    assert by_kind["start"]["delta_var"] == 250.0
+    assert by_kind["stop"]["delta_var"] == -250.0
+    assert "delta_var" not in by_kind["state_up"]
 
 
 def test_assignment_model_omits_malformed_or_legacy_state_dwell_evidence() -> None:
@@ -3318,6 +3357,66 @@ def test_sensitive_50w_edge_rejects_a_single_sample_excursion() -> None:
     assert edges == []
 
 
+def _small_cycles(watts, *, cycles=3, baseline=100.0):
+    values = [baseline] * 10
+    for _ in range(cycles):
+        values.extend([baseline + watts] * 8 + [baseline] * 8)
+    return [sample(5 * i, power) for i, power in enumerate(values)]
+
+
+@pytest.mark.parametrize("watts", [40.0, 70.0])
+def test_small_cycles_need_two_quiet_confirmed_runs_before_detection(watts) -> None:
+    detector = NilmEdgeDetector(
+        confirmation_samples=2, confirmation_max_interval=timedelta(seconds=15)
+    )
+    edges = detector.process_many(_small_cycles(watts))
+    assert [(e.timestamp, e.delta_w) for e in edges] == [
+        (BASE_TIME + timedelta(seconds=210), watts),
+        (BASE_TIME + timedelta(seconds=250), -watts),
+    ]
+    assert detector.effective_min_delta_w == 100.0
+
+
+def test_small_cycles_reject_noise_spikes_outages_and_unrelated_changes() -> None:
+    quiet = NilmEdgeDetector(min_delta_w=150, confirmation_samples=2)
+    assert quiet.process_many(_small_cycles(70)) == []
+    assert (
+        NilmEdgeDetector(confirmation_samples=2).process_many(_small_cycles(35)) == []
+    )
+    repeated = _small_cycles(70)
+    for idx in (11, 27):
+        repeated[idx : idx + 7] = [
+            replace(s, real_power=100.0) for s in repeated[idx : idx + 7]
+        ]
+    assert NilmEdgeDetector(confirmation_samples=2).process_many(repeated) == []
+    noisy = [
+        replace(s, real_power=s.real_power + (10 if i % 2 else -10))
+        for i, s in enumerate(_small_cycles(60))
+    ]
+    assert NilmEdgeDetector(confirmation_samples=2).process_many(noisy) == []
+    for gap in (True, False):
+        data = _small_cycles(70)
+        if gap:
+            data[40:] = [
+                replace(s, timestamp=s.timestamp + timedelta(hours=1))
+                for s in data[40:]
+            ]
+        else:
+            data[42:50] = [replace(s, real_power=150.0) for s in data[42:50]]
+        detector = NilmEdgeDetector(
+            confirmation_samples=2, confirmation_max_interval=timedelta(seconds=15)
+        )
+        assert detector.process_many(data) == []
+
+
+def test_learned_small_run_closes_after_intervening_large_load() -> None:
+    data = _small_cycles(70)
+    for index in range(45, len(data)):
+        data[index] = replace(data[index], real_power=data[index].real_power + 400)
+    edges = NilmEdgeDetector(confirmation_samples=2).process_many(data)
+    assert [e.delta_w for e in edges] == [70.0, 400.0, -70.0]
+
+
 def test_edge_detector_raises_threshold_from_observed_noise() -> None:
     detector = NilmEdgeDetector(min_delta_w=100.0)
 
@@ -5216,6 +5315,55 @@ def test_cluster_recurring_signatures_reads_each_edge_feature_once(
     assert calls <= len(retained_edges) * len(nilm_domain._CLUSTER_FEATURES)
 
 
+def test_recurring_support_does_not_resort_stops_for_every_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = nilm_domain._nilm_cluster_edge_key
+    calls = 0
+
+    def counted_key(item: NilmEdge) -> tuple:
+        nonlocal calls
+        calls += 1
+        return original(item)
+
+    monkeypatch.setattr(nilm_domain, "_nilm_cluster_edge_key", counted_key)
+    edges = [
+        transition
+        for start in range(0, 64 * 600, 600)
+        for transition in (edge(start, 300), edge(start + 60, -300))
+    ]
+
+    signatures = cluster_recurring_signatures(reversed(edges))
+
+    assert [item.paired_occurrence_count for item in signatures] == [64, 64]
+    assert calls <= 4 * len(edges)
+
+
+def test_recurring_support_shares_stops_without_reusing_or_losing_them() -> None:
+    # Both clusters fit the same stops. The first cluster starts later and
+    # must leave the early stop available to the second cluster.
+    signatures = cluster_recurring_signatures([
+        *(edge(t, 300) for t in (1000, 2000, 3000)),
+        *(edge(t, 420) for t in (0, 1100, 1900)),
+        *(edge(t, -360) for t in (30, 1030, 2030, 3030)),
+    ])
+
+    assert {
+        item.median_delta_w: item.paired_occurrence_count
+        for item in signatures if item.median_delta_w > 0
+    } == {300: 3, 420: 1}
+
+
+def test_recurring_support_includes_only_stops_inside_duration_limits() -> None:
+    signatures = cluster_recurring_signatures([
+        edge(0, 300), edge(29, -300), edge(30, -300),
+        edge(100_000, 300), edge(143_200, -300),
+        edge(200_000, 300), edge(243_201, -300),
+    ])
+
+    assert [item.paired_occurrence_count for item in signatures] == [2, 2]
+
+
 def test_cluster_recurring_signatures_separates_same_w_by_apparent_power() -> None:
     signatures = cluster_recurring_signatures(
         [
@@ -6043,6 +6191,134 @@ def test_session_pairing_retains_overlimit_component_unpaired() -> None:
     assert selected == ()
 
 
+def _reviewed_load(
+    name: str,
+    seconds: int,
+    *,
+    hour: int = 12,
+    reactive: float | None = None,
+    days: int = 8,
+) -> dict:
+    sessions = [
+        {
+            "session_id": f"{name}-{i}",
+            "start": start,
+            "end": start + timedelta(seconds=seconds),
+            "on_delta_w": 300.0,
+            "off_delta_w": -300.0,
+            "on_delta_var": reactive,
+            "off_delta_var": -reactive if reactive is not None else None,
+            "confidence": 1.0,
+        }
+        for i in range(days)
+        for start in [BASE_TIME.replace(hour=hour) - timedelta(days=i + 1)]
+    ]
+    assignment = {
+        "assignment_id": name,
+        "signature_fingerprints": [f"on-{name}"],
+        "confirmed_session_ids": [s["session_id"] for s in sessions],
+    }
+    return {**assignment, **build_nilm_assignment_model(assignment, sessions)}
+
+
+def _closed_load_match(
+    first: dict, second: dict, seconds: int = 600, *, var: float = 250.0
+) -> dict:
+    from custom_components.circuitsetup_energy_analyzer.nilm_virtual import (
+        _nilm_assignment_sessions,
+    )
+    from custom_components.circuitsetup_energy_analyzer.panel_nilm import (
+        _nilm_workspace_sessions,
+    )
+
+    signatures = [
+        {
+            "signature_id": assignment["signature_fingerprints"][0],
+            "median_delta_w": watts,
+            "median_delta_var": 250.0,
+            "median_delta_va": 400.0,
+            "median_delta_pf": -0.25,
+        }
+        for assignment, watts in ((first, 269.0), (second, 339.0))
+    ]
+    edges = [edge(0, 300, delta_var=var, delta_va=400, delta_pf=-0.25)]
+    if seconds:
+        edges.append(edge(seconds, -300, delta_var=-var, delta_va=-400, delta_pf=0.25))
+    (session,) = _nilm_session_history_payloads(
+        "mains", edges, signatures, [first, second]
+    )
+    (panel,) = _nilm_workspace_sessions(
+        edges, "mains", signatures=signatures, assignments=[first, second]
+    )
+    (virtual,) = _nilm_assignment_sessions(
+        "mains", [first, second], edges, {s["signature_id"]: s for s in signatures}
+    )
+    assert panel["assignment_id"] == virtual.assignment_id == session["assignment_id"]
+    assert panel["ambiguous"] == virtual.ambiguous == session["ambiguous"]
+    return session
+
+
+@pytest.mark.parametrize(
+    "seconds, expected", [(600, "short"), (3600, "long"), (1500, None), (0, None)]
+)
+def test_closed_load_match_respects_duration_despite_shared_electrical_readings(
+    seconds: int, expected: str | None
+) -> None:
+    session = _closed_load_match(
+        _reviewed_load("short", 600), _reviewed_load("long", 3600), seconds
+    )
+    assert session["assignment_id"] == expected
+    assert session["ambiguous"] is (expected is None)
+
+
+def test_reviewed_schedule_only_corroborates_duration() -> None:
+    noon = _reviewed_load("noon", 600)
+    evening = _reviewed_load("evening", 900, hour=20)
+    assert _closed_load_match(noon, evening)["assignment_id"] == "noon"
+    assert _closed_load_match(noon, _reviewed_load("other", 900))["ambiguous"]
+    assert _closed_load_match(noon, _reviewed_load("other", 600, hour=20))["ambiguous"]
+    assert _closed_load_match(noon, _reviewed_load("other", 3600, days=2))["ambiguous"]
+
+
+def test_reviewed_cycle_uses_best_signature_per_appliance() -> None:
+    short = _reviewed_load("short", 600)
+    long = _reviewed_load("long", 3600)
+    short["signature_fingerprints"].append("on-secondary")
+    signatures = [
+        {"signature_id": name, "median_delta_w": watts}
+        for name, watts in (("on-secondary", 330), ("on-short", 300), ("on-long", 300))
+    ]
+    (session,) = _nilm_session_history_payloads(
+        "mains",
+        [
+            edge(0, 300, delta_var=250, delta_va=400, delta_pf=-0.25),
+            edge(600, -300, delta_var=-250, delta_va=-400, delta_pf=0.25),
+        ],
+        signatures,
+        [short, long],
+    )
+    assert session["assignment_id"] == "short"
+    assert session["signature_fingerprint"] == "on-short"
+    assert not session["ambiguous"]
+
+
+def test_reviewed_cycle_rejects_nonfinite_support() -> None:
+    short = _reviewed_load("short", 600)
+    short["run_profile"]["duration_s"]["effective_support"] = float("nan")
+    assert _closed_load_match(short, _reviewed_load("other", 3600))["ambiguous"]
+
+
+def test_reviewed_start_and_stop_reactive_fingerprints_preserve_sign() -> None:
+    first = _reviewed_load("positive", 600, reactive=250)
+    second = _reviewed_load("negative", 600, reactive=-250)
+    assert _closed_load_match(first, second)["assignment_id"] == "positive"
+    assert _closed_load_match(first, second, var=-250)["assignment_id"] == "negative"
+    assert _closed_load_match(first, _reviewed_load("other", 600))["ambiguous"]
+    assert _closed_load_match(
+        first, _reviewed_load("other", 3600, reactive=-250), var=-250
+    )["ambiguous"]
+
+
 def test_session_pairing_rewards_learned_duration_likelihood() -> None:
     on_edge = edge(0, 100.0)
     duration_profile = {
@@ -6188,6 +6464,35 @@ def test_session_pairing_reuses_trace_evidence_for_shared_interval(
     )
 
     assert calls == 1
+
+
+def test_session_pairing_scores_only_viable_windows_once_without_trace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = nilm_domain._nilm_session_pair_score
+    scored = []
+
+    def track(on, off, **kwargs):
+        scored.append((on.timestamp, off.timestamp))
+        return original(on, off, **kwargs)
+
+    monkeypatch.setattr(nilm_domain, "_nilm_session_pair_score", track)
+    sessions = pair_nilm_sessions_for_signatures(
+        [
+            edge(0, -300),
+            edge(10, 300),
+            edge(20, -300),
+            edge(610, -300),
+            edge(90000, -300),
+        ],
+        mains_circuit_id="mains",
+        signature_specs=[{"signature_fingerprint": "pump", "typical_watts": 300}],
+    )
+    assert len(sessions) == 1
+    assert sessions[0].duration_seconds == 600
+    assert scored == [
+        (BASE_TIME + timedelta(seconds=10), BASE_TIME + timedelta(seconds=610))
+    ]
 
 
 def test_session_pairing_reuses_scores_for_identical_profiles(

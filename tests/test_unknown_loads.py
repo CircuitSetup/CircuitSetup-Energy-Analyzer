@@ -73,6 +73,71 @@ def edge(
     )
 
 
+@pytest.mark.parametrize(
+    ("first_va", "second_va", "first_pf", "second_pf"),
+    [(305.0, 580.0, None, None), (None, None, 0.01, 0.30)],
+)
+def test_equal_watt_loads_keep_distinct_electrical_matches(
+    first_va: float | None,
+    second_va: float | None,
+    first_pf: float | None,
+    second_pf: float | None,
+) -> None:
+    edges = [
+        NilmEdge(
+            timestamp=BASE_TIME + timedelta(minutes=start + offset + minute),
+            delta_w=300 * sign,
+            delta_va=va * sign if va is not None else None,
+            delta_pf=pf * sign if pf is not None else None,
+            direction="on" if sign == 1 else "off",
+        )
+        for start in (0, 60, 120)
+        for offset, duration, va, pf in (
+            (0, 10, first_va, first_pf),
+            (30, 20, second_va, second_pf),
+        )
+        for minute, sign in ((0, 1), (duration, -1))
+    ]
+    signatures = cluster_recurring_signatures(edges)
+    inventory = build_unknown_load_inventory(
+        circuit_id="mains",
+        signatures=signatures,
+        edges=edges,
+        now=BASE_TIME + timedelta(hours=3),
+    )
+
+    assert len(signatures) == 4
+    assert inventory["ambiguous_unknown_load_count"] == 0
+    loads = inventory["unknown_loads"]
+    assert len(loads) == 2
+    assert all(load["signature_pair_status"] == "paired" for load in loads)
+    minutes = {load["signature_id"]: load["runtime_today_minutes"] for load in loads}
+    assert {
+        (item.median_delta_va, item.median_delta_pf): minutes[item.signature_id]
+        for item in signatures
+        if item.median_delta_w > 0
+    } == {(first_va, first_pf): 30, (second_va, second_pf): 60}
+    assert inventory["unknown_estimated_energy_today_kwh"] == 0.45
+
+
+def test_equal_watt_edge_without_va_or_pf_stays_unassigned() -> None:
+    inventory = build_unknown_load_inventory(
+        circuit_id="mains",
+        signatures=[
+            signature("on-first", 300.0, 20.0, 305.0, delta_pf=0.01),
+            signature("on-second", 300.0, 20.0, 580.0, delta_pf=0.30),
+        ],
+        edges=[NilmEdge(BASE_TIME, 300.0, delta_var=20.0)],
+        now=BASE_TIME + timedelta(minutes=10),
+    )
+
+    assert inventory["ambiguous_unknown_load_count"] == 2
+    assert inventory["unknown_estimated_energy_today_kwh"] == 0.0
+    assert all(
+        load["matched_on_edge_count"] == 0 for load in inventory["unknown_loads"]
+    )
+
+
 def test_directional_signatures_share_one_unknown_load_component() -> None:
     """ON/OFF clusters for one appliance must not duplicate its runtime or energy."""
 
@@ -1377,6 +1442,25 @@ def test_estimate_unknown_load_uses_partial_electrical_evidence_without_va() -> 
     assert "estimated pf" not in " ".join(motor["evidence"]).lower()
 
 
+def test_heating_without_va_reports_stable_pf_only() -> None:
+    result = estimate_unknown_load(
+        signature(
+            "on-heat",
+            2000.0,
+            25.0,
+            None,
+            delta_pf=0.01,
+            split_phase_type="balanced_240v",
+        )
+    )
+
+    assert result["likely_type"] == "heating_element_candidate"
+    assert result["typical_power_factor"] is None
+    evidence = " ".join(result["evidence"]).lower()
+    assert "stable" in evidence
+    assert "unity" not in evidence
+
+
 def test_estimate_unknown_load_marks_balanced_low_var_as_heat_candidate() -> None:
     result = estimate_unknown_load(
         signature(
@@ -1667,6 +1751,34 @@ def test_positive_only_component_uses_negative_edge_fallback() -> None:
     assert load["matched_off_edge_count"] == 1
     assert load["runtime_today_minutes"] == 30.0
     assert load["estimated_energy_today_kwh"] == 0.25
+
+
+def test_inventory_does_not_build_a_signature_per_edge_and_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    signatures = [signature(f"on-{w}", w, 0, w) for w in (150, 300, 600, 1200)]
+    edges = [edge(i, 300) for i in range(8)]
+    constructed = 0
+
+    def counted_signature(*args, **kwargs):
+        nonlocal constructed
+        constructed += 1
+        return NilmSignature(*args, **kwargs)
+
+    monkeypatch.setattr(unknown_loads, "NilmSignature", counted_signature)
+    inventory = build_unknown_load_inventory(
+        circuit_id="mains",
+        signatures=signatures,
+        edges=edges,
+        now=BASE_TIME + timedelta(minutes=10),
+    )
+    matched = {
+        load["signature_id"]: load["matched_on_edge_count"]
+        for load in inventory["unknown_loads"]
+        if load["matched_on_edge_count"]
+    }
+    assert matched == {"on-300": 8}
+    assert constructed <= len(edges)
 
 
 def test_paired_off_edges_use_the_off_signature_prototype() -> None:

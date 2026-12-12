@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -132,6 +133,76 @@ def _point(
         subtraction_complete=complete,
         quality_flags=() if complete else ("partial_known_source_coverage",),
     )
+
+
+@pytest.mark.parametrize(
+    "case", ["opposite_legs", "same_leg", "one_stop", "wrong_leg", "outage"]
+)
+def test_adjacent_starts_require_independent_matching_stops(case: str) -> None:
+    processor = _processor()
+    context = _context(AnalyzerState())
+    config = _mains_config()
+    # The second 300 W load starts before the first step is confirmed.
+    levels = [(100, 0)] * 2 + [(400, 0)] + [(400, 300)] * 12
+    if case != "one_stop":
+        levels.extend([(100, 300)] * 7)
+    levels.extend([(100, 0)] * 3)
+    for i, (a, b) in enumerate(levels):
+        if case == "same_leg":
+            a, b = a + b, 0
+        if case == "wrong_leg" and 15 <= i < 22:
+            a, b = 250, 150
+        seconds = 5 * i + (3600 if case == "outage" and i >= 10 else 0)
+        reading = _sample(BASE_TIME + timedelta(seconds=seconds), a + b)
+        reading = replace(reading, leg_a_real_power=a, leg_b_real_power=b)
+        processor.process(reading, config, context, events=())
+        if i == 16:
+            assert processor.unmatched_edges_by_circuit["mains"][0].delta_w == 600
+    edges = processor.unmatched_edges_by_circuit["mains"]
+    if case == "opposite_legs":
+        assert [(e.delta_w, e.dominant_leg) for e in edges] == [
+            (300, "a"),
+            (300, "b"),
+            (-300, "a"),
+            (-300, "b"),
+        ]
+        assert [e.timestamp for e in edges[:2]] == [
+            BASE_TIME + timedelta(seconds=10),
+            BASE_TIME + timedelta(seconds=15),
+        ]
+        assert processor.total_events_by_circuit["mains"] == 4
+    else:
+        assert edges[0].delta_w == 600
+    stored = context.store_data.nilm_unmatched_edges_by_circuit["mains"]
+    assert [e["delta_w"] for e in stored] == [e.delta_w for e in edges]
+    assert sum(e.delta_w for e in edges) == 0
+
+
+@pytest.mark.parametrize("known_aggregate", [False, True])
+def test_close_starts_use_recurring_signatures_but_preserve_known_aggregate(
+    known_aggregate: bool,
+) -> None:
+    processor = _processor()
+    context = _context(AnalyzerState())
+    config = _mixed_config()
+    levels = [100] * 3
+    for _ in range(3):
+        for watts in ((300, 520, 820) if known_aggregate else (300, 520)):
+            levels.extend([100 + watts] * 8 + [100] * 8)
+    levels.extend([400] + [920] * 8 + [400] * 8 + [100] * 3)
+    for i, watts in enumerate(levels):
+        reading = replace(
+            _sample(BASE_TIME + timedelta(seconds=5 * i), watts), circuit_id="mixed"
+        )
+        processor.process(reading, config, context, events=())
+    events = processor.unmatched_edges_by_circuit["mixed"]
+    if known_aggregate:
+        assert [e.delta_w for e in events[-3:]] == [820, -520, -300]
+    else:
+        assert [e.delta_w for e in events[-4:]] == [300, 520, -520, -300]
+        history = context.store_data.nilm_session_history_by_circuit["mixed"]
+        assert len(history) == 8
+        assert all(s.get("end") and not s["ambiguous"] for s in history)
 
 
 def test_state_reducer_tracks_structured_latest_power_observation() -> None:

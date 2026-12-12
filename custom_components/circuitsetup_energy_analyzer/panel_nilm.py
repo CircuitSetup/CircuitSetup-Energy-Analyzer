@@ -4526,7 +4526,7 @@ def _nilm_workspace_sessions(
         spec["signature_fingerprint"] = signature_fingerprint
         spec["assignment_id"] = assignment_id
         assignment = assignment_by_id.get(assignment_id or "", {})
-        for key in ("min_duration_seconds", "max_duration_seconds"):
+        for key in ("min_duration_seconds", "max_duration_seconds", "run_profile"):
             if key in assignment:
                 spec[key] = assignment[key]
         matcher_specs.append(spec)
