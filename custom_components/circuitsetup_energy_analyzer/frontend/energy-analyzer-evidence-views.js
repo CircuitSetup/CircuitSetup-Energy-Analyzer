@@ -44,6 +44,35 @@ export function createEvidenceViewMethods({
     }
   }
 
+  _cancelAlertDecision() {
+    if (!this._pendingDecision) return;
+    clearTimeout(this._pendingDecision.timer);
+    window.removeEventListener("pagehide", this._pendingDecision.cancel);
+    this._pendingDecision = null;
+  }
+
+  _queueAlertDecision() {
+    if (this._busyAction || this._pendingDecision || !this._alertDecision) return;
+    const context = this._actionContext();
+    const decision = this._alertDecision;
+    const alert = this._payload?.alert;
+    const cancel = () => {
+      this._cancelAlertDecision();
+      this._render();
+      this.shadowRoot.querySelector("#apply_alert_decision")?.focus();
+    };
+    const timer = setTimeout(() => {
+      this._cancelAlertDecision();
+      if (!context.isCurrent() || !this.isConnected || alert !== this._payload?.alert) return;
+      this._alertDecision = decision;
+      this._applyAlertDecision();
+    }, 8000);
+    this._pendingDecision = { timer, cancel };
+    window.addEventListener("pagehide", cancel);
+    this._render();
+    this.shadowRoot.querySelector("#undo_alert_decision")?.focus();
+  }
+
   async _applyAlertDecision() {
     if (!this._alertDecision) {
       this._setInlineFeedback("alert-response", "error", this._panelText("errors.alert_decision_required"));
@@ -139,12 +168,7 @@ export function createEvidenceViewMethods({
       </section>
       ${this._renderAlertComparison(alert)}
       ${this._renderSafetyNotice(alert)}
-      <section class="evidence-section evidence-investigation">
-        <div class="section-surface" data-evidence-graph>
-          <h2>${this._escape(this._panelText("evidence.sections.graph"))}</h2>
-          ${this._renderChart(alert)}
-        </div>
-        <div class="evidence-explanation" data-evidence-explanation>
+        <div class="evidence-explanation" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))" data-evidence-explanation>
           <section class="section-surface">
             <h2>${this._escape(this._panelText("evidence.sections.what_happened"))}</h2>
             <p>${this._escape(alert.what_happened || alert.message || this._panelText("evidence.fallbacks.what_happened"))}</p>
@@ -158,8 +182,11 @@ export function createEvidenceViewMethods({
             <p>${this._escape(alert.what_to_check_first || this._changeSummary(alert))}</p>
           </section>
         </div>
-      </section>
       ${this._renderAlertResponse()}
+        <div class="section-surface" data-evidence-graph>
+          <h2>${this._escape(this._panelText("evidence.sections.graph"))}</h2>
+          ${this._renderChart(alert)}
+        </div>
       <details class="evidence-section disclosure section-surface" data-evidence-technical>
         <summary>${this._escape(this._panelText("evidence.sections.technical_details"))}</summary>
         <div class="summary">
@@ -203,13 +230,19 @@ export function createEvidenceViewMethods({
     if (!availableChoices.length) {
       return "";
     }
+    if (this._pendingDecision) {
+      return `<section class="response-section section-surface">
+        <p role="status">${this._escape(this._panelText("feedback.pending"))}</p>
+        <button id="undo_alert_decision">${this._escape(this._panelText("feedback.undo"))}</button>
+      </section>`;
+    }
     const busy = availableChoices.some(([key]) => this._busyAction === key);
     return `<section class="evidence-section response-section section-surface">
       <fieldset class="decision-group">
         <legend>${this._escape(this._panelText("actions.groups.respond_title"))}</legend>
         <p class="muted">${this._escape(this._panelText("actions.groups.respond_description"))}</p>
         <div class="decision-tiles">
-          ${availableChoices.map(([key, icon, label, helper]) => `<label class="decision-tile"><input type="radio" name="alert_decision" value="${key}" data-alert-decision ${this._alertDecision === key ? "checked" : ""} ${busy ? "disabled" : ""}><ha-icon icon="${icon}"></ha-icon><span><strong>${this._escape(this._panelText(label))}</strong><small>${this._escape(this._panelText(helper))}</small></span></label>`).join("")}
+          ${availableChoices.map(([key, icon, label, helper]) => `<label class="decision-tile"><input type="radio" name="alert_decision" value="${key}" data-alert-decision ${this._alertDecision === key ? "checked" : ""} ${busy ? "disabled" : ""}><ha-icon icon="${icon}"></ha-icon><span><strong>${this._escape(this._panelText(label))}</strong><small>${this._escape(this._panelText(helper))}${key === "mark_expected" && this._payload.alert?.resets_hvac_baseline ? " " + this._escape(this._panelText("feedback.hvac")) : ""}</small></span></label>`).join("")}
         </div>
       </fieldset>
       <button type="button" id="apply_alert_decision" ${this._alertDecision && !busy ? "" : "disabled"}>${this._escape(this._panelText("actions.labels.apply"))}</button>
@@ -519,8 +552,19 @@ export function createEvidenceViewMethods({
   }
 
   _chartSvg(series, alert) {
-    const width = 900;
-    const height = 320;
+    const originalSeries = series;
+    const layoutKey = `${alert.graph_window_start || ""}:${series.map((item) => item.entity_id || item.name).join("|")}`;
+    const expanded = this._expandedChartKey === layoutKey;
+    const width = Math.max(180, Math.floor(expanded ? window.innerWidth - 50
+      : this._chartWidths?.get(layoutKey) || Math.min(this.clientWidth - 64, 800) || 320));
+    const height = expanded ? Math.max(300, Math.min(560, window.innerHeight - 250)) : 320;
+    const isolated = this._chartIsolatedSeries?.get(layoutKey);
+    series = series.map((item, index) => ({ ...item, color: item.color || chartColor(index) }))
+      .filter((item) => !isolated || (item.entity_id || item.name) === isolated);
+    if (isolated && series.every(item => item.axis === "right")) {
+      series = series.map(item => ({ ...item, axis: "left" }));
+      alert = { ...alert, y_axis_label: alert.right_y_axis_label, right_y_axis_label: "", normal_range: null };
+    }
     const padLeft = 54;
     const rightAxis = Boolean(alert.right_y_axis_label && series.some((item) => item.axis === "right"));
     const padRight = rightAxis ? 54 : 24;
@@ -544,7 +588,7 @@ export function createEvidenceViewMethods({
     const graphEnd = Date.parse(alert.graph_window_end);
     const baseMinTime = Number.isFinite(graphStart) ? graphStart : sampleMinTime;
     const baseMaxTime = Number.isFinite(graphEnd) && graphEnd > baseMinTime ? graphEnd : sampleMaxTime;
-    const zoomKey = `${series.map((item) => `${item.entity_id || item.name}:${item.axis || "left"}`).join("|")}:${baseMinTime}:${baseMaxTime}`;
+    const zoomKey = `${originalSeries.map((item) => `${item.entity_id || item.name}:${item.axis || "left"}`).join("|")}:${baseMinTime}:${baseMaxTime}`;
     const zoomWindow = this._chartZoomWindows && this._chartZoomWindows.get(zoomKey);
     const minTime = zoomWindow ? zoomWindow.start : baseMinTime;
     const maxTime = zoomWindow ? zoomWindow.end : baseMaxTime;
@@ -562,8 +606,13 @@ export function createEvidenceViewMethods({
       && rightSeries.every((item) => item.unit === "currency");
     const leftHasBars = series.some((item) => item.kind === "bar" && (!rightAxis || item.axis !== "right"));
     const rightHasBars = rightAxis && series.some((item) => item.kind === "bar" && item.axis === "right");
-    const rawMinValue = Math.min(...leftPoints.map((point) => point.value), leftHasBars ? 0 : Infinity);
-    const rawMaxValue = Math.max(...leftPoints.map((point) => point.value), leftHasBars ? 0 : -Infinity);
+    const normal = alert.normal_range;
+    const normalAvailable = normal && normal.min !== null && normal.max !== null
+      && Number.isFinite(normal.min) && Number.isFinite(normal.max) && normal.max >= normal.min
+      && normal.unit === alert.y_axis_label && leftSeries.every((item) => !item.unit || item.unit === normal.unit);
+    const showNormal = normalAvailable && this._chartNormalRanges?.has(layoutKey);
+    const rawMinValue = Math.min(showNormal ? normal.min : Infinity, ...leftPoints.map((point) => point.value), leftHasBars ? 0 : Infinity);
+    const rawMaxValue = Math.max(showNormal ? normal.max : -Infinity, ...leftPoints.map((point) => point.value), leftHasBars ? 0 : -Infinity);
     const minValue = Number.isFinite(rawMinValue) ? rawMinValue : 0;
     const maxValue = Number.isFinite(rawMaxValue) ? rawMaxValue : 1;
     const rightMinValue = rightPoints.length ? Math.min(...rightPoints.map((point) => point.value), rightHasBars ? 0 : Infinity) : minValue;
@@ -614,15 +663,16 @@ export function createEvidenceViewMethods({
         : "";
       return `<polyline fill="none" stroke="${this._escape(color)}" stroke-width="2"${dash} points="${points}"></polyline>${circles}`;
     }).join("");
-    const legend = series.map((item, index) => {
+    const legend = originalSeries.map((item, index) => {
+      const id = item.entity_id || item.name;
       const color = item.color || chartColor(index);
-      return `<div class="legend-item"><ha-icon class="legend-marker" icon="mdi:check-circle" style="color:${color}"></ha-icon><span>${this._escape(item.name)}</span></div>`;
+      return `<button type="button" class="legend-item secondary" data-chart-isolate="${this._escape(id)}" aria-pressed="${isolated === id}" style="border-left:4px solid ${this._escape(color)}"><ha-icon class="legend-marker" icon="mdi:check-circle" style="color:${this._escape(color)}"></ha-icon><span>${this._escape(item.name)}</span></button>`;
     }).join("");
     const minLabel = leftAxisCurrency ? this._formatCost(minValue) : this._formatNumber(minValue);
     const maxLabel = leftAxisCurrency ? this._formatCost(maxValue) : this._formatNumber(maxValue);
     const rightMinLabel = rightAxisCurrency ? this._formatCost(rightMinValue) : this._formatNumber(rightMinValue);
     const rightMaxLabel = rightAxisCurrency ? this._formatCost(rightMaxValue) : this._formatNumber(rightMaxValue);
-    const timeTicks = this._chartTimeTicks(minTime, maxTime, x);
+    const timeTicks = this._chartTimeTicks(minTime, maxTime, x, width);
     const timeGridLines = timeTicks.slice(1, -1).map((tick) => `<line class="grid time-grid" x1="${tick.x}" y1="${padTop}" x2="${tick.x}" y2="${height - padBottom}"></line>`).join("");
     const timeTickLabels = timeTicks.map((tick) => `<text x="${tick.x}" y="${height - 12}" text-anchor="${tick.anchor}">${this._escape(tick.label)}</text>`).join("");
     const yAxisLabel = alert.y_axis_label ? `<text class="axis-label" transform="translate(16 ${((height + padTop - padBottom) / 2).toFixed(1)}) rotate(-90)" text-anchor="middle">${this._escape(alert.y_axis_label)}</text>` : "";
@@ -721,7 +771,22 @@ export function createEvidenceViewMethods({
       ariaLabel = `Chart with ${series.length} series and ${allPoints.length} points from ${this._formatDateTime(new Date(minTime))} to ${this._formatDateTime(new Date(maxTime))}.`;
     }
 
+    const normalBand = showNormal
+      ? `<rect data-chart-normal-range x="${padLeft}" y="${Math.max(padTop, y(normal.max))}" width="${width - padLeft - padRight}" height="${Math.max(0, Math.min(height - padBottom, y(normal.min)) - Math.max(padTop, y(normal.max)))}" fill="var(--success-color, #4caf50)" opacity="0.15"></rect>` : "";
     return `
+      <section class="usable-chart ${expanded ? "chart-expanded" : ""}" data-chart-layout="${this._escape(layoutKey)}" ${expanded ? `role="dialog" aria-modal="true" aria-label="${this._escape(this._chartToolText("viewer", "Expanded chart"))}"` : ""}>
+      <style>
+        .usable-chart{min-width:0;width:100%;box-sizing:border-box}.usable-chart .chart{width:100%;height:auto;display:block}.usable-chart svg.chart text{font-size:12px}.usable-chart .chart-tools,.usable-chart .legend{display:flex;flex-wrap:wrap;gap:8px}.usable-chart .chart-tools{margin-bottom:8px}.usable-chart button{min-height:44px;white-space:normal;overflow-wrap:anywhere}.usable-chart .legend-item{font-size:13px;max-width:100%}.usable-chart .legend-item[aria-pressed=true]{outline:2px solid var(--primary-color)}.usable-chart.chart-expanded{position:fixed;inset:8px;z-index:1000;width:auto;padding:16px;overflow:auto;background:var(--card-background-color,#fff);border:1px solid var(--divider-color);box-shadow:0 0 0 100vmax #0008}.chart-expanded svg.chart{touch-action:none}
+      </style>
+      <div class="chart-tools">
+        <button type="button" class="secondary" data-chart-expand>${this._escape(this._chartToolText(expanded ? "close" : "expand", expanded ? "Close chart" : "Expand chart"))}</button>
+        ${expanded ? `<button type="button" class="secondary" data-chart-scale="0.5">${this._escape(this._chartToolText("zoom_in", "Zoom in"))}</button>
+        <button type="button" class="secondary" data-chart-scale="2">${this._escape(this._chartToolText("zoom_out", "Zoom out"))}</button>
+        <button type="button" class="secondary" data-chart-pan="-0.5">${this._escape(this._chartToolText("earlier", "Earlier"))}</button>
+        <button type="button" class="secondary" data-chart-pan="0.5">${this._escape(this._chartToolText("later", "Later"))}</button>
+        <button type="button" class="secondary" data-chart-restore>${this._escape(this._chartToolText("reset", "Reset chart"))}</button>` : ""}
+        ${normalAvailable ? `<button type="button" class="secondary" data-chart-normal aria-pressed="${Boolean(this._chartNormalRanges?.has(layoutKey))}">${this._escape(this._chartToolText("normal_range", "Normal range"))}</button>` : ""}
+      </div>
       <div class="chart-frame" data-chart-frame>
         ${this._historyLink(historyEntities, new Date(minTime).toISOString(), new Date(maxTime).toISOString(), true)}
         ${zoomWindow && !this._hideChartResetControl ? `<ha-icon-button data-chart-reset="${this._escape(zoomKey)}" aria-label="${this._escape(this._panelText("chart.reset_zoom"))}" title="${this._escape(this._panelText("chart.reset_zoom"))}" style="align-items:center;cursor:pointer;display:inline-flex;height:40px;justify-content:center;position:absolute;right:48px;top:8px;width:40px;z-index:1"><ha-icon icon="mdi:restore"></ha-icon></ha-icon-button>` : ""}
@@ -733,6 +798,7 @@ export function createEvidenceViewMethods({
           ${timeGridLines}
           ${yAxisLabel}
           ${rightAxisLabel}
+          ${normalBand}
           ${contextBands}
           ${sessionBands}
           <text x="8" y="${padTop + 4}">${this._escape(maxLabel)}</text>
@@ -748,10 +814,118 @@ export function createEvidenceViewMethods({
       </div>
       ${alert.hide_legend ? "" : `<div class="legend">${legend}</div>`}
       <p class="muted">${this._escape(this._panelTextFormat("chart.graph_times", { time_zone: timeZoneLabel }))}</p>
+      </section>
     `;
   }
 
+  _chartToolText(key, fallback) {
+    const path = `chart_tools.${key}`;
+    const translated = this._panelText(path);
+    return !translated || translated === path || translated.endsWith(`.${path}`) ? fallback : translated;
+  }
+
+  _attachChartTools() {
+    this._chartResizeObserver?.disconnect();
+    this._chartWidths ||= new Map();
+    this._chartResizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => {
+      let changed = false;
+      for (const { target, contentRect } of entries) {
+        if (target.classList.contains("chart-expanded")) continue;
+        if (!contentRect.width) continue;
+        const width = Math.max(180, Math.floor(contentRect.width));
+        if (width !== this._chartWidths.get(target.dataset.chartLayout)) {
+          this._chartWidths.set(target.dataset.chartLayout, width);
+          changed = true;
+        }
+      }
+      if (changed && this.isConnected) this._render();
+    });
+    for (const container of this.shadowRoot.querySelectorAll("[data-chart-layout]")) {
+      const key = container.dataset.chartLayout;
+      const svg = container.querySelector("svg.chart");
+      this._chartResizeObserver?.observe(container);
+      const update = (factor = 1, pan = 0) => {
+        const start = Number(svg.dataset.chartStart), end = Number(svg.dataset.chartEnd);
+        const span = Math.max(15 * 60 * 1000, (end - start) * factor);
+        const center = (start + end) / 2 + (end - start) * pan;
+        this._chartZoomWindows ||= new Map();
+        this._setGraphWindow(center - span / 2, center + span / 2,
+          { min: Number(svg.dataset.chartMin), max: Number(svg.dataset.chartMax) },
+          (window) => this._chartZoomWindows.set(svg.dataset.chartZoomKey, window));
+      };
+      container.querySelector("[data-chart-expand]").onclick = () => {
+        this._expandedChartKey = this._expandedChartKey === key ? null : key;
+        this._render();
+        this.shadowRoot.querySelector(`[data-chart-layout].chart-expanded [data-chart-expand]`)?.focus();
+      };
+      container.addEventListener("keydown", (event) => {
+        if (event.key === "Tab" && this._expandedChartKey === key) {
+          const controls = [...container.querySelectorAll('button:not([disabled]),a[href],[tabindex="0"]')];
+          const first = controls[0], last = controls[controls.length - 1];
+          if (event.shiftKey && this.shadowRoot.activeElement === first) { event.preventDefault(); last?.focus(); }
+          else if (!event.shiftKey && this.shadowRoot.activeElement === last) { event.preventDefault(); first?.focus(); }
+        }
+        if (event.key === "Escape" && this._expandedChartKey === key) {
+          this._expandedChartKey = null; this._render();
+        }
+      });
+      container.querySelectorAll("[data-chart-scale]").forEach((button) => {
+        button.onclick = () => update(Number(button.dataset.chartScale));
+      });
+      container.querySelectorAll("[data-chart-pan]").forEach((button) => {
+        button.onclick = () => update(1, Number(button.dataset.chartPan));
+      });
+      container.querySelector("[data-chart-restore]")?.addEventListener("click", () => {
+        this._chartZoomWindows?.delete(svg.dataset.chartZoomKey);
+        this._chartIsolatedSeries?.delete(key);
+        this._render();
+      });
+      container.querySelectorAll("[data-chart-isolate]").forEach((button) => {
+        button.onclick = () => {
+          this._chartIsolatedSeries ||= new Map();
+          if (this._chartIsolatedSeries.get(key) === button.dataset.chartIsolate) this._chartIsolatedSeries.delete(key);
+          else this._chartIsolatedSeries.set(key, button.dataset.chartIsolate);
+          this._render();
+        };
+      });
+      const normal = container.querySelector("[data-chart-normal]");
+      if (normal) normal.onclick = () => {
+        this._chartNormalRanges ||= new Set();
+        if (this._chartNormalRanges.has(key)) this._chartNormalRanges.delete(key);
+        else this._chartNormalRanges.add(key);
+        this._render();
+      };
+      // Interval selection keeps its own pointer contract; navigation remains available through buttons.
+      if (svg.dataset.nilmChartSelect === "1" || this._expandedChartKey !== key) continue;
+      const pointers = new Map();
+      let gesture;
+      svg.addEventListener("pointerdown", (event) => {
+        if (event.pointerType === "mouse") return;
+        svg.setPointerCapture(event.pointerId);
+        pointers.set(event.pointerId, event.clientX);
+        gesture = { center: [...pointers.values()].reduce((a,b) => a+b, 0) / pointers.size,
+          distance: pointers.size === 2 ? Math.abs([...pointers.values()][0] - [...pointers.values()][1]) : 0 };
+      });
+      svg.addEventListener("pointermove", (event) => {
+        if (pointers.has(event.pointerId)) pointers.set(event.pointerId, event.clientX);
+      });
+      const finish = (event) => {
+        if (!gesture || !pointers.has(event.pointerId)) return;
+        const values = [...pointers.values()];
+        const center = values.reduce((a,b) => a+b, 0) / values.length;
+        const distance = values.length === 2 ? Math.abs(values[0] - values[1]) : 0;
+        pointers.clear();
+        if (gesture.distance > 10 && distance > 10) update(gesture.distance / distance);
+        else if (Math.abs(center - gesture.center) > 15) update(1, (gesture.center - center) / svg.getBoundingClientRect().width);
+        gesture = null;
+      };
+      svg.addEventListener("pointerup", finish);
+      svg.addEventListener("pointercancel", () => { pointers.clear(); gesture = null; });
+    }
+  }
+
   _attachChartInspectors() {
+    this._attachChartTools();
     for (const link of this.shadowRoot.querySelectorAll("[data-chart-history]")) {
       link.addEventListener("click", (event) => {
         event.preventDefault();
@@ -873,8 +1047,8 @@ export function createEvidenceViewMethods({
     return `<a data-chart-history href="/history?${this._escape(query.toString())}" aria-label="${this._escape(label)}" title="${this._escape(label)}" style="align-items:center;color:var(--primary-text-color);display:inline-flex;height:40px;justify-content:center;text-decoration:none;width:40px;z-index:1;${position}"><ha-icon icon="mdi:arrow-right"></ha-icon></a>`;
   }
 
-  _chartTimeTicks(minTime, maxTime, x) {
-    const count = 5;
+  _chartTimeTicks(minTime, maxTime, x, width = 900) {
+    const count = width < 450 ? 2 : width < 650 ? 3 : 5;
     const includeDate = this._chartDateKey(minTime) !== this._chartDateKey(maxTime);
     return Array.from({ length: count }, (_item, index) => {
       const ratio = count === 1 ? 0 : index / (count - 1);

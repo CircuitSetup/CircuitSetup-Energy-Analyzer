@@ -7,6 +7,7 @@ const configEntryId = process.env.HA_CONFIG_ENTRY_ID;
 const authHeaders = { Authorization: "Bearer " + token };
 
 test("real Home Assistant loads panel routes and accepts a reversible mutation", async ({ page }) => {
+  test.setTimeout(50000);
   expect(token).toBeTruthy();
   await page.setExtraHTTPHeaders({ Authorization: "Bearer " + token });
   await page.addInitScript(({ accessToken, refresh, client }) => {
@@ -73,7 +74,7 @@ test("real Home Assistant loads panel routes and accepts a reversible mutation",
   await expect(panel.locator("[data-alert-decision]")).toHaveCount(0);
   await panel.getByRole("link", { name: /garage/i }).click();
   await expect(panel.locator("h1")).toHaveText("Garage Fridge");
-  const evidence = panel.getByRole("link", { name: "Open Evidence", exact: true });
+  const evidence = panel.locator("[data-detail-first-check]").getByRole("link", { name: /^Open evidence$/i });
   await expect(evidence).toHaveAttribute("href", /entry_id=browser-garage/);
   await evidence.click();
   await page.reload();
@@ -81,7 +82,7 @@ test("real Home Assistant loads panel routes and accepts a reversible mutation",
   expect(new URL(page.url()).searchParams.get("alert_id")).toBe(process.env.HA_SHARED_ALERT_ID);
   await panel.locator('[data-alert-decision][value="mark_expected"]').check();
   await panel.locator("#apply_alert_decision").click();
-  await expect(panel).toContainText("Marked as expected behavior.");
+  await expect(panel).toContainText("Marked as expected behavior.", { timeout: 16_000 });
 
   await page.goto(evidenceRoute + `?circuit_id=fridge&entry_id=${configEntryId}`);
   await expect(panel.locator("h1")).toHaveText("Kitchen Fridge", {
@@ -145,4 +146,27 @@ test("real Home Assistant creates and updates the recommended dashboard", async 
     expect(submitted.ok(), await submitted.text()).toBeTruthy();
     expect((await submitted.json()).type).toBe("create_entry");
   }
+});
+
+test("real settings stay scoped to one meter and reject a stale save", async ({request}) => {
+  const api = "/api/circuitsetup_energy_analyzer/";
+  const settings = api + "preferences?view=settings&entry_id=";
+  const read = async id => {
+    const response = await request.get(settings + id, {headers:authHeaders});
+    expect(response.ok(), await response.text()).toBeTruthy();
+    return response.json();
+  };
+  const kitchen = await read("browser-kitchen");
+  const garage = await read("browser-garage");
+  expect(garage.circuits[0].name).toBe("Garage Fridge");
+  const update = () => request.post(settings + "browser-garage", {
+    headers:authHeaders, data:{revision:garage.revision, action:"goal", circuit_id:"fridge", value:4.2},
+  });
+  const result = await update();
+  expect(result.ok(), await result.text()).toBeTruthy();
+  expect((await read("browser-garage")).circuits[0].daily_goal_kwh).toBe(4.2);
+  expect((await update()).status()).toBe(409);
+  expect((await read("browser-kitchen")).revision).toBe(kitchen.revision);
+  const summary = await request.get(api + "appliance_insights?view=summary&entry_id=browser-kitchen", {headers:authHeaders});
+  expect((await summary.json()).meters.map(row => row.entry_id)).toEqual(["browser-kitchen"]);
 });

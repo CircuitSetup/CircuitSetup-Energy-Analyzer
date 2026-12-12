@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Mapping
 from typing import Any
 
@@ -27,6 +28,8 @@ from .coordinator import EnergyAnalyzerCoordinator
 from .panel import async_setup_panel, async_unload_panel
 from .services import async_setup_services, async_unload_services
 from .storage import FeatureStore, FeatureStoreData
+
+_LOGGER = logging.getLogger(__name__)
 
 type CircuitSetupEnergyAnalyzerConfigEntry = Any
 
@@ -82,6 +85,15 @@ async def async_setup_entry(
             finally:
                 await _async_unload_unused_surfaces(hass)
             raise
+    if getattr(entry, "data", {}).get("create_dashboard_after_setup"):
+        # Consume the first-run request so reloads preserve user dashboard edits.
+        data = dict(entry.data)
+        data.pop("create_dashboard_after_setup", None)
+        hass.config_entries.async_update_entry(entry, data=data)
+        try:
+            await coordinator.dashboard_controller.async_create_dashboard()
+        except Exception:
+            _LOGGER.exception("Could not create the requested setup dashboard")
     return True
 
 

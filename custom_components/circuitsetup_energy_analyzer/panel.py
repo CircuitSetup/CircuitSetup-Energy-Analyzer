@@ -20,6 +20,7 @@ from .appliance_insights import (
     appliance_insights_for_coordinators,
     attention_projection,
     energy_change_explanation,
+    summary_projection,
 )
 from .appliance_notifications import preferences_from_dict
 from .attention import attention_items_for_coordinators
@@ -86,6 +87,7 @@ from .panel_views import (
     NilmWorkspaceHistoryView,
     NilmWorkspaceItemView,
     NilmWorkspaceView,
+    PreferencesView,
     SetupHealthView,
 )
 from .panel_views import (
@@ -531,12 +533,14 @@ def appliance_insights_payload(
 ) -> dict[str, Any]:
     """Return the integration-level appliance index payload."""
     coordinator_list = tuple(coordinators)
-    if view == "attention":
+    if view in {"attention", "summary"}:
         owners = {
             _coordinator_entry_id(c): c
             for c in coordinator_list
             if _coordinator_entry_id(c)
         }
+        if view == "summary":
+            return summary_projection(owners, entry_id=entry_id)
         labels = {}
         for owner, coordinator in owners.items():
             registry = getattr(
@@ -668,6 +672,7 @@ def setup_health_payload(
     return {
         "status": "ok",
         "requested_entry_id": requested_entry_id,
+        "entry_id": _coordinator_entry_id(coordinator),
         "state": state,
         "attributes": attributes,
         "checklist": checklist,
@@ -1417,7 +1422,15 @@ def _payload_for_alert(
             "status": status,
             "requested_alert_id": requested_alert_id,
             "requested_circuit_id": requested_circuit_id,
-            "alert": detail,
+            "alert": {
+                **detail,
+                "resets_hvac_baseline": (
+                    alert.features.get("health_feature") == "hvac_thermostat_efficiency"
+                    and str(alert.features.get("stream_id") or "").startswith(
+                        f"{alert.circuit_id}|"
+                    )
+                ),
+            },
             "circuit": _circuit_payload(config),
             "actions": _actions_for_context(
                 coordinator,
@@ -2561,6 +2574,7 @@ def _register_view(hass: Any) -> None:
         register_view(NilmWorkspaceItemView())
         register_view(NilmWorkspaceHistoryView())
         register_view(NilmIntervalEvidenceView())
+        register_view(PreferencesView())
 
 
 async def _async_register_panel(hass: Any) -> bool:

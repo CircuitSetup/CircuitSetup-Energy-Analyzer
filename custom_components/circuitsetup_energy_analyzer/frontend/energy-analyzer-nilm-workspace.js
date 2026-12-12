@@ -731,6 +731,40 @@ export function createNilmWorkspaceMethods({
   }
 
   async _applyNilmDecision(sourceKey) {
+    if (sourceKey.startsWith("guided:")) {
+      const [, action, ...parts] = sourceKey.split(":");
+      const key = parts.join(":");
+      const signature = this._decisionSignature(key);
+      if (!signature) return;
+      if (action === "identify") {
+        this._nilmDecisionDrafts.set(this._nilmDecisionDraftKey(signature), { ...this._nilmDecisionDraft(signature), decision: "identify" });
+        this._render();
+        this.shadowRoot.querySelector(`#nilm_label_${key}`)?.focus();
+      } else if (action === "unsure") {
+        const items = this._nilmLaneItems(this._nilmWorkspace);
+        const current = items.findIndex((entry) => entry.item === signature || entry.item.signature_review === signature);
+        const skipped = this._nilmGuidedSkipped || new Set();
+        if (current >= 0) skipped.add(this._nilmReviewKey(items[current]));
+        this._nilmGuidedSkipped = skipped;
+        const next = items.slice(current + 1).concat(items.slice(0, current)).find((entry) => !skipped.has(this._nilmReviewKey(entry)));
+        this._nilmSelectedReviewKey = next ? this._nilmReviewKey(next) : this._nilmSelectedReviewKey;
+        this._nilmGuidedMessage = this._guidedLoadText("skipped", "Skipped for now. Nothing was learned or changed. You can return to this load at any time.");
+        this._render();
+      } else if (action === "another") {
+        const fingerprint = this._nilmSignatureFingerprint(signature);
+        const sessions = this._nilmSignatureSessions(fingerprint);
+        if (sessions.length < 2) return;
+        if (this._nilmFocusedSignature !== fingerprint) {
+          await this._focusNilmSignatureOnGraph(fingerprint, { toggle: false, scroll: false });
+        }
+        if (this._nilmFocusedSignature === fingerprint) {
+          const next = (this._nilmFocusedOccurrenceIndex + 1) % sessions.length;
+          await this._stepNilmOccurrence(next - this._nilmFocusedOccurrenceIndex);
+          this.shadowRoot.querySelector(".nilm-graph-section")?.scrollIntoView({ block: "start", behavior: "smooth" });
+        }
+      }
+      return;
+    }
     const signature = this._decisionSignature(sourceKey);
     if (!signature) {
       return;
@@ -1580,6 +1614,7 @@ export function createNilmWorkspaceMethods({
       ${signature.user_label ? `<p class="muted">${this._escape(this._panelTextFormat("nilm_workspace.saved_label", { label: signature.user_label }))}</p>` : ""}
       ${signature.review_state ? `<p class="muted">${this._escape(this._panelTextFormat("nilm_workspace.review_state", { state: this._friendlyFeature(signature.review_state) }))}</p>` : ""}
       ${signature.merged_into ? `<p class="muted">${this._escape(this._panelTextFormat("nilm_workspace.merged_into", { value: signature.merged_into }))}</p>` : ""}
+      ${this._renderGuidedLoad(signature, sourceKey)}
       ${this._renderNilmDecisionFlow(signature, sourceKey)}
       ${restore && signatureIndex !== null ? `<div class="actions"><button type="button" class="secondary" data-nilm-signature-index="${signatureIndex}" data-nilm-signature-action="restore">${this._escape(this._panelText("actions.labels.restore"))}</button></div>` : ""}
     `;
@@ -1591,6 +1626,41 @@ export function createNilmWorkspaceMethods({
 
   _nilmDecisionDraft(signature) {
     return this._nilmDecisionDrafts.get(this._nilmDecisionDraftKey(signature)) || { decision: "", identifyMode: "assign" };
+  }
+
+  _nilmAdvancedOpen(attribute, key = "") {
+    const element = this.shadowRoot?.querySelector?.(`[${attribute}]`);
+    return Boolean(element?.open && String(element.getAttribute(attribute) || "") === String(key));
+  }
+
+  _guidedLoadText(key, fallback) {
+    const path = `guided_load.${key}`;
+    const text = this._panelText(path);
+    return text && text !== path && text !== `config_panel.panel.${path}` ? text : fallback;
+  }
+
+  _renderGuidedLoad(signature, sourceKey) {
+    const text = (key, fallback) => this._escape(this._guidedLoadText(key, fallback));
+    const unknown = this._guidedLoadText("unavailable", "Not available yet");
+    const facts = [
+      ["watts", "Typical watts", signature.typical_power_w == null ? unknown : `${this._formatMetricValue(signature.typical_power_w)} W`],
+      ["duration", "Typical duration", signature.typical_duration_seconds == null ? unknown : this._formatDuration(signature.typical_duration_seconds)],
+      ["frequency", "Times seen", signature.seen_count ?? unknown],
+      ["last_seen", "Last seen", signature.last_seen ? this._formatDateTime(signature.last_seen) : unknown],
+    ];
+    const occurrences = this._nilmSignatureSessions(this._nilmSignatureFingerprint(signature));
+    const canIdentify = Boolean(signature.actions?.assign || signature.actions?.label);
+    return `<section class="nilm-guided-load" data-nilm-guided-load>
+      <h3>${text("prompt", "Do you recognize this appliance?")}</h3>
+      <p class="muted">${text("estimated", "This is an estimated load detected from changes in power use.")}</p>
+      <dl class="nilm-evidence-facts">${facts.map(([key, label, value]) => `<div><dt>${text(key, label)}</dt><dd>${this._escape(value)}</dd></div>`).join("")}</dl>
+      <div class="actions">
+        ${canIdentify ? `<button type="button" data-nilm-guided-action="guided:identify:${this._escape(sourceKey)}">${text("identify", "Identify appliance")}</button>` : ""}
+        <button type="button" class="secondary" data-nilm-guided-action="guided:another:${this._escape(sourceKey)}" ${occurrences.length < 2 ? "disabled" : ""}>${text("another", "Show another occurrence")}</button>
+        <button type="button" class="secondary" data-nilm-guided-action="guided:unsure:${this._escape(sourceKey)}">${text("unsure", "I'm not sure")}</button>
+      </div>
+      ${occurrences.length < 2 ? `<p class="muted">${text("no_other", "No other completed occurrence is available yet.")}</p>` : ""}
+    </section>`;
   }
 
   _renderNilmDecisionFlow(signature, sourceKey) {
@@ -1622,6 +1692,7 @@ export function createNilmWorkspaceMethods({
       ${this._renderNilmLabelField(signature, sourceKey)}
     ` : "";
     return `<div class="nilm-decision-flow">
+      <details data-nilm-review-advanced ${["merge", "ignore"].includes(draft.decision) ? "open" : ""}><summary>${this._escape(this._guidedLoadText("review_options", "Advanced: merge or ignore this load"))}</summary>
       <fieldset class="decision-group nilm-decision-group">
         <legend>${this._escape(this._panelText("nilm_workspace.choose_decision"))}</legend>
         <div class="nilm-decision-options">
@@ -1632,10 +1703,11 @@ export function createNilmWorkspaceMethods({
           </label>`).join("")}
         </div>
       </fieldset>
-      ${identifyFields}
       ${draft.decision === "merge" ? this._renderNilmMergeTarget(signature, sourceKey) : ""}
+      </details>
+      ${identifyFields}
       <div class="actions">
-        <button type="button" data-nilm-apply-decision="${this._escape(sourceKey)}" ${this._busyAction.startsWith(`nilm_${sourceKey}_`) ? "disabled" : ""}>${this._escape(this._panelText("actions.labels.apply"))}</button>
+        <button type="button" data-nilm-apply-decision="${this._escape(sourceKey)}" ${!draft.decision || this._busyAction.startsWith(`nilm_${sourceKey}_`) ? "disabled" : ""}>${this._escape(this._panelText("actions.labels.apply"))}</button>
       </div>
       ${this._renderInlineFeedback(sourceKey)}
     </div>`;
@@ -2345,7 +2417,7 @@ export function createNilmWorkspaceMethods({
       .map((value) => String(value || "").trim())
       .filter(Boolean));
     const sessions = (workspace.sessions || []).filter((session) => (
-      session.end && !session.ambiguous && (
+      Number.isFinite(Date.parse(session.start || "")) && Number.isFinite(Date.parse(session.end || "")) && Date.parse(session.end) > Date.parse(session.start) && !session.ambiguous && (
         session.signature_fingerprint === fingerprint
         || sessionIds.has(String(session.session_id || "").trim())
       )
@@ -3143,11 +3215,11 @@ export function createNilmWorkspaceMethods({
     return `
       <section class="workspace-summary section-surface" data-nilm-workspace-summary aria-label="${this._escape(this._panelText("nilm_workspace.workspace_summary"))}">
         ${sourcePicker}
-        <div class="workspace-summary-item" data-nilm-sensitivity>
+        <details class="workspace-summary-item" data-nilm-sensitivity ${this._nilmAdvancedOpen("data-nilm-sensitivity") ? "open" : ""}><summary>${this._escape(this._guidedLoadText("sensitivity", "Advanced: detection sensitivity"))}</summary>
           <span>${this._escape(this._panelText("nilm_workspace.sensitivity"))}</span>
-          <strong>${this._escape(this._friendlyFeature(sensitivity.current || "balanced"))} · ${this._escape(this._formatMetricValue(sensitivity.effective_minimum_edge_w))} W</strong>
+          <strong>${this._escape(this._friendlyFeature(sensitivity.current || "balanced"))} Â· ${this._escape(this._formatMetricValue(sensitivity.effective_minimum_edge_w))} W</strong>
           ${sensitivityAction}
-        </div>
+        </details>
         <label class="workspace-progress">
           <span>${this._escape(this._panelText("nilm_workspace.review_progress"))}</span>
           <progress data-nilm-review-progress value="${reviewed}" max="${Math.max(1, total)}" aria-label="${this._escape(`${this._panelText("nilm_workspace.review_progress")}: ${progressText}`)}">${this._escape(progressText)}</progress>
@@ -3321,7 +3393,7 @@ export function createNilmWorkspaceMethods({
   _nilmSignedWatts(value) {
     const number = this._nilmFiniteNumber(value);
     if (number === null) return this._panelText("common.unknown");
-    const sign = number > 0 ? "+" : number < 0 ? "−" : "";
+    const sign = number > 0 ? "+" : number < 0 ? "âˆ’" : "";
     return `${sign}${this._formatNumber(Math.abs(number))} W`;
   }
 
@@ -3404,16 +3476,16 @@ export function createNilmWorkspaceMethods({
     const requestedRange = [row && row.requested_start, row && row.requested_end]
       .filter(Boolean)
       .map((value) => this._formatDateTime(value))
-      .join(" – ");
+      .join(" â€“ ");
     const coverageRange = [row && row.coverage_start, row && row.coverage_end]
       .filter(Boolean)
       .map((value) => this._formatDateTime(value))
-      .join(" – ");
+      .join(" â€“ ");
     const source = this._nilmEnergySourceLabel(row && row.energy_source);
     const quality = this._nilmFiniteNumber(row && row.energy_quality);
     const sourceDetail = quality === null
       ? source
-      : `${source} · ${this._panelTextFormat("nilm_workspace.energy_estimate_quality", { value: this._nilmFormatPercent(quality) })}`;
+      : `${source} Â· ${this._panelTextFormat("nilm_workspace.energy_estimate_quality", { value: this._nilmFormatPercent(quality) })}`;
     const duration = this._nilmFiniteNumber(row && row.coverage_days);
     const longestGap = this._nilmFiniteNumber(row && row.longest_trace_gap_seconds);
     return `<article class="nilm-estimate-quality-row" data-nilm-estimate-quality-window="${this._escape(String(row && row.window || ""))}">
@@ -3468,7 +3540,7 @@ export function createNilmWorkspaceMethods({
       <h4>${this._escape(this._formatDateTime(record && record.timestamp))}</h4>
       <dl class="nilm-evidence-facts">
         <div><dt>${this._escape(this._panelText("nilm_workspace.attribution_aggregate_change"))}</dt><dd>${this._escape(this._nilmSignedWatts(record && record.aggregate_delta_w))}</dd></div>
-        <div><dt>${this._escape(this._panelText("nilm_workspace.attribution_known_explanation"))}</dt><dd>${this._escape(`${this._nilmSignedWatts(record && record.explained_delta_w)} — ${knownLoads.join(" · ") || this._panelText("nilm_workspace.attribution_no_known_explanation")}`)}</dd></div>
+        <div><dt>${this._escape(this._panelText("nilm_workspace.attribution_known_explanation"))}</dt><dd>${this._escape(`${this._nilmSignedWatts(record && record.explained_delta_w)} â€” ${knownLoads.join(" Â· ") || this._panelText("nilm_workspace.attribution_no_known_explanation")}`)}</dd></div>
         <div><dt>${this._escape(this._panelText("nilm_workspace.attribution_residual"))}</dt><dd>${this._escape(this._nilmSignedWatts(record && record.residual_delta_w))}</dd></div>
         <div><dt>${this._escape(this._panelText("nilm_workspace.attribution_selection"))}</dt><dd>${this._escape(this._nilmSelectionMethodLabel(record && record.selection_method))}</dd></div>
       </dl>
@@ -3750,7 +3822,7 @@ export function createNilmWorkspaceMethods({
       ? group.candidate_labels.filter(Boolean).slice(0, 3)
       : [];
     const candidateText = labels.length
-      ? labels.join(" · ")
+      ? labels.join(" Â· ")
       : this._friendlyFeature(group.category || "other");
     const globalItems = fetched ? this._nilmAmbiguityAuditGroupItems(groupId) : [];
     const groupResult = this._nilmAmbiguityAuditGroupResults?.get(groupId);
@@ -3835,8 +3907,8 @@ export function createNilmWorkspaceMethods({
         : "",
     ].filter(Boolean);
     return `<article class="nilm-ambiguity-occurrence" data-nilm-ambiguity-occurrence="${this._escape(sessionId)}" data-nilm-selected="${selected}">
-      <strong>${this._escape(facts.join(" · "))}</strong>
-      ${likelyCandidates.length ? `<p class="muted">${this._escape(likelyCandidates.join(" · "))}</p>` : ""}
+      <strong>${this._escape(facts.join(" Â· "))}</strong>
+      ${likelyCandidates.length ? `<p class="muted">${this._escape(likelyCandidates.join(" Â· "))}</p>` : ""}
       <p class="muted">${this._escape(this._friendlyFeature(item.ambiguity_category || "other"))}</p>
       <div class="actions">
         ${safeActions.has("open_on_graph") ? `<button type="button" class="secondary" data-nilm-ambiguity-open-graph data-nilm-ambiguity-session-id="${this._escape(sessionId)}">${this._escape(this._panelText("nilm_workspace.ambiguity_audit_open_graph"))}</button>` : ""}
@@ -4352,11 +4424,12 @@ export function createNilmWorkspaceMethods({
             <button type="button" class="secondary" data-nilm-label-interval-index="${index}" data-nilm-label-interval-action="adjust">${this._escape(this._panelText("actions.labels.show_on_graph"))}</button>
           </div>
         </div>`).join("")}</div>` : ""}
+        <details data-nilm-assignment-advanced="${this._escape(item.assignment_id || "")}" ${this._nilmAdvancedOpen("data-nilm-assignment-advanced", item.assignment_id || "") ? "open" : ""}><summary>${this._escape(this._guidedLoadText("assignment_details", "Advanced: validation, reference sensors and appliance settings"))}</summary>
         ${this._renderNilmHelperEvidence(item, reviewItem.index)}
         ${this._renderNilmReferenceSensors(item, reviewItem.index)}
         ${this._renderNilmAssignmentEditFields(item, reviewItem.index)}
         ${this._renderNilmAssignmentActions(item, reviewItem.index)}
-        ${this._renderInlineFeedback(this._nilmReviewKey(reviewItem))}
+        ${this._renderInlineFeedback(this._nilmReviewKey(reviewItem))}</details>
       `
       : reviewItem.kind === "interval"
         ? `<p class="muted">${this._escape(this._formatNilmSessionRange(item))}</p>
@@ -4384,7 +4457,7 @@ export function createNilmWorkspaceMethods({
             `}
           `
         : `
-        ${this._renderNilmSignatureFacts(item)}
+        <details data-nilm-signature-advanced="${this._escape(item.signature_id || "")}" ${this._nilmAdvancedOpen("data-nilm-signature-advanced", item.signature_id || "") ? "open" : ""}><summary>${this._escape(this._guidedLoadText("signature_details", "Advanced: signature details"))}</summary>${this._renderNilmSignatureFacts(item)}</details>
         ${this._renderNilmSignatureReview(item, `signature_${reviewItem.index}`, reviewItem.index)}
       `;
     return `<div class="nilm-review-inspector section-surface" data-nilm-review-inspector role="region" aria-label="${this._escape(title)}">
@@ -4405,6 +4478,7 @@ export function createNilmWorkspaceMethods({
       ${laneDescription ? `<p class="muted" data-nilm-lane-description>${this._escape(laneDescription)}</p>` : ""}
       <div class="nilm-review-list section-surface">
       ${this._renderInlineFeedback("nilm-review")}
+      ${this._nilmGuidedMessage ? `<p role="status" data-nilm-guided-message>${this._escape(this._nilmGuidedMessage)}</p>` : ""}
       ${reviewItems.length ? reviewItems.map((reviewItem) => {
         const selected = this._nilmReviewKey(reviewItem) === selectedKey;
         return this._renderNilmReviewCard(reviewItem, reviewItems, selected);
@@ -4774,10 +4848,10 @@ export function createNilmWorkspaceMethods({
         <details><summary>${this._escape(this._panelText("nilm_workspace.interval_quality_raw_details"))}</summary><p class="muted">${this._escape((evidence.quality_flags || []).join(", "))}</p></details>`
       : "";
     const summary = this._panelTextFormat("nilm_workspace.interval_evidence_summary", {
-      metrics: metrics.join(" · ") || this._panelText("common.unknown"),
-      quality: qualityText.join(" · ") || this._panelText("nilm_workspace.interval_quality_good"),
+      metrics: metrics.join(" Â· ") || this._panelText("common.unknown"),
+      quality: qualityText.join(" Â· ") || this._panelText("nilm_workspace.interval_quality_good"),
     });
-    return `<div class="muted" data-nilm-interval-evidence role="status" aria-live="polite" aria-label="${this._escape(summary)}">${metrics.map((value) => this._escape(value)).join(" · ")}${warnings}</div>`;
+    return `<div class="muted" data-nilm-interval-evidence role="status" aria-live="polite" aria-label="${this._escape(summary)}">${metrics.map((value) => this._escape(value)).join(" Â· ")}${warnings}</div>`;
   }
 
   _nilmIntervalQualityMessage(flag) {

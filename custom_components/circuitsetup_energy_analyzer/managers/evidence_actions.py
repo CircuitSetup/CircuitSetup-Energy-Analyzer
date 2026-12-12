@@ -274,6 +274,47 @@ class EvidenceActionController:
         await coordinator.store_persistence.async_save_if_dirty(now)
         return True
 
+    def saved_feedback(self) -> list[dict[str, Any]]:
+        """Expose retained decisions without changing historical learning."""
+        coordinator = self._coordinator
+        now = coordinator.current_time()
+        rows = []
+        for key, item in coordinator.store_data.alert_feedback.items():
+            if not isinstance(item, Mapping):
+                continue
+            circuit_id = str(item.get("circuit_id") or "")
+            config = coordinator.circuit_registry.config_for_circuit(circuit_id)
+            status = alert_feedback_status(item)
+            decided = item.get("decided_at") or item.get("created_at")
+            rows.append({
+                "id": key,
+                "name": getattr(config, "name", None) or circuit_id,
+                "feature": item.get("feature"),
+                "status": status,
+                "decided_at": decided,
+                "expires_at": item.get("expires_at"),
+                "clearable": bool(decided)
+                and status in {"expected", "unhelpful"}
+                and not alert_feedback_is_expired(item, now),
+            })
+        return sorted(rows, key=lambda row: str(row["decided_at"]), reverse=True)
+
+    async def async_clear_feedback(self, key: str, decided_at: str) -> bool:
+        """Clear only the active notification preference the admin reviewed."""
+        coordinator = self._coordinator
+        if not any(
+            row["id"] == key and row["clearable"] and row["decided_at"] == decided_at
+            for row in self.saved_feedback()
+        ):
+            return False
+        del coordinator.store_data.alert_feedback[key]
+        now = coordinator.current_time()
+        coordinator.store_persistence.mark_dirty()
+        coordinator.refresh_all_ux_state(now)
+        coordinator.async_set_updated_data(coordinator.state)
+        await coordinator.store_persistence.async_save_if_dirty(now)
+        return True
+
     async def async_store_nilm_finished_session_feedback(
         self,
         circuit_id: str,

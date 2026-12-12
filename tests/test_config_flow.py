@@ -7482,3 +7482,74 @@ def test_config_flow_manifest_and_strings() -> None:
     assert json.loads(translations_path.read_text(encoding="utf-8"))["title"] == (
         "CircuitSetup Energy Analyzer"
     )
+
+
+@pytest.mark.asyncio
+async def test_guided_setup_starts_with_focused_meter_selection() -> None:
+    from custom_components.circuitsetup_energy_analyzer.config_flow import (
+        CircuitSetupEnergyAnalyzerConfigFlow,
+    )
+
+    flow = CircuitSetupEnergyAnalyzerConfigFlow()
+    result = await flow.async_step_user()
+    keys = {str(key.schema) for key in result["data_schema"].schema}
+    assert keys == {CONF_SOURCE_DEVICES, CONF_EXTRA_SOURCE_ENTITIES, "advanced_setup"}
+    advanced = await flow.async_step_user({"advanced_setup": True})
+    assert advanced["step_id"] == "advanced_setup"
+    assert CONF_RETENTION_MODE in {
+        str(key.schema) for key in advanced["data_schema"].schema
+    }
+
+
+@pytest.mark.asyncio
+async def test_guided_verification_reports_live_problems_and_dashboard_choice() -> None:
+    from custom_components.circuitsetup_energy_analyzer.config_flow import (
+        CircuitSetupEnergyAnalyzerConfigFlow,
+    )
+
+    flow = CircuitSetupEnergyAnalyzerConfigFlow()
+    flow.hass = SimpleNamespace(
+        states=SimpleNamespace(
+            get=lambda entity_id: (
+                SimpleNamespace(state="-25", attributes={})
+                if entity_id == "sensor.load"
+                else None
+            )
+        )
+    )
+    flow._pending_final_config = {
+        CONF_CIRCUITS: [
+            {
+                "name": "Load",
+                "mode": "dual_phase",
+                "power_flow": "load",
+                "sensors": [{"entity_id": "sensor.load", "role": "real_power"}],
+            },
+            {"name": "Missing", "sensors": [{"entity_id": "sensor.absent"}]},
+        ]
+    }
+    result = await flow.async_step_verify()
+    summary = result["description_placeholders"]["summary"]
+    assert "negative load power" in summary
+    assert "second leg" in summary
+    assert "missing or unavailable" in summary
+    result = await flow.async_step_verify({"create_dashboard_after_setup": True})
+    assert result["type"] == "create_entry"
+    assert result["data"]["create_dashboard_after_setup"] is True
+
+@pytest.mark.asyncio
+async def test_guided_assignment_continues_to_verification() -> None:
+    from custom_components.circuitsetup_energy_analyzer.config_flow import (
+        CircuitSetupEnergyAnalyzerConfigFlow,
+    )
+
+    flow = CircuitSetupEnergyAnalyzerConfigFlow()
+    await flow.async_step_user()
+    result = await flow.async_step_user({
+        CONF_EXTRA_SOURCE_ENTITIES: ["sensor.refrigerator_power"],
+    })
+    assert result["step_id"] == "guided_assign"
+    assert "Circuit 1 of 1" in result["description_placeholders"]["setup_progress"]
+    submission = result["data_schema"]({})
+    result = await flow.async_step_guided_assign(submission)
+    assert result["step_id"] == "verify"

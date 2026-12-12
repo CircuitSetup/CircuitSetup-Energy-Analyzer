@@ -853,6 +853,12 @@ export function createApplianceViewMethods({
         <h2>${this._escape(this._panelText("headers.needs_attention"))}</h2>
         ${this._renderNeedsAttention(payload.needs_attention, payload.issues)}
       </section>
+      ${this._hass?.user?.is_admin && payload.entry_id ? `<details class="panel">
+        <summary>${this._escape(this._panelText("dashboard_update.title"))}</summary>
+        <p>${this._escape(this._panelText("dashboard_update.warning"))}</p>
+        <button type="button" data-update-dashboard="${this._escape(payload.entry_id)}">${this._escape(this._panelText("dashboard_update.confirm"))}</button>
+        <p role="status"></p>
+      </details>` : ""}
       ${this._renderWeeklyDigest(payload.weekly_digest, payload.weekly_digest_settings)}
     `;
   }
@@ -886,6 +892,20 @@ export function createApplianceViewMethods({
         return items.length ? `<h3>${this._escape(this._panelText(label))}</h3>${this._renderSimpleList(values, "")}` : "";
       }).join("")}
     </section>`;
+  }
+
+  async _updateDashboard(button) {
+    const query = `?${new URLSearchParams({ entry_id: button.dataset.updateDashboard })}`;
+    button.disabled = true;
+    let success = false;
+    try {
+      const result = await this._postJson(`${SETUP_HEALTH_CALL_API_PATH}${query}`, `${SETUP_HEALTH_API_PATH}${query}`, { action: "update_dashboard" });
+      success = ["created", "updated"].includes(result?.action);
+    } catch {
+      // Keep the confirmation open so the user can retry.
+    }
+    button.disabled = false;
+    button.nextElementSibling.textContent = this._panelText(success ? "dashboard_update.success" : "dashboard_update.failed");
   }
 
   async _saveWeeklyDigestSettings() {
@@ -1067,24 +1087,102 @@ export function createApplianceViewMethods({
         </section>
       `;
     }
-    const alerts = Array.isArray(detail.active_alerts) ? detail.active_alerts : [];
+    const identity = this._routeKey();
+    this._detailDisclosureState ||= new Map();
+    this.shadowRoot?.querySelectorAll("[data-detail-section]").forEach(node => {
+      this._detailDisclosureState.set(node.dataset.detailIdentity + ":" + node.dataset.detailSection, node.open);
+    });
+    const section = (key, label, content) => content ? `<details class="panel detail-disclosure" data-detail-section="${key}" data-detail-identity="${this._escape(identity)}" ${this._detailDisclosureState.get(identity + ":" + key) ? "open" : ""}>
+      <summary>${this._escape(this._detailSummaryText(key, label))}</summary><div>${content}</div></details>` : "";
+    const alerts = [...(Array.isArray(detail.active_alerts) ? detail.active_alerts : [])];
+    const priority = { critical: 0, error: 1, warning: 2, info: 3 };
+    alerts.sort((a, b) => (priority[a.severity] ?? 4) - (priority[b.severity] ?? 4));
+    const issue = alerts[0] || (detail.expectations || []).find(item => ["watch", "possible_issue"].includes(item.status));
     return `
-      ${alerts.length ? `<section class="panel appliance-alert-banner">
-        <h2>${this._escape(this._panelText("appliance_detail.alerts_and_evidence"))}</h2>
-        ${this._renderApplianceAlerts(alerts)}
-      </section>` : ""}
-      ${this._renderApplianceDetailHistory(payload.history)}
-      ${this._renderSumpDriverHistory(detail.sump_driver_context)}
-      ${this._renderApplianceDailyCost(payload, detail)}
-      <section class="panel">
-        <h2>${this._escape(this._panelText("appliance_detail.today_vs_normal"))}</h2>
-        ${this._renderApplianceComparisons(detail.today_vs_normal, detail.learning_readiness)}
-      </section>
-      ${this._renderApplianceBehaviorHealth(detail)}
-      ${this._renderWaterFlowContext(detail.water_flow_context)}
-      ${this._renderPumpIncidents(detail.pump_incidents)}
-      ${this._renderHvacEfficiency(detail.hvac_efficiency)}
+      <style>
+        .detail-summary { padding:16px; }
+        .detail-range { height:8px; position:relative; background:var(--divider-color,#ddd); margin:12px 0; border-radius:5px; }
+        .detail-range span { background:var(--primary-color,#078ac7); position:absolute; height:100%; min-width:2px; }
+        .detail-range i { position:absolute; height:16px; top:-4px; width:3px; background:var(--primary-text-color,currentColor); }
+        .detail-summary .detail-facts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:12px 0; }
+        .detail-summary dt { font-size:13px; color:var(--secondary-text-color); }
+        .detail-summary dd { margin:2px 0 0; font-size:20px; font-weight:500; overflow-wrap:anywhere; }
+        .detail-summary p { margin:6px 0; overflow-wrap:anywhere; }
+        .detail-summary .detail-change { border-top:1px solid var(--divider-color); padding-top:10px; }
+        .detail-summary .detail-issue { border-inline-start:3px solid var(--warning-color); padding-inline-start:10px; margin-top:12px; }
+        .detail-summary .detail-issue h3 { margin:4px 0; font-size:16px; }
+        .detail-summary .detail-issue a { display:inline-block; padding:10px 0; }
+        .detail-disclosure > summary { cursor:pointer; font-size:18px; font-weight:500; padding:4px 0; min-height:36px; }
+        .detail-disclosure > div > .panel { box-shadow:none; border:0; padding:12px 0; margin:0; }
+        .detail-summary summary { cursor:pointer; min-height:32px; }
+      </style>
+      ${this._renderDetailSummary(detail, issue)}
+      ${section("history", "History", this._renderApplianceDetailHistory(payload.history) + this._renderSumpDriverHistory(detail.sump_driver_context))}
+      ${section("comparisons", "Energy and comparisons", this._renderApplianceDailyCost(payload, detail) + ("<h2>" + this._escape(this._panelText("appliance_detail.today_vs_normal")) + "</h2>") + this._renderApplianceComparisons(detail.today_vs_normal, detail.learning_readiness))}
+      ${section("behavior", "Behavior and learning", this._renderApplianceBehaviorHealth(detail))}
+      ${section("diagnostics", "Specialist diagnostics", (alerts.length ? this._renderApplianceAlerts(alerts) : "") + this._renderWaterFlowContext(detail.water_flow_context) + this._renderPumpIncidents(detail.pump_incidents) + this._renderHvacEfficiency(detail.hvac_efficiency))}
     `;
+  }
+
+  _detailSummaryText(key, fallback) {
+    return this._panelText("detail_summary." + key) || fallback;
+  }
+
+  _renderDetailSummary(detail, issue) {
+    const t = (key, fallback) => this._escape(this._detailSummaryText(key, fallback));
+    const e = value => this._escape(value);
+    const quality = detail.source_quality || {};
+    const readiness = detail.learning_readiness || {};
+    const energy = (detail.today_vs_normal || []).find(item => ["daily_energy", "daily_energy_kwh"].includes(item.metric_id));
+    const explanation = detail.energy_change_explanation;
+    const finite = value => value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value));
+    const sameTime = energy?.comparison_mode === "same_time_of_day" || energy?.source === "same_time_of_day";
+    const change = sameTime && finite(energy?.change_percent) ? energy.change_percent
+      : sameTime && finite(energy?.normal_median) && Number(energy.normal_median) > 0 && finite(energy?.current_value)
+        ? (Number(energy.current_value) / Number(energy.normal_median) - 1) * 100 : null;
+    const range = sameTime && finite(energy?.normal_low) && finite(energy?.normal_high);
+    const rangeStatus = range && finite(energy?.current_value)
+      ? Number(energy.current_value) < Number(energy.normal_low) ? t("below_range", "Below normal range")
+        : Number(energy.current_value) > Number(energy.normal_high) ? t("above_range", "Above normal range")
+          : t("within_range", "Within normal range") : "";
+    const scale = rangeStatus ? Math.max(energy.current_value, energy.normal_high) : 0;
+    const position = value => 90 * Math.max(0, Number(value)) / scale;
+    const rangeBar = scale > 0 && Number(energy.normal_low) <= Number(energy.normal_high)
+      ? `<div class="detail-range" aria-hidden="true">
+          <span style="left:${position(energy.normal_low)}%;width:${position(energy.normal_high) - position(energy.normal_low)}%"></span>
+          <i style="left:${position(energy.current_value)}%"></i>
+        </div>` : "";
+    const factors = [["runtime", "Runtime", explanation?.runtime_contribution_percent],
+      ["power", "Running power", explanation?.running_power_contribution_percent],
+      ["cycles", "Cycle count", explanation?.cycle_count_contribution_percent],
+      ["unexplained", "Unexplained", explanation?.unexplained_percent]];
+    const checks = issue?.what_to_check_first || detail.what_to_check_first;
+    const check = (Array.isArray(checks) ? checks[0] : checks) || detail.next_step;
+    const evidence = issue?.evidence_path || detail.evidence_path;
+    return `<section class="panel detail-summary" data-detail-summary aria-label="${t("heading", "Appliance summary")}">
+      <p>${e(this._friendlyFeature(detail.activity_state || "unknown"))} · ${e(this._sourceLabel(detail.source_type))}</p>
+      <dl class="detail-facts">
+        <div><dt>${t("power_now", "Power now")}</dt><dd>${e(this._formatPower(detail.current_power_w))}</dd></div>
+        <div><dt>${t("energy_today", "Energy today")}</dt><dd>${e(this._formatKwh(detail.daily_energy_kwh))}</dd></div>
+        <div><dt>${t("cost_today", "Cost today")}</dt><dd>${e(this._formatCost(detail.cost_today))}</dd></div>
+        <div><dt>${t("data", "Data and learning")}</dt><dd style="font-size:14px">${e(quality.label || this._friendlyFeature(quality.status || "unknown"))} · ${e(readiness.label || this._friendlyFeature(readiness.status || "unknown"))}</dd></div>
+      </dl>
+      <div class="detail-change">
+        <strong>${t("same_time", "Compared with this time on a normal day")}</strong>
+        <p data-detail-same-time>${change === null ? t("comparison_missing", "Same-time percentage not available") : e(this._formatChangePercent(change))}</p>
+        ${range ? `<p data-detail-normal-range>${rangeStatus} · ${e(this._formatKwh(energy.normal_low))}–${e(this._formatKwh(energy.normal_high))}</p>` : `<p>${t("range_missing", "Normal range is still learning or unavailable")}</p>`}
+        ${rangeBar}
+        ${explanation ? `<details data-detail-section="breakdown" data-detail-identity="${e(this._routeKey())}" ${this._detailDisclosureState?.get(this._routeKey() + ":breakdown") ? "open" : ""}><summary>${t("breakdown", "What changed?")}</summary>
+          <p>${e(explanation.explanation)}</p><ul>${factors.map(([key, label, value]) => `<li>${t(key, label)}: ${finite(value) ? e(this._panelTextFormat("detail_summary.points", { value: this._formatChangePercent(value).replace("%", "") })) : t("not_separated", "Not separated")}</li>`).join("")}</ul>
+        </details>` : ""}
+      </div>
+      <div class="detail-issue" data-detail-first-check>
+        <h2>${issue ? t("priority_issue", "Most important issue") : t("next_step", "Next step")}</h2>
+        ${issue ? `<p><strong>${e(issue.message || issue.title)}</strong></p>` : ""}
+        <p>${t("first_check", "First check")}: ${e(check || this._detailSummaryText("no_action", "No action needed. Keep collecting data."))}</p>
+        ${evidence ? `<a href="${e(evidence)}">${t("open_evidence", "Open evidence")}</a>` : ""}
+      </div>
+    </section>`;
   }
 
   _renderSumpDriverHistory(context) {
@@ -1555,8 +1653,14 @@ export function createApplianceViewMethods({
       energy.length && { name: this._panelText("appliance_detail.kwh_per_day"), unit: "kWh", points: energy },
       cost.length && { name: this._panelText("appliance_detail.cost_per_day"), unit: "currency", axis: energy.length ? "right" : "left", points: cost },
     ].filter(Boolean);
+    const baseline = (detail.today_vs_normal || []).find(item => ["daily_energy", "daily_energy_kwh"].includes(item.metric_id));
+    const normalRange = energy.length && typeof baseline?.full_period_normal_low === "number"
+      && typeof baseline?.full_period_normal_high === "number"
+      && Number.isFinite(baseline.full_period_normal_low) && Number.isFinite(baseline.full_period_normal_high)
+      ? { min: baseline.full_period_normal_low, max: baseline.full_period_normal_high, unit: "kWh" } : null;
     const charts = dailySeries.length ? this._chartSvg(dailySeries, {
       y_axis_label: energy.length ? "kWh" : currency,
+      ...(normalRange ? { normal_range: normalRange } : {}),
       ...(energy.length && cost.length ? { right_y_axis_label: currency } : {}),
     }) : "";
     return `<section class="panel" data-appliance-daily-cost>

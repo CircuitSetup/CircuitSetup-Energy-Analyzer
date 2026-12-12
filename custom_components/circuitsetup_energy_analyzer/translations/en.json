@@ -1549,6 +1549,15 @@
   "config": {
     "step": {
       "user": {
+        "title": "Choose your energy meter",
+        "description": "Select meter devices or individual sensors manually. Advanced setup includes mains, environmental context, utility comparison and retention.",
+        "data": {
+          "source_devices": "Energy meter devices",
+          "extra_source_entities": "Manual sensor selection",
+          "advanced_setup": "Use Advanced setup"
+        }
+      },
+      "advanced_setup": {
         "title": "Configure CircuitSetup Energy Analyzer",
         "description": "Step 1: select source devices or extra source sensors. Submit saves these source settings.",
         "data": {
@@ -1576,6 +1585,39 @@
           "thermostat_temperature_sensor_entities": "Optional indoor temperature sensors that can replace a thermostat's current-temperature attribute for a mapped zone.",
           "sensitivity": "Controls how quickly possible issue alerts are raised. Quiet raises fewer alerts, Balanced is the default, and Sensitive is more responsive.",
           "retention_mode": "Controls retained diagnostic evidence and events. Lightweight keeps 18 days, Standard keeps 45 days, and Diagnostic keeps 180 days; longer retention uses more storage."
+        }
+      },
+      "guided_assign": {
+        "title": "Name and identify this circuit",
+        "description": "{setup_progress}\n\nConfirm the friendly name and appliance type. Current classification: {appliance_profile} / {circuit_mode} / {power_flow}.",
+        "data": {
+          "include_circuit": "Analyze this appliance",
+          "remove_from_analysis": "Remove From Analysis",
+          "included_sensors": "Included Sensors",
+          "circuit_name": "Circuit Name",
+          "appliance_profile": "Appliance Type",
+          "circuit_composition": "Circuit Composition",
+          "nilm_detection_enabled": "Enable NILM Detection",
+          "nilm_detection_sensitivity": "NILM Detection Sensitivity",
+          "circuit_retention_mode": "Circuit Retention"
+        },
+        "data_description": {
+          "include_circuit": "Turn this off to keep the selected sensors available without creating an appliance analysis.",
+          "remove_from_analysis": "Removes this appliance from analyzer configuration after reload. Source sensors stay in Home Assistant and can be selected again later.",
+          "included_sensors": "Unchecked sensors stay available in source selection but are not used for this appliance.",
+          "circuit_name": "Edit the display name used for this analyzed circuit.",
+          "appliance_profile": "Choose the appliance type used for automatic analysis and alerts. This is ignored for Several loads with no primary.",
+          "circuit_composition": "Choose One appliance, A primary appliance plus other loads, or Several loads with no primary.",
+          "nilm_detection_enabled": "Turns on NILM edge detection for this mixed or aggregate circuit. Leave off unless this circuit contains multiple loads you want to separate.",
+          "nilm_detection_sensitivity": "Controls how small a power transition NILM should try to detect. Quiet detects larger transitions, Balanced is the default, and Sensitive detects smaller transitions.",
+          "circuit_retention_mode": "Overrides retained diagnostic history for this circuit. Lightweight keeps 18 days, Standard keeps 45 days, and Diagnostic keeps 180 days; longer retention uses more storage."
+        }
+      },
+      "verify": {
+        "title": "Verify your setup",
+        "description": "Review these checks before finishing. Sources and assignments can be adjusted later in Configure.\n\n{summary}",
+        "data": {
+          "create_dashboard_after_setup": "Create the recommended dashboard after setup"
         }
       },
       "assign": {
@@ -2807,6 +2849,17 @@
         "nilm_mains_power": "NILM mains power"
       },
       "live_cards": {
+        "today_measured_summary": "Today's measured summary",
+        "summary_today_only": "Today so far. Graph date selections do not change this summary.",
+        "whole_home_measured": "Whole-home measured energy",
+        "monitored_circuits": "Monitored circuits only",
+        "normal_energy_now": "Normal by now — {energy}",
+        "versus_normal_now": "versus normal by now",
+        "summary_partial": "Partial measured coverage. Some sources are unavailable.",
+        "summary_learning": "Learning normal use. A comparable same-time baseline is not yet available.",
+        "summary_unavailable": "Today's summary is unavailable.",
+        "largest_measured_changes": "Largest measured circuit changes",
+        "summary_changes_scope": "Circuit changes can offset each other and do not add up to the home total.",
         "all_meters": "All meters",
         "checking_issues": "Checking issues",
         "unclassified_issues": "Some appliances could not be matched to a meter.",
@@ -2915,6 +2968,148 @@
       }
     },
     "panel": {
+      "settings": {
+        "title": "Analyzer settings",
+        "intro": "Choose a meter and appliance, then save one change at a time.",
+        "meter": "Meter",
+        "circuit": "Appliance or circuit",
+        "search": "Find a setting",
+        "empty": "No meters are loaded.",
+        "no_matches": "No settings match. Try a different search.",
+        "no_circuit": "Assign a circuit in Configure to adjust its settings.",
+        "sources": "Appliances and sources",
+        "sources_hint": "Use Configure → Edit Source Selection or Appliance Circuit Assignments to change sensors, names and appliance types.",
+        "configure": "Open integration settings",
+        "alerts": "Alerts and sensitivity",
+        "sensitivity": "Alert sensitivity",
+        "sensitivity_hint": "Quiet requires stronger evidence. Sensitive reports smaller changes. Meter default — {value}.",
+        "quiet": "Quiet",
+        "balanced": "Balanced",
+        "sensitive": "Sensitive",
+        "notifications": "Appliance notifications",
+        "delivery_mode": "Delivery",
+        "immediate": "Immediately",
+        "daily_summary": "Daily summary",
+        "weekly_digest": "Weekly digest",
+        "disabled": "Off",
+        "finished_running": "Finished running",
+        "lifecycle_update": "Learning and recovery",
+        "unusual_runtime": "Unusual runtime",
+        "high_daily_energy": "High daily energy",
+        "electrical_issue": "Electrical issues",
+        "capacity_demand_issue": "Capacity and demand",
+        "data_quality_issue": "Data quality",
+        "appliance_health_issue": "Appliance health",
+        "nilm_review_needed": "Load review needed",
+        "other_issue": "Other issues",
+        "digest": "Weekly digest for this meter",
+        "enabled": "Enable weekly digest",
+        "panel_only": "Panel only",
+        "persistent_notification": "Home Assistant notification",
+        "mobile_notification": "Mobile notification",
+        "notify_service": "Mobile notification service",
+        "energy": "Energy goals and costs",
+        "goal": "Daily energy goal (kWh)",
+        "goal_hint": "Set to 0 to turn off the goal. For rates and budgets, open Configure → Advanced Circuit Settings.",
+        "learning": "Learning and data retention",
+        "learning_hint": "Retention — {value}. Change circuit history in Configure → Advanced Circuit Settings.",
+        "dashboard": "Dashboard and display",
+        "dashboard_hint": "Layout — {value}. Use Configure → Create Or Update Dashboard or Entity Detail Level to change what appears.",
+        "loads": "Load separation",
+        "loads_hint": "Review estimated appliances and compare them with measured power.",
+        "review": "Review loads",
+        "advanced": "Advanced diagnostics",
+        "health": "Setup Health",
+        "health_hint": "Inspect missing sources and refresh a generated dashboard.",
+        "save": "Save",
+        "cancel": "Cancel",
+        "saved": "Settings saved.",
+        "failed": "Could not save. Check your values and try again.",
+        "stale": "These settings changed elsewhere. Reload and review the latest values before saving.",
+        "reload": "Reload settings",
+        "editing": "Save or cancel this edit before changing another setting."
+      },
+      "guided_load": {
+        "prompt": "Do you recognize this appliance?",
+        "estimated": "This is an estimated load detected from changes in power use.",
+        "watts": "Typical watts",
+        "duration": "Typical duration",
+        "frequency": "Times seen",
+        "last_seen": "Last seen",
+        "unavailable": "Not available yet",
+        "identify": "Identify appliance",
+        "another": "Show another occurrence",
+        "unsure": "I'm not sure",
+        "no_other": "No other completed occurrence is available yet.",
+        "skipped": "Skipped for now. Nothing was learned or changed. You can return to this load at any time.",
+        "signature_details": "Advanced: signature details",
+        "assignment_details": "Advanced: validation, reference sensors and appliance settings",
+        "sensitivity": "Advanced: detection sensitivity",
+        "review_options": "Advanced: merge or ignore this load"
+      },
+      "dashboard_update": {
+        "title": "Update dashboard",
+        "warning": "This rebuilds the generated dashboard for this meter. Copy any custom edits first. Other dashboards are left alone.",
+        "confirm": "Create or replace generated dashboard",
+        "success": "Dashboard updated.",
+        "failed": "Could not update the dashboard. Check the dashboard settings in Configure."
+      },
+      "chart_tools": {
+        "expand": "Expand chart",
+        "close": "Close chart",
+        "viewer": "Expanded chart",
+        "zoom_in": "Zoom in",
+        "zoom_out": "Zoom out",
+        "earlier": "Earlier",
+        "later": "Later",
+        "reset": "Reset chart",
+        "normal_range": "Normal range"
+      },
+      "feedback": {
+        "title": "Saved alert feedback",
+        "intro": "Clearing a notification rule keeps past learning and recorded assessments intact.",
+        "pending": "Saving in 8 seconds. Leaving this page cancels your response.",
+        "undo": "Undo",
+        "clear": "Clear notification rule",
+        "empty": "No saved feedback for this meter.",
+        "save_failed": "Could not save. Refresh and check for a newer decision.",
+        "expires": "Expires {date}",
+        "hvac": "This also starts a new heating or cooling baseline.",
+        "expected": "Expected",
+        "unhelpful": "Not helpful",
+        "confirmed": "Confirmed issue",
+        "correct": "Correct match",
+        "wrong": "Incorrect match"
+      },
+      "detail_summary": {
+        "points": "{value} percentage points",
+        "heading": "Appliance summary",
+        "history": "History",
+        "comparisons": "Energy and comparisons",
+        "behavior": "Behavior and learning",
+        "diagnostics": "Specialist diagnostics",
+        "below_range": "Below normal range",
+        "above_range": "Above normal range",
+        "within_range": "Within normal range",
+        "runtime": "Runtime",
+        "power": "Running power",
+        "cycles": "Cycle count",
+        "unexplained": "Unexplained",
+        "power_now": "Power now",
+        "energy_today": "Energy today",
+        "cost_today": "Cost today",
+        "data": "Data and learning",
+        "same_time": "Compared with this time on a normal day",
+        "comparison_missing": "Same-time percentage not available",
+        "range_missing": "Normal range is still learning or unavailable",
+        "breakdown": "What changed?",
+        "not_separated": "Not separated",
+        "priority_issue": "Most important issue",
+        "next_step": "Next step",
+        "first_check": "First check",
+        "no_action": "No action needed. Keep collecting data.",
+        "open_evidence": "Open evidence"
+      },
       "setup_health": {
         "heading": "Setup Health",
         "header_message": "Guided setup checklist for appliance energy analysis.",
@@ -3256,11 +3451,11 @@
           "restore": "Restore"
         },
         "helpers": {
-          "dismiss": "Clear this alert for now without teaching the analyzer.",
+          "dismiss": "Clear this alert once. A later occurrence can alert you again.",
           "confirm_estimated_run": "Confirm this completed estimated run, improve the assignment, and clear this notification.",
           "mark_confirmed": "Confirm this is a real issue. For HVAC efficiency alerts, exclude these abnormal episodes from future baselines.",
-          "mark_expected": "Teach the analyzer this behavior is expected so similar alerts are less likely.",
-          "mark_unhelpful": "Tell the analyzer this alert was inaccurate or not useful. This does not mark the behavior as normal.",
+          "mark_expected": "Mute notifications for this matching pattern for 90 days. Your thresholds and sensitivity stay the same.",
+          "mark_unhelpful": "Require more repeated evidence for matching alerts for 45 days.",
           "not_this_appliance": "Mark this completed run as the wrong appliance, return the assignment to review, and clear this notification."
         }
       },

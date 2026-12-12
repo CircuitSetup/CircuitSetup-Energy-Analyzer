@@ -61,6 +61,10 @@ For manual installation, copy `custom_components/circuitsetup_energy_analyzer` i
 
 Normal setup and tuning use the Home Assistant UI; no YAML or JSON editing is required.
 
+For guided setup, choose **Energy meter devices** or **Manual sensor selection**. Review each circuit with its current readings, confirm the name and appliance type, then check the verification screen for unavailable sources, negative readings or incomplete assignments. Leave **Create the recommended dashboard after setup** selected to build it once.
+
+For mains, utility comparison, environmental sensors or retention options, select **Use Advanced setup** and follow these steps.
+
 1. Select your meter under **Source Devices**. Use **Extra Source Entities** for individual sensors outside that device selection.
 2. Add **Mains Source Entities** only for whole-panel measurements. Mains enable balance, solar, utility comparison, and optional mains NILM.
 3. Add any environmental sources you want to use; the table below explains each one.
@@ -68,6 +72,12 @@ Normal setup and tuning use the Home Assistant UI; no YAML or JSON editing is re
 5. Save, check **Setup Health**, and let the analyzer learn. Configure optional checks later under **Advanced Circuit Settings**.
 
 ![Source selection with meter devices, extra entities, and optional context sources](docs/images/readme/source-selection.png)
+
+### Analyzer settings
+
+Administrators can open **Analyzer settings** from the analyzer panel. Choose a meter and circuit, then search for a setting. Save or cancel one edit at a time. You can change sensitivity, notification categories and delivery, a daily energy goal or the meter’s weekly digest. If another edit was saved first, reload to review it before trying again.
+
+The settings page links to Home Assistant’s **Configure** menu for sources, costs, retention, layout and advanced options. **Saved alert feedback** lists prior decisions separately.
 
 ### Assign circuits correctly
 
@@ -118,13 +128,17 @@ Open **Configure > Create Or Update Dashboard** and choose a layout:
 
 Select **Match Entity Detail Level To Layout** if the chosen layout needs additional entities. **Remove Existing Dashboard** removes the generated dashboard. Run the create/update action again after an upgrade to refresh an older layout.
 
+The Home summary shows today’s measured energy, the normal amount by now when available, and up to three circuit changes ranked by absolute kWh. It stays on today when you browse older graphs. Without a usable single mains measurement, it labels the total as monitored circuits only. Estimated loads are excluded.
+
+Existing dashboards stay unchanged until an administrator opens **Setup Health → Update dashboard** and confirms. Copy any custom edits first.
+
 The dashboard uses the current entity registry, so renamed entities are respected. Its cards ship with the integration and require no third-party Lovelace dependencies.
 
 - **Home:** mains watts/amps, combined appliance power, household energy, searchable appliance tiles, energy/cost rankings, and Running history. Both legs of a dual-phase appliance appear as one power series. Without mains, totals are labeled as monitored load.
 - **Energy & Costs:** available context graphs, HVAC & Thermostats, and published NILM appliance power.
 - **Insights:** mains coverage, NILM review, contextual summaries, billing-cycle totals, and selected Expert diagnostics. Empty optional views are omitted.
 
-Use the shared date control to move between periods, compare the preceding equal-length range, or download CSV. Graphs have tooltips, double-click zoom, and a History arrow that opens the displayed range in Home Assistant History.
+Use the shared date control to move between periods, compare the preceding equal-length range, or download CSV. Select a legend item to isolate a series and select it again to restore the others. **Expand chart** opens zoom, pan, reset and touch controls. The daily energy graph offers a normal range when a completed-day baseline is available. Graphs have tooltips, double-click zoom, and a History arrow that opens the displayed range in Home Assistant History.
 
 For a custom dashboard, see the [example YAML](docs/dashboard-example.yaml).
 
@@ -155,7 +169,9 @@ Open an appliance tile or **Appliance Insights** to inspect a circuit. Investiga
 
 ![Appliance Insights with activity, energy comparisons, source quality, and readiness](docs/images/readme/appliance-insights.png)
 
-**Appliance Detail** brings together:
+**Appliance Detail** starts with activity, watts, energy, cost, data freshness and the first thing to check. The colored band shows the typical range at this time of day, with a marker for today's usage. Expand **What changed?** for a breakdown in percentage points when evidence is available.
+
+Expand the sections below for:
 
 - Alert evidence and source watts/amps history, with 24-hour, 7-day, and 30-day ranges.
 - **Today vs Normal**, comparing energy, runtime, run count, cost, and demand at the same point in the local day. Projections and completed-day normal ranges are labeled separately.
@@ -240,6 +256,8 @@ NILM estimates individual loads from aggregate real power. Enable it only for th
 
 Open **Load Separation**, or **Review NILM Assignments** from the dashboard's **Mains and NILM** card.
 
+Start with the recognition question. Compare the watts, duration and last occurrence, then choose **Identify appliance** to prepare a label. **Show another occurrence** changes the graph when another completed example exists. **I'm not sure** skips this item for now without changing learning. Expand **Advanced** for signature details, reference sensors, validation, merging and publication.
+
 1. Review recurring detections in **Needs Review**. Select a card to focus its completed occurrence on the graph.
 2. Assign a signature/session, or drag across the graph and choose **Label appliance interval**. For primary-plus-mixed sources, **Confirm primary appliance** preserves the configured appliance identity.
 3. Validate completed sessions or link **Reference sensors**. Review confidence, false-positive/false-negative rates, and power/energy errors when available.
@@ -267,12 +285,14 @@ When an alert appears:
 
 1. Select **Open evidence** in the notification. **Alert Evidence** shows the observed/expected comparison, history graph, explanation, and technical details.
 2. Check source availability, units, CT direction, phase pairing, and appliance assignment before investigating the appliance.
-3. Choose a response in the evidence panel and select **Apply**.
+3. Choose a response and select **Apply**. You have eight seconds to select **Undo**. Leaving the panel during that time also cancels the response. Direct Home Assistant service calls take effect immediately.
+
+Administrators can open **Saved alert feedback** from Setup Health or alert evidence to review decisions and clear active notification rules. Clearing a rule preserves earlier learning and assessments. For thermostat efficiency alerts, marking a pattern expected starts a new baseline.
 
 | Response | Effect |
 |---|---|
-| Acknowledge | Clears the current episode; a later recurrence can alert again. |
-| Expected | Remembers the matching pattern for about 90 days. |
+| Dismiss | Acknowledges the current episode. A later recurrence can alert again. |
+| Expected | Mutes matching notifications for 90 days without changing sensitivity or thresholds. |
 | Confirmed issue | Retains your assessment; affected HVAC response episodes are excluded from learning. |
 | Not helpful | Requires more repeated matching evidence for about 45 days. |
 

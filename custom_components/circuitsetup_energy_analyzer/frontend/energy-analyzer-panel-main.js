@@ -430,6 +430,8 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._chartResizeObserver?.disconnect();
+    this._cancelAlertDecision();
     this._evidenceRequestId++;
     this._panelTranslationGeneration += 1;
     this._panelTranslationLanguage = null;
@@ -535,6 +537,7 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
   }
 
   async _loadEvidence(options = {}) {
+    this._cancelAlertDecision();
     const routeKey = options.routeKey || this._routeKey();
     const routeChanged = options.routeChanged
       ?? Boolean(this._loadedRouteKey && routeKey !== this._loadedRouteKey);
@@ -611,6 +614,10 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
       await this._loadApplianceInsights(requestId, routeKey);
       return;
     }
+    if (this._preferencePage()) {
+      await this._loadPreferences(requestId, routeKey);
+      return;
+    }
     const query = params.toString();
     const apiPath = `${EVIDENCE_CALL_API_PATH}${query ? `?${query}` : ""}`;
     const fetchPath = `${EVIDENCE_API_PATH}${query ? `?${query}` : ""}`;
@@ -650,6 +657,215 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
       this._loading = false;
       this._render();
     }
+  }
+
+  _preferencePage() {
+    const params = new URL(this._routeKey(), window.location.origin).searchParams;
+    if (params.get("analyzer_settings") === "1") return "settings";
+    return params.get("saved_feedback") === "1" ? "feedback" : "";
+  }
+
+  _preferencePath(page, meter) {
+    const params = new URLSearchParams({ [page]: "1" });
+    const current = new URL(this._routeKey(), window.location.origin);
+    const entry = meter || current.searchParams.get("entry_id") || this._payload?.entry_id || this._payload?.actions?.acknowledge?.data?.entry_id;
+    if (entry) params.set("entry_id", entry);
+    if (page === "analyzer_settings" && !meter && current.searchParams.get("circuit_id")) {
+      params.set("circuit_id", current.searchParams.get("circuit_id"));
+    }
+    return `${current.pathname}?${params}`;
+  }
+
+  _preferencesApi(entry) {
+    const params = new URLSearchParams({ view: this._preferencePage() });
+    if (entry) params.set("entry_id", entry);
+    return `circuitsetup_energy_analyzer/preferences?${params}`;
+  }
+
+  async _loadPreferences(requestId, routeKey) {
+    const entry = new URL(routeKey, window.location.origin).searchParams.get("entry_id");
+    const path = this._preferencesApi(entry);
+    try {
+      const data = await this._requestJson(path, `/api/${path}`);
+      if (this._isCurrentRequest(requestId, routeKey)) this._payload = data;
+    } catch (error) {
+      if (this._isCurrentRequest(requestId, routeKey)) this._error = error.message;
+    } finally {
+      if (this._isCurrentRequest(requestId, routeKey)) {
+        this._loading = false;
+        this._render();
+      }
+    }
+  }
+
+  async _savePreference(entry, data, button) {
+    if (this._busyAction) return;
+    const context = this._actionContext();
+    const path = this._preferencesApi(entry);
+    this._busyAction = "preferences";
+    button.disabled = true;
+    try {
+      const result = await this._postJson(path, `/api/${path}`, data);
+      if (!context.isCurrent()) return;
+      if (result.status !== "ok") throw new Error(result.status);
+      this._busyAction = "";
+      await this._loadEvidence({ routeKey: context.routeKey });
+    } catch {
+      if (!context.isCurrent()) return;
+      this._busyAction = "";
+      this._error = this._panelText("feedback.save_failed");
+      this._render();
+    }
+  }
+
+  _renderSettings() {
+    const data = this._payload;
+    if (!data) return "";
+    const e = value => this._escape(String(value ?? ""));
+    const t = key => e(this._panelText(`settings.${key}`));
+    const hint = (key, value) => e(this._panelTextFormat(`settings.${key}_hint`, {value}));
+    if (!data.meters?.length) return `<p class="panel">${t("empty")}</p>`;
+    const current = new URL(this._routeKey(), window.location.origin);
+    const circuit = data.circuits.find(row => row.circuit_id === current.searchParams.get("circuit_id")) || data.circuits[0];
+    const picker = (name, rows, key, selected) => `<label>${t(name)}
+      <select data-setting-picker="${key}">${rows.map(row => `<option value="${e(row[key])}" ${row[key] === selected ? "selected" : ""}>${e(row.name)}${rows.some(other => other !== row && other.name === row.name) ? ` · ${e(row[key])}` : ""}</option>`).join("")}</select>
+    </label>`;
+    const select = (key, value, options) => `<label>${t(key)}<select name="${key}">${options.map(option =>
+      `<option value="${option}" ${option === value ? "selected" : ""}>${t(option)}</option>`).join("")}</select></label>`;
+    const check = (key, checked) => `<label class="setting-check"><input type="checkbox" name="${e(key)}" ${checked ? "checked" : ""}>${t(key)}</label>`;
+    const form = (action, fields) => `<form data-setting="${action}">
+      <fieldset><legend>${t(action)}</legend>${fields}
+        <div class="actions">
+          <button type="submit">${t("save")}</button>
+          <button type="reset" class="secondary">${t("cancel")}</button>
+        </div>
+      </fieldset>
+      <p role="status"></p>
+      <button type="button" data-reload-settings hidden>${t("reload")}</button>
+    </form>`;
+    const configure = `<a href="/config/integrations/integration/circuitsetup_energy_analyzer">${t("configure")}</a>`;
+    const group = (key, body) => `<section class="panel" data-settings-group><h2>${t(key)}</h2>${body}</section>`;
+    const notification = circuit?.notifications;
+    const digest = data.digest;
+    return `<div class="settings-page">
+      <section class="panel setting-pickers">
+        ${picker("meter", data.meters, "entry_id", data.entry_id)}
+        ${circuit ? picker("circuit", data.circuits, "circuit_id", circuit.circuit_id) : `<p>${t("no_circuit")}</p>`}
+        <label>${t("search")}<input type="search" data-settings-search></label>
+      </section>
+      <p data-no-matches role="status" hidden>${t("no_matches")}</p>
+      ${group("sources", `<p>${t("sources_hint")}</p>${configure}`)}
+      ${group("alerts", `${circuit ? form("sensitivity", `<p>${hint("sensitivity", this._panelText(`settings.${circuit.default_sensitivity}`))}</p>
+        ${select("sensitivity", circuit.sensitivity, ["quiet","balanced","sensitive"])}`) +
+        form("notifications", `${select("delivery_mode", notification.delivery_mode, ["immediate","daily_summary","weekly_digest","disabled"])}
+          <div class="setting-checks">${Object.entries(notification).filter(([,v]) => typeof v === "boolean").map(([key,v]) => check(key,v)).join("")}</div>`) : ""}
+        ${form("digest", `${check("enabled", digest.enabled)}
+          ${select("delivery_mode", digest.delivery, ["panel_only","persistent_notification","mobile_notification"])}
+          <label>${t("notify_service")}<input type="text" name="notify_service" value="${e(digest.notify_service)}" placeholder="notify.mobile_app_phone"></label>`)}
+        <a href="${e(this._preferencePath("saved_feedback"))}">${e(this._panelText("feedback.title"))}</a>`)}
+      ${group("energy", `<p>${t("goal_hint")}</p>${circuit ? form("goal", `<label>${t("goal")}<input name="goal" type="number" min="0" max="100000" step="any" required value="${e(circuit.daily_goal_kwh)}"></label>`) : ""}${configure}`)}
+      ${group("learning", `<p>${hint("learning", data.retention)}</p>${configure}`)}
+      ${group("dashboard", `<p>${hint("dashboard", data.layout)}</p>${configure}`)}
+      ${group("loads", `<p>${t("loads_hint")}</p><a href="${e(this._preferencePath("nilm_workspace"))}">${t("review")}</a>`)}
+      ${group("advanced", `<p>${t("health_hint")}</p><a href="${e(this._preferencePath("setup_health"))}">${t("health")}</a>`)}
+    </div>`;
+  }
+
+  _bindSettings() {
+    const root = this.shadowRoot.querySelector(".settings-page");
+    if (!root) return;
+    const pickers = root.querySelectorAll("[data-setting-picker]");
+    const search = root.querySelector("[data-settings-search]");
+    const forms = root.querySelectorAll("form");
+    for (const picker of pickers) {
+      picker.addEventListener("change", () => {
+        const meter = picker.dataset.settingPicker === "entry_id";
+        const path = this._preferencePath("analyzer_settings", meter ? picker.value : this._payload.entry_id);
+        const url = new URL(path, window.location.origin);
+        if (!meter) url.searchParams.set("circuit_id", picker.value);
+        this._navigate(url.pathname + url.search);
+      });
+    }
+    search.addEventListener("input", () => {
+      const query = search.value.trim().toLocaleLowerCase();
+      let count = 0;
+      for (const group of root.querySelectorAll("[data-settings-group]")) {
+        group.hidden = !group.textContent.toLocaleLowerCase().includes(query);
+        if (!group.hidden) count++;
+      }
+      root.querySelector("[data-no-matches]").hidden = count > 0;
+    });
+    const lock = active => {
+      for (const field of [...pickers, search]) field.disabled = Boolean(active);
+      for (const form of forms) form.querySelector("fieldset").disabled = Boolean(active && form !== active);
+    };
+    for (const form of forms) {
+      const message = form.querySelector('[role="status"]');
+      const reload = form.querySelector("[data-reload-settings]");
+      reload.addEventListener("click", () => this._loadEvidence());
+      form.addEventListener("input", () => {
+        lock(form);
+        message.textContent = this._panelText("settings.editing");
+      });
+      form.addEventListener("reset", () => {
+        message.textContent = "";
+        lock(null);
+      });
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (this._busyAction) return;
+        const snapshot = this._payload;
+        const action = form.dataset.setting;
+        const fields = form.elements;
+        const value = action === "goal" ? fields.goal.valueAsNumber
+          : action === "sensitivity" ? fields.sensitivity.value
+          : action === "digest" ? {enabled: fields.enabled.checked, delivery: fields.delivery_mode.value, notify_service: fields.notify_service.value}
+          : Object.fromEntries([...form.querySelectorAll("input,select")].map(field => [field.name, field.type === "checkbox" ? field.checked : field.value]));
+        const circuit_id = root.querySelector('[data-setting-picker="circuit_id"]')?.value;
+        const context = this._actionContext();
+        const path = this._preferencesApi(snapshot.entry_id);
+        this._busyAction = "preferences";
+        lock(form);
+        form.querySelector("fieldset").disabled = true;
+        try {
+          const result = await this._postJson(path, `/api/${path}`, {revision:snapshot.revision, action, value, circuit_id});
+          if (!context.isCurrent()) return;
+          if (result.status !== "ok") throw new Error(result.status);
+          this._busyAction = "";
+          this._lastActionMessage = this._panelText("settings.saved");
+          await this._loadEvidence({routeKey:context.routeKey});
+          if (!root.isConnected && context.routeKey === this._routeKey()) {
+            const next = this.shadowRoot.querySelector("[data-settings-search]");
+            if (next) {
+              next.value = search.value;
+              next.dispatchEvent(new Event("input"));
+              this.shadowRoot.querySelector(`[data-setting="${action}"] button`)?.focus();
+            }
+          }
+        } catch (error) {
+          if (!context.isCurrent()) return;
+          this._busyAction = "";
+          const stale = error?.status_code === 409 || /409|stale/.test(error?.message || "");
+          message.textContent = this._panelText(stale ? "settings.stale" : "settings.failed");
+          reload.hidden = false;
+          form.querySelector("fieldset").disabled = stale;
+          if (stale) reload.focus();
+        }
+      });
+    }
+  }
+
+  _renderSavedFeedback() {
+    if (!this._payload) return "";
+    const rows = this._payload.items || [];
+    return `<section class="panel">
+      ${rows.length ? rows.map((row, i) => `<div class="section-surface">
+        <h2>${this._escape(row.name)} · ${this._escape(this._friendlyFeature(row.feature || ""))}</h2>
+        <p>${this._escape(row.entry_id)} · ${this._escape(this._panelText(`feedback.${row.status}`) || row.status)} · ${this._escape(this._formatDateTime(row.decided_at))}</p>
+        ${row.expires_at ? `<p>${this._escape(this._panelTextFormat("feedback.expires", {date: this._formatDateTime(row.expires_at)}))}</p>` : ""}
+        ${row.clearable ? `<button data-clear-feedback="${i}">${this._escape(this._panelText("feedback.clear"))}</button>` : ""}
+      </div>`).join("") : this._escape(this._panelText("feedback.empty"))}
+    </section>`;
   }
 
   async _requestJson(apiPath, fetchPath) {

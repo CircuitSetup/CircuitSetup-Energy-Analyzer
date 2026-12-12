@@ -27,7 +27,8 @@ export class PanelShellMethods {
     const selectedRecommendation = payload && payload.selected_recommendation;
     const selectedRecommendationLabel = selectedRecommendation
       && (selectedRecommendation.display_label || selectedRecommendation.title || this._panelText("recommendations.suggested_setting"));
-    const statusText = selectedRecommendation
+    const preferencePage = this._preferencePage();
+    const statusText = preferencePage ? this._panelText("headers.appliance_insights") : selectedRecommendation
       ? this._panelText("headers.suggested_settings")
       : setupHealthRoute
       ? this._setupHealthText("heading")
@@ -40,7 +41,7 @@ export class PanelShellMethods {
       : nilmWorkspaceRoute
       ? this._panelText("headers.nilm_workspace")
       : this._statusText(payload && payload.status);
-    const headerTitle = selectedRecommendation
+    const headerTitle = preferencePage ? this._panelText(`${preferencePage}.title`) : selectedRecommendation
       ? this._panelText("recommendations.recommendation_evidence")
       : setupHealthRoute
       ? this._setupHealthText("heading")
@@ -53,7 +54,7 @@ export class PanelShellMethods {
       : nilmWorkspaceRoute
       ? this._panelText("headers.nilm_workspace")
       : (circuit && circuit.name) || (alert && alert.circuit_id) || this._panelText("headers.alert_evidence");
-    const headerMessage = selectedRecommendation
+    const headerMessage = preferencePage ? this._panelText(`${preferencePage}.intro`) : selectedRecommendation
       ? this._panelTextFormat("recommendations.previewing_evidence", { label: selectedRecommendationLabel })
       : setupHealthRoute
       ? this._setupHealthText("header_message")
@@ -67,7 +68,7 @@ export class PanelShellMethods {
       ? circuit && circuit.name
         ? this._panelTextFormat("headers.nilm_workspace_message_for_circuit", { name: circuit.name })
         : this._panelText("headers.nilm_workspace_message")
-      : (alert && alert.message) || (payload && payload.status === "circuit_found_no_evidence" ? this._evidenceText("fallbacks.current_circuit_message") : this._evidenceText("fallbacks.historical_heading"));
+      : (alert && (alert.message || alert.what_happened)) || (payload && payload.status === "circuit_found_no_evidence" ? this._evidenceText("fallbacks.current_circuit_message") : this._evidenceText("fallbacks.historical_heading"));
     const loadingText = setupHealthRoute
       ? this._setupHealthText("loading")
       : applianceInsightsRoute
@@ -112,6 +113,38 @@ export class PanelShellMethods {
         .panel {
           padding: 18px;
         }
+        .settings-page, .settings-page .panel, .settings-page fieldset, .setting-checks {
+          display: grid;
+          gap: 12px;
+          min-width: 0;
+          overflow-wrap: anywhere;
+        }
+        .settings-page [hidden] { display: none; }
+        .settings-page .setting-pickers, .setting-checks {
+          grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+        }
+        .settings-page fieldset {
+          margin: 0;
+          padding: 12px;
+          border: 1px solid var(--divider-color, #888);
+          border-radius: 8px;
+        }
+        .settings-page legend { font-weight: 600; }
+        .settings-page label { display: grid; gap: 6px; min-width: 0; }
+        .settings-page .setting-check { display: flex; align-items: center; min-height: 44px; }
+        .settings-page select, .settings-page input:not([type=checkbox]) {
+          box-sizing: border-box;
+          background: var(--card-background-color, Canvas);
+          color: var(--primary-text-color, CanvasText);
+          border: 1px solid var(--secondary-text-color, #888);
+          border-radius: 6px;
+          font: inherit;
+          min-height: 44px;
+          padding: 8px;
+          width: 100%;
+          min-width: 0;
+        }
+        .settings-page input[type=checkbox] { width: 20px; height: 20px; }
         .page-header {
           display: grid;
           gap: 8px;
@@ -1689,11 +1722,13 @@ export class PanelShellMethods {
           <h1>${this._escape(headerTitle)}</h1>
           <p class="muted">${this._escape(headerMessage)}</p>
           ${!setupHealthRoute && !suggestedSettingsRoute && !applianceInsightsRoute && !applianceDetailRoute && !nilmWorkspaceRoute && alert && alert.last_seen ? `<p class="muted evidence-timestamp"><strong>${this._escape(this._panelText("evidence.labels.last_seen"))}:</strong> ${this._escape(this._formatDateTime(alert.last_seen))}</p>` : ""}
+          ${this._hass?.user?.is_admin && preferencePage !== "settings" ? `<a href="${this._escape(this._preferencePath("analyzer_settings"))}">${this._escape(this._panelText("settings.title"))}</a>` : ""}
+          ${this._hass?.user?.is_admin && !preferencePage && (setupHealthRoute || alert) ? `<a href="${this._escape(this._preferencePath("saved_feedback"))}">${this._escape(this._panelText("feedback.title"))}</a>` : ""}
         </header>
       ${this._loading ? `<section class="panel loading-skeleton ${nilmWorkspaceRoute ? "nilm-loading-skeleton" : ""}" data-loading-skeleton role="status" aria-label="${this._escape(loadingText)}"></section>` : ""}
       ${this._lastActionMessage ? `<section class="panel"><p>${this._escape(this._lastActionMessage)}</p></section>` : ""}
       ${this._error ? `<section class="panel error"><p>${this._escape(this._error)}</p><button class="secondary" id="retry">${this._escape(this._panelText("common.retry"))}</button></section>` : ""}
-      ${selectedRecommendation ? this._renderSelectedRecommendationEvidence() : (this._routeRequestsSetupHealth() ? this._renderSetupHealthBody() : (this._routeRequestsSuggestedSettings() ? this._renderSuggestedSettingsBody() : (this._routeRequestsApplianceInsights() ? this._renderApplianceInsightsBody() : (this._routeRequestsApplianceDetail() ? this._renderApplianceDetailBody() : (this._routeRequestsNilmWorkspace() ? this._renderNilmWorkspaceBody() : this._renderEvidenceBody(alert, circuit))))))}
+      ${preferencePage === "settings" ? this._renderSettings() : preferencePage ? this._renderSavedFeedback() : selectedRecommendation ? this._renderSelectedRecommendationEvidence() : (this._routeRequestsSetupHealth() ? this._renderSetupHealthBody() : (this._routeRequestsSuggestedSettings() ? this._renderSuggestedSettingsBody() : (this._routeRequestsApplianceInsights() ? this._renderApplianceInsightsBody() : (this._routeRequestsApplianceDetail() ? this._renderApplianceDetailBody() : (this._routeRequestsNilmWorkspace() ? this._renderNilmWorkspaceBody() : this._renderEvidenceBody(alert, circuit))))))}
       ${this._renderActionConfirmation()}
       </main>
     `;
@@ -1766,7 +1801,15 @@ export class PanelShellMethods {
           this._loadedRouteKey || this._routeKey(),
         );
     });
-    this._listen("#apply_alert_decision", () => this._applyAlertDecision());
+    if (preferencePage === "settings") this._bindSettings();
+    this._listen("#apply_alert_decision", () => this._queueAlertDecision());
+    for (const button of this.shadowRoot.querySelectorAll("[data-clear-feedback]")) {
+      button.addEventListener("click", () => {
+        const row = this._payload.items[button.dataset.clearFeedback];
+        this._savePreference(row.entry_id, {action:"clear_feedback", id:row.id, decided_at:row.decided_at}, button);
+      });
+    }
+    this._listen("#undo_alert_decision", () => this._pendingDecision?.cancel());
     for (const input of this.shadowRoot.querySelectorAll("[data-alert-decision]")) {
       input.addEventListener("change", () => {
         this._alertDecision = input.value;
@@ -1795,6 +1838,7 @@ export class PanelShellMethods {
     this._listen("#open_appliance_detail", () => this._callAction("open_appliance_detail"));
     this._listen("#open_load_separation", () => this._callAction("open_load_separation"));
     this._listen("#open_advanced_circuit_settings", () => this._callAction("open_advanced_circuit_settings"));
+    this._listen("[data-update-dashboard]", (event) => this._updateDashboard(event.currentTarget));
     this._listen("[data-save-weekly-digest]", () => this._saveWeeklyDigestSettings());
     for (const button of this.shadowRoot.querySelectorAll("[data-recommendation-action]")) {
       button.addEventListener("click", () => {
@@ -1821,6 +1865,9 @@ export class PanelShellMethods {
         const current = this._nilmDecisionDrafts.get(input.dataset.nilmDecisionAssignmentKey) || { decision: "identify", identifyMode: "assign" };
         this._nilmDecisionDrafts.set(input.dataset.nilmDecisionAssignmentKey, Object.assign({}, current, { assignmentId: input.value }));
       });
+    }
+    for (const button of this.shadowRoot.querySelectorAll("[data-nilm-guided-action]")) {
+      button.addEventListener("click", () => this._applyNilmDecision(button.dataset.nilmGuidedAction));
     }
     for (const button of this.shadowRoot.querySelectorAll("[data-nilm-apply-decision]")) {
       button.addEventListener("click", () => {

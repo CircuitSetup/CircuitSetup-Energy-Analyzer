@@ -4707,8 +4707,8 @@ test("dashboard date selector reattaches its resize observer", async ({ page }) 
   await page.addInitScript(() => {
     window.__dateSelectorObserveCalls = 0;
     window.ResizeObserver = class {
-      observe() {
-        window.__dateSelectorObserveCalls += 1;
+      observe(target) {
+        if (!target.hasAttribute("data-chart-layout")) window.__dateSelectorObserveCalls += 1;
       }
 
       disconnect() {}
@@ -5401,6 +5401,7 @@ test("Appliance Detail keeps real power with an interior var name token", async 
 test("Appliance Detail omits session timeline and page-level controls", async ({ page }) => {
   await mockPanelApi(page);
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   await expect(panel.getByRole("heading", { name: "Today vs Normal" })).toBeVisible();
   const predictiveHealth = panel.locator("[data-appliance-behavior-health]");
   await expect(predictiveHealth).toBeVisible();
@@ -5434,6 +5435,7 @@ test("Appliance Detail shows a pump incident timeline", async ({ page }) => {
     return true;
   });
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   const incident = panel.locator("[data-pump-incidents]");
   await expect(incident.getByRole("heading", { name: "Pump incident timelines" })).toBeVisible();
   const row = incident.getByRole("row").last();
@@ -5480,6 +5482,7 @@ test("Appliance Detail shows water flow context", async ({ page }) => {
     page,
     "?appliance_detail=1&circuit_id=kitchen",
   );
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   const context = panel.locator("[data-water-flow-context]");
 
   await expect(context).toBeVisible();
@@ -5541,6 +5544,7 @@ test("Appliance Detail omits unavailable water flow context metrics", async ({
     page,
     "?appliance_detail=1&circuit_id=kitchen",
   );
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   const context = panel.locator("[data-water-flow-context]");
 
   await expect(context).toContainText("Future Status");
@@ -5557,6 +5561,7 @@ test("Appliance Detail omits unavailable water flow context metrics", async ({
 test("Appliance Detail shows weather-normalized HVAC response", async ({ page }) => {
   await mockPanelApi(page);
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   const efficiency = panel.locator("[data-hvac-efficiency]");
 
   await expect(efficiency).toBeVisible();
@@ -5685,6 +5690,7 @@ test("Sump Pump detail attributes completed cycles to rain and HVAC humidity", a
   });
 
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=sump");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   const drivers = panel.locator("[data-sump-driver-history]");
 
   await expect(drivers).toBeVisible();
@@ -5862,6 +5868,7 @@ test("Sump Pump rain calculation converts inches and keeps partial history unkno
 test("Appliance Detail keeps HVAC runtime independent of temperature units", async ({ page }) => {
   await mockPanelApi(page);
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   await page.evaluate(() => {
     window.__panel._hass.config.unit_system = { temperature: "°C" };
     window.__panel._render();
@@ -5906,6 +5913,7 @@ test("Appliance Detail omits unavailable HVAC efficiency metrics", async ({ page
     return true;
   });
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   const efficiency = panel.locator("[data-hvac-efficiency]");
 
   await expect(efficiency).toContainText("Upstairs");
@@ -7425,7 +7433,7 @@ test("NILM compact review workspace uses Home Assistant surfaces", async ({ page
   );
   await expect(panel.locator('[data-nilm-lane][aria-selected="true"]')).toBeVisible();
   await expect(panel.locator(".nilm-review-inspector")).toBeVisible();
-  await expect(panel.locator("[data-nilm-apply-decision]")).toBeEnabled();
+  await expect(panel.getByRole("button", { name: "Identify appliance", exact: true })).toBeEnabled();
   const needsReview = panel.locator('[data-nilm-lane="needs_review"]');
   await needsReview.focus();
   await needsReview.press("ArrowRight");
@@ -8028,6 +8036,7 @@ test("NILM workspace separates hidden lanes and restores hidden assignments", as
     expect(inspectorBox.y).toBeGreaterThanOrEqual(listBox.y + listBox.height - 1);
   }
   await panel.locator('[data-nilm-review-item="assignment:ignored-load"]').click();
+  await panel.locator("[data-nilm-assignment-advanced] > summary").click();
   await panel.locator('[data-nilm-assignment-action="restore"]').click();
   await expect(panel.locator('[data-nilm-lane="assigned"]')).toHaveAttribute("aria-selected", "true");
   await expect(panel.locator('[data-nilm-review-item="assignment:ignored-load"]')).toBeVisible();
@@ -8071,6 +8080,7 @@ test("NILM workspace restores hidden signatures and keeps blocked publication di
   const panel = await openPanel(page, "?nilm_workspace=1&entry_id=entry-1&circuit_id=mains");
   await panel.locator('[data-nilm-lane="assigned"]').click();
   await expect(panel.getByText("Confirm enough matched sessions before publishing.")).toHaveCount(0);
+  await panel.locator("[data-nilm-assignment-advanced] > summary").click();
   await expect(panel.getByRole("button", { name: "Create HA Device" })).toBeDisabled();
 
   await panel.locator('[data-nilm-lane="hidden"]').click();
@@ -8323,6 +8333,7 @@ test("NILM workspace lets the configured primary assignment be approved from Nee
 
   const panel = await openPanel(page, "?nilm_workspace=1&entry_id=entry-1&circuit_id=hvac_1");
   await panel.locator('[data-nilm-review-item="assignment:hvac_1-configured-primary"]').click();
+  await panel.locator("[data-nilm-assignment-advanced] > summary").click();
   const confirm = panel.locator('[data-nilm-assignment-action="confirm_primary"]');
   await expect(confirm).toHaveText("Confirm primary appliance");
   confirmed = true;
@@ -8389,6 +8400,7 @@ test("NILM workspace merges a reviewed detection into the configured primary", a
   const panel = await openPanel(page, "?nilm_workspace=1&entry_id=entry-1&circuit_id=hvac_1");
   await panel.locator('[data-nilm-review-item="assignment:assignment-hvac-1"]').click();
   merged = true;
+  await panel.locator("[data-nilm-assignment-advanced] > summary").click();
   await panel.locator('[data-nilm-assignment-action="confirm_primary"]').click();
   await expect.poll(() => page.evaluate(() => window.__serviceCalls.at(-1))).toMatchObject({
     service: "merge_nilm_assignments",
@@ -8440,6 +8452,7 @@ test("NILM workspace keeps recommendations qualified and permits manual helper c
 
   const panel = await openPanel(page, "?nilm_workspace=1&entry_id=entry-1&circuit_id=mains");
   await panel.locator('[data-nilm-lane="assigned"]').click();
+  await panel.locator("[data-nilm-assignment-advanced] > summary").click();
   const helperEvidence = panel.locator("[data-nilm-helper-list]");
   await expect(helperEvidence.locator('[data-nilm-helper-circuit-id="ac_1"] button[aria-pressed]')).toBeVisible();
   await expect(helperEvidence.getByText("Weak zero-match circuit", { exact: true })).toHaveCount(0);
@@ -8490,6 +8503,7 @@ test("NILM workspace hides empty Helper evidence but retains confirmed Helper co
   includeConfirmedHelper = true;
   panel = await openPanel(page, "?nilm_workspace=1&entry_id=entry-1&circuit_id=mains");
   await panel.locator('[data-nilm-lane="assigned"]').click();
+  await panel.locator("[data-nilm-assignment-advanced] > summary").click();
   const helperEvidence = panel.locator("[data-nilm-helper-list]");
   await expect(helperEvidence).toHaveCount(1);
   await expect(helperEvidence.getByText("Runs with this load (evidence only)", { exact: true })).toBeVisible();
@@ -8541,6 +8555,7 @@ test("NILM assignment links authoritative state and separate power history", asy
     window.__panel._hass.config.time_zone = timeZone;
   }, homeAssistantTimeZone);
   await panel.locator('[data-nilm-lane="assigned"]').click();
+  await panel.locator("[data-nilm-assignment-advanced] > summary").click();
   const details = panel.locator("[data-nilm-reference-details]");
   await details.locator(":scope > summary").click();
   const statePicker = details.locator('ha-entity-picker[data-nilm-reference-input="stateEntityId"]');
@@ -8687,11 +8702,13 @@ test("NILM workspace gates electrical topology facts by source capability", asyn
 
   topologyMode = "split";
   panel = await openPanel(page, "?nilm_workspace=1&circuit_id=split");
+  await panel.locator("[data-nilm-signature-advanced] > summary").click();
   await expect(panel.getByText("Voltage class: 240 V split phase")).toBeVisible();
   await expect(panel.getByText("Dominant leg: L1")).toBeVisible();
 
   topologyMode = "missing";
   panel = await openPanel(page, "?nilm_workspace=1&circuit_id=missing");
+  await panel.locator("[data-nilm-signature-advanced] > summary").click();
   await expect(panel.getByText("Both leg real-power sensors are required for topology evidence.")).toBeVisible();
   await expect(panel.getByText("Voltage class: unknown")).toHaveCount(0);
   await expect(panel.getByText("Dominant leg: unknown")).toHaveCount(0);
@@ -8745,6 +8762,7 @@ test("NILM assignment helpers reload history and ignore stale toggle responses",
   await expect(panel.getByText("No completed interval is available for this assignment yet.")).toBeVisible();
   await expect.poll(() => historyQueries.some((ids) => ids.join() === "helper-b")).toBe(true);
 
+  await panel.locator("[data-nilm-assignment-advanced] > summary").click();
   await panel.locator('[data-nilm-helper-circuit-id="helper-c"] button[aria-pressed]').click();
   await panel.locator('[data-nilm-helper-circuit-id="helper-b"] button[aria-pressed]').click();
   await expect.poll(() => page.evaluate(() => (
@@ -8953,6 +8971,7 @@ test("Appliance Insights filters attention and NILM appliances", async ({ page, 
 test("Appliance Detail exposes ranges and comparisons", async ({ page, isMobile }) => {
   await mockPanelApi(page);
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
 
   await expect(panel.locator(".appliance-detail-facts")).toHaveCount(0);
   const behavior = panel.locator("[data-appliance-behavior-health]");
@@ -9074,6 +9093,7 @@ test("Appliance Detail preserves detailed history and adjacent periods", async (
     return false;
   });
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   await expect.poll(() => page.evaluate(() => (
     window.__panel._applianceDetailChartSeries[0].points.length
   ))).toBe(2000);
@@ -9183,6 +9203,7 @@ test("Appliance Detail omits a cost axis without an effective rate", async ({ pa
     return true;
   });
   const panel = await openPanel(page, "?appliance_detail=1&circuit_id=kitchen");
+  for (const section of await panel.locator(".detail-disclosure > summary").all()) await section.click();
   const dailyCost = panel.locator("[data-appliance-daily-cost]");
 
   await expect(dailyCost.locator("svg.chart")).toHaveCount(1);
@@ -9360,15 +9381,19 @@ test("Suggested Settings labels an unset current value as not set", async ({ pag
 
 test("alert responses and setting preview actions call their services", async ({ page, isMobile }) => {
   test.skip(isMobile, "Mobile route and accessibility coverage runs separately.");
+  await page.clock.install();
   await mockPanelApi(page);
   const panel = await openPanel(page, "?alert_id=alert-kitchen-energy");
 
   await panel.locator('[data-alert-decision][value="mark_expected"]').check();
   await panel.locator("#apply_alert_decision").click();
+  await page.clock.fastForward(8100);
   await panel.locator('[data-alert-decision][value="mark_confirmed"]').check();
   await panel.locator("#apply_alert_decision").click();
+  await page.clock.fastForward(8100);
   await panel.locator('[data-alert-decision][value="mark_unhelpful"]').check();
   await panel.locator("#apply_alert_decision").click();
+  await page.clock.fastForward(8100);
 
   const recommendations = panel.locator('[data-alert-disclosure="recommendations"]');
   await recommendations.locator("summary").first().click();
@@ -9533,12 +9558,14 @@ test("NILM review supports decisions and interval labeling", async ({ page }) =>
 
   await expect(panel.getByText("This detection matches Unknown 900 W load; this decision applies to the signature and future matching detections.")).toBeVisible();
   await expect(panel.locator('[data-nilm-decision][value="mark_expected"]')).toHaveCount(0);
-  await panel.locator('[data-nilm-decision][value="identify"]').check();
+  await panel.getByRole("button", { name: "Identify appliance", exact: true }).click();
   await panel.locator('[data-nilm-existing-assignment="session_0"]').selectOption("mains-configured-primary");
   await panel.locator("[data-nilm-apply-decision]").click();
 
   await panel.locator('[data-nilm-lane="assigned"]').click();
+  await panel.locator("[data-nilm-assignment-advanced] > summary").click();
   await panel.locator('[data-nilm-assignment-action="validate_history"]').click();
+  await panel.locator("[data-nilm-sensitivity] > summary").click();
   await panel.locator("[data-nilm-sensitivity-action]").click();
 
   await page.evaluate(() => window.__panel._callNilmLabelIntervalAction(0, "adjust"));
@@ -9618,7 +9645,7 @@ test("Needs Review session assignment uses the canonical session action", async 
   });
   const panel = await openPanel(page, "?nilm_workspace=1&circuit_id=mains");
 
-  await panel.locator('[data-nilm-decision][value="identify"]').check();
+  await panel.getByRole("button", { name: "Identify appliance", exact: true }).click();
   await panel.locator('[data-nilm-existing-assignment="session_0"]').selectOption("dishwasher");
   await panel.locator("[data-nilm-apply-decision]").click();
 
@@ -9684,7 +9711,7 @@ test("Needs Review session assignment accepts a duration-bound session alias", a
   });
   const panel = await openPanel(page, "?nilm_workspace=1&circuit_id=mains");
 
-  await panel.locator('[data-nilm-decision][value="identify"]').check();
+  await panel.getByRole("button", { name: "Identify appliance", exact: true }).click();
   await panel.locator('[data-nilm-existing-assignment="session_0"]').selectOption("dishwasher");
   await panel.locator("[data-nilm-apply-decision]").click();
 
@@ -9760,7 +9787,7 @@ test("Needs Review session assignment accepts a revised on-edge session", async 
   });
   const panel = await openPanel(page, "?nilm_workspace=1&circuit_id=mains");
 
-  await panel.locator('[data-nilm-decision][value="identify"]').check();
+  await panel.getByRole("button", { name: "Identify appliance", exact: true }).click();
   await panel.locator('[data-nilm-existing-assignment="session_0"]').selectOption("dishwasher");
   await panel.locator("[data-nilm-apply-decision]").click();
 
@@ -9827,7 +9854,7 @@ test("Needs Review session assignment preserves review state when assignment mem
   });
   const panel = await openPanel(page, "?nilm_workspace=1&circuit_id=mains");
 
-  await panel.locator('[data-nilm-decision][value="identify"]').check();
+  await panel.getByRole("button", { name: "Identify appliance", exact: true }).click();
   await panel.locator('#nilm_label_session_0').fill("Keep this review label");
   await panel.locator('[data-nilm-existing-assignment="session_0"]').selectOption("dishwasher");
   await panel.locator("[data-nilm-apply-decision]").click();
@@ -9903,7 +9930,7 @@ test("Needs Review session assignment leaves shared-signature siblings queued", 
   });
   const panel = await openPanel(page, "?nilm_workspace=1&circuit_id=mains");
 
-  await panel.locator('[data-nilm-decision][value="identify"]').check();
+  await panel.getByRole("button", { name: "Identify appliance", exact: true }).click();
   await panel.locator('#nilm_label_session_0').fill("Keep this review label");
   await panel.locator('[data-nilm-existing-assignment="session_0"]').selectOption("dishwasher");
   await panel.locator("[data-nilm-apply-decision]").click();
@@ -10280,7 +10307,8 @@ test("open non-ambiguous NILM review sessions select without opening the editor"
   await expect(reviewCard).toHaveAttribute("aria-pressed", "true");
   await expect(panel.locator("[data-nilm-interval-editor]")).toHaveCount(0);
   await expect(reviewInspector).toBeVisible();
-  await expect(reviewInspector.locator('[data-nilm-decision][value="identify"]')).toBeVisible();
+  await expect(reviewInspector.getByRole("button", { name: "Identify appliance", exact: true })).toBeVisible();
+  await reviewInspector.locator("[data-nilm-review-advanced] > summary").click();
   await expect(reviewInspector.locator('[data-nilm-decision][value="ignore"]')).toBeVisible();
 });
 
@@ -10712,12 +10740,14 @@ test("NILM permanent deletion requires confirmation before removing an assignmen
     history.pushState({}, "", `${location.pathname}?nilm_workspace=1&circuit_id=mains&entry_id=entry-2`);
   });
   await hidden.click();
+  await panel.locator("[data-nilm-assignment-advanced] > summary").click();
   const remove = panel.locator('[data-nilm-assignment-action="delete_permanently"]');
   await remove.click();
   await expect(panel.locator("#action_confirmation_dialog")).toBeVisible();
   await page.goBack();
   await expect(panel.locator("#action_confirmation_dialog")).toHaveCount(0);
   await hidden.click();
+  await panel.locator("[data-nilm-assignment-advanced]:not([open]) > summary").click();
   await expect(remove).toBeVisible();
   expect(await page.evaluate(() => window.__serviceCalls)).toHaveLength(0);
   await remove.click();

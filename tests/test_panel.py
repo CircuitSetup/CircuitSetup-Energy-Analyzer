@@ -486,7 +486,7 @@ def test_panel_module_version_advances_combined_frontend() -> None:
         PANEL_MODULE_VERSION,
     )
 
-    assert PANEL_MODULE_VERSION == "20261206-1"
+    assert PANEL_MODULE_VERSION == "20261211-7"
 
 
 def test_nilm_finished_alert_exposes_completion_decisions() -> None:
@@ -8767,6 +8767,7 @@ async def test_panel_setup_registers_static_api_and_panel_once() -> None:
         NILM_WORKSPACE_ITEM_API_PATH,
         NILM_WORKSPACE_HISTORY_API_PATH,
         NILM_INTERVAL_EVIDENCE_API_PATH,
+        "/api/circuitsetup_energy_analyzer/preferences",
     ]
     assert {view.name for view in http.views} >= {
         "api:circuitsetup_energy_analyzer:hvac_associations"
@@ -8930,7 +8931,7 @@ async def test_setup_entry_registers_and_unloads_panel_with_first_entry() -> Non
 
     assert panel_custom.panels[0]["frontend_url_path"] == PANEL_URL_PATH
     assert len(http.static_paths) == 1
-    assert len(http.views) == 10
+    assert len(http.views) == 11
     assert resource_updates == [
         (
             "dashboard-graph-module",
