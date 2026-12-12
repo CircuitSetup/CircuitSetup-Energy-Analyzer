@@ -25,7 +25,7 @@ from .panel_contracts import (
 
 
 class PreferencesView(HomeAssistantView):
-    """Admin-only management of saved decisions, scoped by meter."""
+    """Admin-only management of settings and saved decisions, scoped by meter."""
 
     url = PREFERENCES_API_PATH
     name = f"api:{DOMAIN}:preferences"
@@ -47,6 +47,25 @@ class PreferencesView(HomeAssistantView):
         selected = request.query.get("entry_id")
         if selected and selected not in meters:
             return web.json_response({"error": "missing_meter"}, status=404)
+        if request.query.get("view") == "settings":
+            from .panel_settings import settings_payload
+
+            selected = selected or next(iter(meters), None)
+            if not selected:
+                return web.json_response({"meters": []})
+            registry = request.app[KEY_HASS].config_entries
+            return web.json_response({
+                **settings_payload(meters[selected]),
+                "entry_id": selected,
+                "meters": [
+                    {
+                        "entry_id": key,
+                        "name": getattr(registry.async_get_entry(key), "title", None)
+                        or key,
+                    }
+                    for key in meters
+                ],
+            })
         return web.json_response({
             "items": [
                 {**row, "entry_id": key}
@@ -62,6 +81,14 @@ class PreferencesView(HomeAssistantView):
         meter = self._meters(request).get(request.query.get("entry_id"))
         if not meter or not isinstance(data, Mapping):
             return web.json_response({"error": "invalid_request"}, status=400)
+        if request.query.get("view") == "settings":
+            from .panel_settings import async_save_setting
+
+            status = await async_save_setting(meter, data)
+            return web.json_response(
+                {"status": status},
+                status={"ok": 200, "invalid": 400, "stale": 409}[status],
+            )
         if data.get("action") != "clear_feedback":
             return web.json_response({"error": "invalid_action"}, status=400)
         if not await meter.evidence_actions.async_clear_feedback(

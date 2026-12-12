@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { apiPayload } from './panel-fixtures.js';
 
 const summary = {
-  status: 'ok', meters: [{entry_id:'meter-a', scope:'whole_home_measured',status:'ready',energy_kwh:12,change_percent:20,
+  status: 'ok', meters: [{entry_id:'meter-a', scope:'whole_home_measured',status:'ready',energy_kwh:12,normal_energy_kwh:10,change_percent:20,
     explanation:'Compared with normal by the same time of day.',
     contributors:[{display_name:'Dryer',change_kwh:2,explanation:'Energy is higher with more runtime.',detail_path:'/circuitsetup-energy-analyzer-evidence?entry_id=meter-a&circuit_id=dryer'}]}],
 };
@@ -31,6 +31,7 @@ test('today summary stays measured and scoped when historical graphs are selecte
   const card=await mount(page);
   await expect(card.getByRole('heading',{name:"Today's measured summary"})).toBeVisible();
   await expect(card.getByText('Whole-home measured energy')).toBeVisible();
+  await expect(card.getByText(/Normal by now.*10 kWh/)).toBeVisible();
   await expect(card.getByText('12 kWh',{exact:true})).toBeVisible();
   await expect(card.getByRole('link',{name:'Dryer'})).toHaveAttribute('href',/entry_id=meter-a&circuit_id=dryer/);
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('circuitsetup-dashboard-range-changed',{detail:{start:Date.parse('2026-01-01'),end:Date.parse('2026-01-02')}})));

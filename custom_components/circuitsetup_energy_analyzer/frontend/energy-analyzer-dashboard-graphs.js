@@ -2043,7 +2043,9 @@ export function registerDashboardGraphs(CircuitSetupEnergyAnalyzerPanel) {
               <strong>${this._escape(this._formatValue(meter.energy_kwh, "kWh"))}</strong>
               ${Number.isFinite(meter.change_percent) ? `<span> · ${this._escape(this._formatValue(meter.change_percent, "%"))} ${this._escape(this._label("versus_normal_now", "versus normal by now"))}</span>` : ""}
               ${meter.status === "partial" ? `<p class="muted">${this._escape(this._label("summary_partial", "Partial measured coverage. Some sources are unavailable."))}</p>` : ""}
-              <p>${this._escape(meter.explanation || this._label("summary_learning", "Learning normal use. A comparable same-time baseline is not yet available."))}</p>
+              <p>${Number.isFinite(meter.normal_energy_kwh) && Number.isFinite(meter.change_percent)
+                ? this._escape(this._labelFormat("normal_energy_now", "Normal by now — {energy}", {energy:this._formatValue(meter.normal_energy_kwh, "kWh")}))
+                : this._escape(meter.explanation || this._label("summary_learning", "Learning normal use. A comparable same-time baseline is not yet available."))}</p>
               ${(meter.contributors || []).length ? `<h3>${this._escape(this._label("largest_measured_changes", "Largest measured circuit changes"))}</h3><p class="muted">${this._escape(this._label("summary_changes_scope", "Circuit changes can offset each other and do not add up to the home total."))}</p>` : ""}
               ${(meter.contributors || []).slice(0, 3).map(item => `<div class="summary-contributor"><a href="${this._escape(item.detail_path)}"><strong>${this._escape(item.display_name)}</strong></a> · ${item.change_kwh > 0 ? "+" : ""}${this._escape(this._formatValue(item.change_kwh, "kWh"))}<p class="muted">${this._escape(item.explanation || "")}</p></div>`).join("")}
             </section>`).join("");

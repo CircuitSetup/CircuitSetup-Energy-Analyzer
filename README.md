@@ -73,6 +73,12 @@ For mains, utility comparison, environmental sensors or retention options, selec
 
 ![Source selection with meter devices, extra entities, and optional context sources](docs/images/readme/source-selection.png)
 
+### Analyzer settings
+
+Administrators can open **Analyzer settings** from the analyzer panel. Choose a meter and circuit, then search for a setting. Save or cancel one edit at a time. You can change sensitivity, notification categories and delivery, a daily energy goal or the meter’s weekly digest. If another edit was saved first, reload to review it before trying again.
+
+The settings page links to Home Assistant’s **Configure** menu for sources, costs, retention, layout and advanced options. **Saved alert feedback** lists prior decisions separately.
+
 ### Assign circuits correctly
 
 Group both legs of a 240 V appliance into one assignment. Each source sensor can belong to only one appliance; unassigned sensors remain available for later use. **Remove From Analysis** returns an appliance's sources to the picker.

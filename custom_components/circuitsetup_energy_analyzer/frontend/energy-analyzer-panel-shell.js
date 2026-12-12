@@ -113,6 +113,38 @@ export class PanelShellMethods {
         .panel {
           padding: 18px;
         }
+        .settings-page, .settings-page .panel, .settings-page fieldset, .setting-checks {
+          display: grid;
+          gap: 12px;
+          min-width: 0;
+          overflow-wrap: anywhere;
+        }
+        .settings-page [hidden] { display: none; }
+        .settings-page .setting-pickers, .setting-checks {
+          grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+        }
+        .settings-page fieldset {
+          margin: 0;
+          padding: 12px;
+          border: 1px solid var(--divider-color, #888);
+          border-radius: 8px;
+        }
+        .settings-page legend { font-weight: 600; }
+        .settings-page label { display: grid; gap: 6px; min-width: 0; }
+        .settings-page .setting-check { display: flex; align-items: center; min-height: 44px; }
+        .settings-page select, .settings-page input:not([type=checkbox]) {
+          box-sizing: border-box;
+          background: var(--card-background-color, Canvas);
+          color: var(--primary-text-color, CanvasText);
+          border: 1px solid var(--secondary-text-color, #888);
+          border-radius: 6px;
+          font: inherit;
+          min-height: 44px;
+          padding: 8px;
+          width: 100%;
+          min-width: 0;
+        }
+        .settings-page input[type=checkbox] { width: 20px; height: 20px; }
         .page-header {
           display: grid;
           gap: 8px;
@@ -1690,12 +1722,13 @@ export class PanelShellMethods {
           <h1>${this._escape(headerTitle)}</h1>
           <p class="muted">${this._escape(headerMessage)}</p>
           ${!setupHealthRoute && !suggestedSettingsRoute && !applianceInsightsRoute && !applianceDetailRoute && !nilmWorkspaceRoute && alert && alert.last_seen ? `<p class="muted evidence-timestamp"><strong>${this._escape(this._panelText("evidence.labels.last_seen"))}:</strong> ${this._escape(this._formatDateTime(alert.last_seen))}</p>` : ""}
+          ${this._hass?.user?.is_admin && preferencePage !== "settings" ? `<a href="${this._escape(this._preferencePath("analyzer_settings"))}">${this._escape(this._panelText("settings.title"))}</a>` : ""}
           ${this._hass?.user?.is_admin && !preferencePage && (setupHealthRoute || alert) ? `<a href="${this._escape(this._preferencePath("saved_feedback"))}">${this._escape(this._panelText("feedback.title"))}</a>` : ""}
         </header>
       ${this._loading ? `<section class="panel loading-skeleton ${nilmWorkspaceRoute ? "nilm-loading-skeleton" : ""}" data-loading-skeleton role="status" aria-label="${this._escape(loadingText)}"></section>` : ""}
       ${this._lastActionMessage ? `<section class="panel"><p>${this._escape(this._lastActionMessage)}</p></section>` : ""}
       ${this._error ? `<section class="panel error"><p>${this._escape(this._error)}</p><button class="secondary" id="retry">${this._escape(this._panelText("common.retry"))}</button></section>` : ""}
-      ${preferencePage ? this._renderSavedFeedback() : selectedRecommendation ? this._renderSelectedRecommendationEvidence() : (this._routeRequestsSetupHealth() ? this._renderSetupHealthBody() : (this._routeRequestsSuggestedSettings() ? this._renderSuggestedSettingsBody() : (this._routeRequestsApplianceInsights() ? this._renderApplianceInsightsBody() : (this._routeRequestsApplianceDetail() ? this._renderApplianceDetailBody() : (this._routeRequestsNilmWorkspace() ? this._renderNilmWorkspaceBody() : this._renderEvidenceBody(alert, circuit))))))}
+      ${preferencePage === "settings" ? this._renderSettings() : preferencePage ? this._renderSavedFeedback() : selectedRecommendation ? this._renderSelectedRecommendationEvidence() : (this._routeRequestsSetupHealth() ? this._renderSetupHealthBody() : (this._routeRequestsSuggestedSettings() ? this._renderSuggestedSettingsBody() : (this._routeRequestsApplianceInsights() ? this._renderApplianceInsightsBody() : (this._routeRequestsApplianceDetail() ? this._renderApplianceDetailBody() : (this._routeRequestsNilmWorkspace() ? this._renderNilmWorkspaceBody() : this._renderEvidenceBody(alert, circuit))))))}
       ${this._renderActionConfirmation()}
       </main>
     `;
@@ -1768,6 +1801,7 @@ export class PanelShellMethods {
           this._loadedRouteKey || this._routeKey(),
         );
     });
+    if (preferencePage === "settings") this._bindSettings();
     this._listen("#apply_alert_decision", () => this._queueAlertDecision());
     for (const button of this.shadowRoot.querySelectorAll("[data-clear-feedback]")) {
       button.addEventListener("click", () => {
