@@ -394,13 +394,15 @@ def test_dashboard_adds_shared_date_control_and_orders_home_cards(
     home = next(
         view for view in _dashboard_views(dashboard) if view["path"] == "overview"
     )
-    assert [card["type"] for card in home["sections"][0]["cards"][:4]] == [
+    assert [card["type"] for card in home["sections"][0]["cards"][:5]] == [
+        SUMMARY_CARD,
         CONTEXT_GRAPH_CARD,
         "custom:circuitsetup-energy-analyzer-house-flow",
         "custom:circuitsetup-energy-analyzer-appliance-grid",
         "custom:circuitsetup-energy-analyzer-energy-cost",
     ]
-    assert home["sections"][0]["cards"][0]["title"] == "All appliance power"
+    assert home["sections"][0]["cards"][0]["today_summary"] is True
+    assert home["sections"][0]["cards"][1]["title"] == "All appliance power"
 
 
 def test_dashboard_keeps_date_control_on_older_home_assistant(
@@ -501,7 +503,8 @@ def test_home_cards_order_graphs_before_appliances_and_configured_voltage(
     home = next(
         view for view in _dashboard_views(dashboard) if view["path"] == "overview"
     )
-    cards = home["sections"][0]["cards"]
+    today_card, *cards = home["sections"][0]["cards"]
+    assert today_card["today_summary"] is True
 
     assert [card.get("title") for card in cards[:5]] == [
         "Mains total power and amps",
@@ -645,7 +648,7 @@ def test_home_mains_graph_adds_hidden_calculation_sources_without_chart_power() 
     home = next(
         view for view in _dashboard_views(dashboard) if view["path"] == "overview"
     )
-    graph = home["sections"][0]["cards"][0]
+    graph = _card_with_title(home, "Mains total power and amps")
 
     assert graph["y_axis_label"] == "W"
     assert graph["entities"] == [
@@ -871,7 +874,7 @@ def test_home_mains_graph_uses_amps_axis_when_power_is_unavailable() -> None:
         sensors=(SensorRef("sensor.mains_current", SensorRole.CURRENT),),
     )
     dashboard = build_recommended_dashboard((mains,), DASHBOARD_LAYOUT_STANDARD)
-    graph = _dashboard_views(dashboard)[0]["sections"][0]["cards"][0]
+    graph = _card_with_title(dashboard, "Mains total power and amps")
 
     assert graph["title"] == "Mains total power and amps"
     assert graph["y_axis_label"] == "A"

@@ -2807,6 +2807,16 @@
         "nilm_mains_power": "NILM mains power"
       },
       "live_cards": {
+        "today_measured_summary": "Today's measured summary",
+        "summary_today_only": "Today so far. Graph date selections do not change this summary.",
+        "whole_home_measured": "Whole-home measured energy",
+        "monitored_circuits": "Monitored circuits only",
+        "versus_normal_now": "versus normal by now",
+        "summary_partial": "Partial measured coverage. Some sources are unavailable.",
+        "summary_learning": "Learning normal use. A comparable same-time baseline is not yet available.",
+        "summary_unavailable": "Today's summary is unavailable.",
+        "largest_measured_changes": "Largest measured circuit changes",
+        "summary_changes_scope": "Circuit changes can offset each other and do not add up to the home total.",
         "all_meters": "All meters",
         "checking_issues": "Checking issues",
         "unclassified_issues": "Some appliances could not be matched to a meter.",
@@ -2915,6 +2925,13 @@
       }
     },
     "panel": {
+      "dashboard_update": {
+        "title": "Update dashboard",
+        "warning": "This rebuilds the generated dashboard for this meter. Copy any custom edits first. Other dashboards are left alone.",
+        "confirm": "Create or replace generated dashboard",
+        "success": "Dashboard updated.",
+        "failed": "Could not update the dashboard. Check the dashboard settings in Configure."
+      },
       "feedback": {
         "title": "Saved alert feedback",
         "intro": "Clearing a notification rule keeps past learning and recorded assessments intact.",

@@ -20,6 +20,7 @@ from .appliance_insights import (
     appliance_insights_for_coordinators,
     attention_projection,
     energy_change_explanation,
+    summary_projection,
 )
 from .appliance_notifications import preferences_from_dict
 from .attention import attention_items_for_coordinators
@@ -532,12 +533,14 @@ def appliance_insights_payload(
 ) -> dict[str, Any]:
     """Return the integration-level appliance index payload."""
     coordinator_list = tuple(coordinators)
-    if view == "attention":
+    if view in {"attention", "summary"}:
         owners = {
             _coordinator_entry_id(c): c
             for c in coordinator_list
             if _coordinator_entry_id(c)
         }
+        if view == "summary":
+            return summary_projection(owners, entry_id=entry_id)
         labels = {}
         for owner, coordinator in owners.items():
             registry = getattr(
@@ -669,6 +672,7 @@ def setup_health_payload(
     return {
         "status": "ok",
         "requested_entry_id": requested_entry_id,
+        "entry_id": _coordinator_entry_id(coordinator),
         "state": state,
         "attributes": attributes,
         "checklist": checklist,

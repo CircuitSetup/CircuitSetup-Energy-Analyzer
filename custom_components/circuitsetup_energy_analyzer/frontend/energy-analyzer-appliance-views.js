@@ -853,6 +853,12 @@ export function createApplianceViewMethods({
         <h2>${this._escape(this._panelText("headers.needs_attention"))}</h2>
         ${this._renderNeedsAttention(payload.needs_attention, payload.issues)}
       </section>
+      ${this._hass?.user?.is_admin && payload.entry_id ? `<details class="panel">
+        <summary>${this._escape(this._panelText("dashboard_update.title"))}</summary>
+        <p>${this._escape(this._panelText("dashboard_update.warning"))}</p>
+        <button type="button" data-update-dashboard="${this._escape(payload.entry_id)}">${this._escape(this._panelText("dashboard_update.confirm"))}</button>
+        <p role="status"></p>
+      </details>` : ""}
       ${this._renderWeeklyDigest(payload.weekly_digest, payload.weekly_digest_settings)}
     `;
   }
@@ -886,6 +892,20 @@ export function createApplianceViewMethods({
         return items.length ? `<h3>${this._escape(this._panelText(label))}</h3>${this._renderSimpleList(values, "")}` : "";
       }).join("")}
     </section>`;
+  }
+
+  async _updateDashboard(button) {
+    const query = `?${new URLSearchParams({ entry_id: button.dataset.updateDashboard })}`;
+    button.disabled = true;
+    let success = false;
+    try {
+      const result = await this._postJson(`${SETUP_HEALTH_CALL_API_PATH}${query}`, `${SETUP_HEALTH_API_PATH}${query}`, { action: "update_dashboard" });
+      success = ["created", "updated"].includes(result?.action);
+    } catch {
+      // Keep the confirmation open so the user can retry.
+    }
+    button.disabled = false;
+    button.nextElementSibling.textContent = this._panelText(success ? "dashboard_update.success" : "dashboard_update.failed");
   }
 
   async _saveWeeklyDigestSettings() {
@@ -1157,7 +1177,7 @@ export function createApplianceViewMethods({
         </details>` : ""}
       </div>
       <div class="detail-issue" data-detail-first-check>
-        <h3>${issue ? t("priority_issue", "Most important issue") : t("next_step", "Next step")}</h3>
+        <h2>${issue ? t("priority_issue", "Most important issue") : t("next_step", "Next step")}</h2>
         ${issue ? `<p><strong>${e(issue.message || issue.title)}</strong></p>` : ""}
         <p>${t("first_check", "First check")}: ${e(check || this._detailSummaryText("no_action", "No action needed. Keep collecting data."))}</p>
         ${evidence ? `<a href="${e(evidence)}">${t("open_evidence", "Open evidence")}</a>` : ""}

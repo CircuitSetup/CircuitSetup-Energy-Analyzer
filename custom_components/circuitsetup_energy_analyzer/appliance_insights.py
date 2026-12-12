@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from math import isfinite
 from typing import Any
 from urllib.parse import urlencode
@@ -23,6 +24,7 @@ from .attention import (
 )
 from .const import DOMAIN
 from .entity import registry_device_for_identifier
+from .local_time import local_date
 from .nilm_virtual import nilm_virtual_appliance_states
 
 NILM_EXPLANATION_CONFIDENCE_THRESHOLD = 0.8
@@ -371,6 +373,181 @@ def attention_projection(
     }
 
 
+def summary_projection(
+    coordinators: Mapping[str, Any],
+    *,
+    entry_id: str | None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Today's physical-meter summary, independent of graph date selections.
+
+    Mains totals and branch contributors are deliberately separate: neither NILM
+    estimates nor multiple mains feeds are added into a measured home total.
+    """
+    now = now or datetime.now(UTC)
+    meters = []
+    for owner, coordinator in coordinators.items():
+        if entry_id is not None and entry_id != owner:
+            continue
+        time_zone = getattr(
+            getattr(getattr(coordinator, "hass", None), "config", None),
+            "time_zone",
+            None,
+        )
+        today = local_date(now, time_zone)
+        seen = set()
+        sensor_owners: set[str] = set()
+        overlap = False
+        configs = {c.circuit_id: c for c in getattr(coordinator, "circuit_configs", ())}
+        details = []
+        for detail in _index_details(coordinator, compact=True):
+            if (
+                detail.source_type not in {"direct_meter", "mixed", "mains"}
+                or detail.circuit_id in seen
+            ):
+                continue
+            if str(getattr(detail, "appliance_profile", "")) == "solar_inverter":
+                continue
+            seen.add(detail.circuit_id)
+            comparison = _comparison(detail, "daily_energy_kwh")
+            as_of = getattr(comparison, "as_of", None)
+            if (
+                not isinstance(as_of, datetime)
+                or as_of.tzinfo is None
+                or local_date(as_of, time_zone) != today
+            ):
+                continue
+            if _has_data_problem(detail.source_quality or {}):
+                continue
+            if detail.source_type != "mains":
+                config = configs.get(detail.circuit_id)
+                sensors = {
+                    ref.entity_id
+                    for ref in getattr(config, "sensors", ())
+                    if str(ref.role) in {"real_power", "energy"}
+                }
+                if sensors & sensor_owners:
+                    overlap = True
+                    continue
+                sensor_owners.update(sensors)
+            details.append(detail)
+        mains = [d for d in details if d.source_type == "mains"]
+        branches = [d for d in details if d.source_type != "mains"]
+        configured_mains = sum(
+            str(getattr(c, "mode", "")) == "mains_nilm" for c in configs.values()
+        )
+        single_mains = len(mains) == 1 and configured_mains <= 1
+        totals = mains if single_mains else branches
+        scope = "whole_home_measured" if single_mains else "monitored_circuits"
+        values = [_positive_or_zero(d.daily_energy_kwh) for d in totals]
+        current = sum(values) if values and all(v is not None for v in values) else None
+        comparisons = [_comparison(d, "daily_energy_kwh") for d in totals]
+        comparable = bool(comparisons) and all(
+            _summary_comparable(c) for c in comparisons
+        )
+        comparable = comparable and len({c.as_of for c in comparisons}) == 1
+        normal = sum(c.normal_median for c in comparisons) if comparable else None
+        percent = (
+            (current / normal - 1) * 100 if current is not None and normal else None
+        )
+        contributors = []
+        for detail in branches:
+            comparison = _comparison(detail, "daily_energy_kwh")
+            if not _summary_comparable(comparison):
+                continue
+            current_value = _positive_or_zero(comparison.current_value)
+            if current_value is None:
+                continue
+            delta = current_value - comparison.normal_median
+            if abs(delta) < 0.001:
+                continue
+            # Factor explanations require the same comparison instant for every input.
+            factors = [
+                _comparison(detail, key)
+                for key in ("runtime_today_seconds", "run_count_today")
+            ]
+            explanation = (
+                energy_change_explanation(detail)
+                if all(
+                    _summary_comparable(c) and c.as_of == comparison.as_of
+                    for c in factors
+                )
+                else None
+            )
+            contributors.append(
+                {
+                    "display_name": detail.display_name,
+                    "entry_id": owner,
+                    "circuit_id": detail.circuit_id,
+                    "change_kwh": delta,
+                    "change_percent": (current_value / comparison.normal_median - 1)
+                    * 100,
+                    "explanation": explanation.explanation
+                    if explanation
+                    else (
+                        "Measured energy differs from normal at this time of day; "
+                        "the cause is not yet known."
+                    ),
+                    "detail_path": appliance_detail_path(
+                        owner, circuit_id=detail.circuit_id
+                    ),
+                }
+            )
+        contributors.sort(
+            key=lambda row: (-abs(row["change_kwh"]), row["display_name"])
+        )
+        expected_branches = [
+            c
+            for c in getattr(coordinator, "circuit_configs", ())
+            if str(getattr(c, "mode", "")) != "mains_nilm"
+        ]
+        partial = (
+            overlap
+            or current is None
+            or (
+                scope == "monitored_circuits" and len(branches) < len(expected_branches)
+            )
+        )
+        meters.append(
+            {
+                "entry_id": owner,
+                "scope": scope,
+                "status": "partial"
+                if partial
+                else "ready"
+                if percent is not None
+                else "learning",
+                "energy_kwh": current,
+                "normal_energy_kwh": normal,
+                "change_percent": percent,
+                "contributors": contributors[:3],
+                "explanation": "Compared with normal by the same time of day."
+                if percent is not None
+                else (
+                    "Learning normal use. A comparable same-time baseline "
+                    "is not yet available."
+                ),
+            }
+        )
+    return {
+        "status": "not_found"
+        if entry_id is not None and entry_id not in coordinators
+        else "ok",
+        "meters": meters,
+    }
+
+
+def _summary_comparable(comparison: Any) -> bool:
+    return (
+        comparison is not None
+        and str(getattr(comparison, "comparison_mode", "")) == "same_time_of_day"
+        and getattr(comparison, "status", None) not in {"learning", "missing_data"}
+        and _positive(getattr(comparison, "normal_median", None)) is not None
+        and _positive_or_zero(getattr(comparison, "current_value", None)) is not None
+        and (_number_or_none(getattr(comparison, "confidence", None)) or 0) >= 0.8
+    )
+
+
 def _device_area(coordinator: Any, entry_id: str, device_key: str) -> str | None:
     hass = getattr(coordinator, "hass", None)
     if not hasattr(hass, "data"):
@@ -542,8 +719,7 @@ def _explanation_confidence(
 
 def _has_weather_context(detail: Any) -> bool:
     return any(
-        "weather_context"
-        in str(getattr(item, "expectation_id", "")).casefold()
+        "weather_context" in str(getattr(item, "expectation_id", "")).casefold()
         for item in getattr(detail, "expectations", ()) or ()
     )
 

@@ -1985,12 +1985,85 @@ export function registerDashboardGraphs(CircuitSetupEnergyAnalyzerPanel) {
   }
 
   class CircuitSetupEnergyAnalyzerSummary extends DashboardCardBase {
+    disconnectedCallback() {
+      clearTimeout(this._todayTimer);
+      this._todayRequest = null;
+      super.disconnectedCallback();
+    }
+
+    async _loadTodaySummary() {
+      if (!this.isConnected || !this._hass?.callApi) return;
+      const params = new URLSearchParams({ view: "summary" });
+      if (this._dashboardConfig.entry_id) params.set("entry_id", this._dashboardConfig.entry_id);
+      const path = (this._dashboardConfig.api_path || "circuitsetup_energy_analyzer/appliance_insights") + "?" + params;
+      const today = this._chartDateKey(Date.now());
+      if (this._todayPath !== path || this._todayDate !== today) {
+        this._todayRequest = null;
+        this._todayPayload = null;
+        this._todayLoaded = 0;
+        this._todayFailed = false;
+      }
+      this._todayDate = today;
+      if (this._todayRequest || this._todayPath === path && Date.now() - this._todayLoaded < 30000) return;
+      const request = {};
+      this._todayRequest = request;
+      this._todayPath = path;
+      try {
+        const payload = await this._hass.callApi("GET", path);
+        if (this._todayRequest !== request) return;
+        if (payload?.status !== "ok" || !Array.isArray(payload.meters)) throw new Error("Invalid summary");
+        this._todayPayload = payload;
+        this._todayFailed = false;
+      } catch (_) {
+        if (this._todayRequest !== request) return;
+        this._todayPayload = null;
+        this._todayFailed = true;
+      } finally {
+        if (this._todayRequest === request) {
+          this._todayRequest = null;
+          this._todayLoaded = Date.now();
+          clearTimeout(this._todayTimer);
+          this._todayTimer = setTimeout(() => {
+            if (this.isConnected) this._render();
+          }, 30000);
+          this._render();
+        }
+      }
+    }
+
+    _renderTodaySummary() {
+      this._loadTodaySummary();
+      const meters = this._todayPayload?.meters || [];
+      const body = this._todayFailed
+        ? `<p role="status">${this._escape(this._label("summary_unavailable", "Today's summary is unavailable."))}</p><button type="button" data-retry-summary>${this._escape(this._label("retry", "Try again"))}</button>`
+        : !meters.length
+          ? `<p role="status">${this._escape(this._label("summary_learning", "Learning normal use. A comparable same-time baseline is not yet available."))}</p>`
+          : meters.map(meter => `<section data-today-meter="${this._escape(meter.entry_id)}">
+              <h3>${this._escape(this._label(meter.scope === "whole_home_measured" ? "whole_home_measured" : "monitored_circuits", meter.scope === "whole_home_measured" ? "Whole-home measured energy" : "Monitored circuits only"))}</h3>
+              <strong>${this._escape(this._formatValue(meter.energy_kwh, "kWh"))}</strong>
+              ${Number.isFinite(meter.change_percent) ? `<span> · ${this._escape(this._formatValue(meter.change_percent, "%"))} ${this._escape(this._label("versus_normal_now", "versus normal by now"))}</span>` : ""}
+              ${meter.status === "partial" ? `<p class="muted">${this._escape(this._label("summary_partial", "Partial measured coverage. Some sources are unavailable."))}</p>` : ""}
+              <p>${this._escape(meter.explanation || this._label("summary_learning", "Learning normal use. A comparable same-time baseline is not yet available."))}</p>
+              ${(meter.contributors || []).length ? `<h3>${this._escape(this._label("largest_measured_changes", "Largest measured circuit changes"))}</h3><p class="muted">${this._escape(this._label("summary_changes_scope", "Circuit changes can offset each other and do not add up to the home total."))}</p>` : ""}
+              ${(meter.contributors || []).slice(0, 3).map(item => `<div class="summary-contributor"><a href="${this._escape(item.detail_path)}"><strong>${this._escape(item.display_name)}</strong></a> · ${item.change_kwh > 0 ? "+" : ""}${this._escape(this._formatValue(item.change_kwh, "kWh"))}<p class="muted">${this._escape(item.explanation || "")}</p></div>`).join("")}
+            </section>`).join("");
+      this.shadowRoot.innerHTML = `<ha-card><style>${this._styles()} .summary-contributor { margin-top: 12px; } .summary-contributor p { margin-top: 4px; }</style><div class="dashboard-card" data-today-summary><h2>${this._escape(this._label("today_measured_summary", "Today's measured summary"))}</h2><p class="muted">${this._escape(this._label("summary_today_only", "Today so far. Graph date selections do not change this summary."))}</p>${body}</div></ha-card>`;
+      this.shadowRoot.querySelector("[data-retry-summary]")?.addEventListener("click", () => {
+        this._todayLoaded = 0;
+        this._render();
+      });
+    }
+
     _shouldRenderForHassUpdate() {
       return true;
     }
 
     _render() {
       if (!this.shadowRoot || !this._dashboardConfig || !this._hass) return;
+      if (this._dashboardConfig.today_summary === true) {
+        this._renderTodaySummary();
+        return;
+      }
       const config = this._dashboardConfig;
       const compactLinks = (config.links || []).length && !(config.entities || []).length;
       this.shadowRoot.innerHTML = `

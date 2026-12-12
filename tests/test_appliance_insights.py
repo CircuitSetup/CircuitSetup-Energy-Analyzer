@@ -642,6 +642,7 @@ def test_index_requests_attention_for_every_bounded_row(
     assert len(set(classified)) == len(classified) == 51
     assert last.needs_attention is True
 
+
 def test_attention_projection_pages_after_scope_filter_and_sort():
     from types import SimpleNamespace
 
@@ -792,3 +793,156 @@ def test_attention_projection_omits_virtual_session_timelines(monkeypatch):
     result = panel.appliance_insights_payload([_nilm_coordinator()], view="attention")
     assert result["coverage"]["identified_estimates"] == 1
     assert result["items"][0]["source_type"] == "nilm_estimate"
+
+
+def _summary(monkeypatch, details, **kwargs):
+    monkeypatch.setattr(
+        appliance_insights, "_index_details", lambda *_args, **_kwargs: iter(details)
+    )
+    coordinator = SimpleNamespace(circuit_configs=(), entry_id="meter-a")
+    return appliance_insights.summary_projection(
+        {"meter-a": coordinator}, entry_id="meter-a", now=NOW, **kwargs
+    )["meters"][0]
+
+
+def test_summary_keeps_mains_separate_and_sorts_absolute_kwh(monkeypatch):
+    details = [
+        _detail("mains", source_type="mains", energy=(60, 50)),
+        _detail("small", energy=(2, 1)),
+        _detail("large", energy=(30, 20)),
+        _detail("lower", energy=(1, 9)),
+        _detail("fourth", energy=(4, 2)),
+        _detail("estimate", source_type="nilm_estimate", energy=(100, 1)),
+    ]
+    summary = _summary(monkeypatch, details)
+    assert summary["scope"] == "whole_home_measured"
+    assert summary["energy_kwh"] == 60
+    assert summary["change_percent"] == pytest.approx(20)
+    assert [row["circuit_id"] for row in summary["contributors"]] == [
+        "large",
+        "lower",
+        "fourth",
+    ]
+    assert [row["change_kwh"] for row in summary["contributors"]] == [10, -8, 2]
+    assert "entry_id=meter-a" in summary["contributors"][0]["detail_path"]
+
+
+def test_summary_monitored_totals_do_not_include_estimates_or_duplicates(monkeypatch):
+    summary = _summary(
+        monkeypatch,
+        [_detail(), _detail(), _detail("estimate", source_type="nilm_estimate")],
+    )
+    assert summary["scope"] == "monitored_circuits"
+    assert summary["energy_kwh"] == 15
+    assert len(summary["contributors"]) == 1
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        ComparisonMode.FULL_PERIOD_OBSERVED,
+        ComparisonMode.PROJECTED_END_OF_PERIOD,
+        ComparisonMode.CURRENT_STATE,
+    ],
+)
+def test_summary_requires_same_time_evidence(monkeypatch, mode):
+    detail = _detail()
+    detail.today_vs_normal[0].comparison_mode = mode
+    summary = _summary(monkeypatch, [detail])
+    assert summary["energy_kwh"] == 15
+    assert summary["change_percent"] is None
+    assert summary["status"] == "learning"
+    assert summary["contributors"] == []
+
+
+def test_summary_rejects_historical_and_unavailable_data(monkeypatch):
+    old = _detail("old")
+    old.today_vs_normal[0].as_of = datetime(2026, 7, 12, 12, tzinfo=UTC)
+    summary = _summary(monkeypatch, [old, _detail("stale", source_status="stale")])
+    assert summary["energy_kwh"] is None
+    assert summary["status"] == "partial"
+    assert summary["contributors"] == []
+
+
+def test_summary_does_not_combine_multiple_mains(monkeypatch):
+    summary = _summary(
+        monkeypatch,
+        [
+            _detail("main1", source_type="mains"),
+            _detail("main2", source_type="mains"),
+            _detail("branch", energy=(1, 2)),
+        ],
+    )
+    assert summary["scope"] == "monitored_circuits"
+    assert summary["energy_kwh"] == 1
+
+
+def test_summary_avoids_unsupported_factor_causes(monkeypatch):
+    detail = _detail()
+    detail.today_vs_normal[1].comparison_mode = ComparisonMode.FULL_PERIOD_OBSERVED
+    summary = _summary(monkeypatch, [detail])
+    assert "cause is not yet known" in summary["contributors"][0]["explanation"]
+
+
+def test_summary_filters_unknown_meter_without_scanning(monkeypatch):
+    monkeypatch.setattr(
+        appliance_insights,
+        "_index_details",
+        lambda *_a, **_k: pytest.fail("unscoped scan"),
+    )
+    payload = appliance_insights.summary_projection(
+        {"a": SimpleNamespace()}, entry_id="missing", now=NOW
+    )
+    assert payload == {"status": "not_found", "meters": []}
+
+
+def test_summary_rejects_overlapping_physical_sources(monkeypatch):
+    details = [_detail("a"), _detail("b")]
+    monkeypatch.setattr(
+        appliance_insights, "_index_details", lambda *_a, **_k: iter(details)
+    )
+    configs = [
+        SimpleNamespace(
+            circuit_id=key,
+            mode="single_phase",
+            sensors=(SimpleNamespace(entity_id="sensor.shared", role="real_power"),),
+        )
+        for key in ("a", "b")
+    ]
+    coordinator = SimpleNamespace(circuit_configs=configs)
+    result = appliance_insights.summary_projection(
+        {"meter": coordinator}, entry_id="meter", now=NOW
+    )["meters"][0]
+    assert result["energy_kwh"] == 15
+    assert result["status"] == "partial"
+    assert len(result["contributors"]) == 1
+
+
+def test_summary_does_not_call_one_available_feed_whole_home(monkeypatch):
+    details = [_detail("main-a", source_type="mains"), _detail("branch")]
+    monkeypatch.setattr(
+        appliance_insights, "_index_details", lambda *_a, **_k: iter(details)
+    )
+    coordinator = SimpleNamespace(
+        circuit_configs=[
+            SimpleNamespace(circuit_id=key, mode="mains_nilm")
+            for key in ("main-a", "main-b")
+        ]
+    )
+    result = appliance_insights.summary_projection(
+        {"meter": coordinator}, entry_id="meter", now=NOW
+    )["meters"][0]
+    assert result["scope"] == "monitored_circuits"
+    assert result["energy_kwh"] == 15
+
+
+def test_panel_summary_selects_only_requested_meter(monkeypatch):
+    from custom_components.circuitsetup_energy_analyzer.panel import (
+        appliance_insights_payload,
+    )
+
+    monkeypatch.setattr(appliance_insights, "_index_details", lambda *_a, **_kw: [])
+    meters = [SimpleNamespace(entry_id=key) for key in ("main", "garage")]
+    result = appliance_insights_payload(meters, view="summary", entry_id="garage")
+    assert [item["entry_id"] for item in result["meters"]] == ["garage"]
+    assert result["meters"][0]["energy_kwh"] is None

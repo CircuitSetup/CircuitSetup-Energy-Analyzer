@@ -118,6 +118,10 @@ Open **Configure > Create Or Update Dashboard** and choose a layout:
 
 Select **Match Entity Detail Level To Layout** if the chosen layout needs additional entities. **Remove Existing Dashboard** removes the generated dashboard. Run the create/update action again after an upgrade to refresh an older layout.
 
+The Home summary shows today’s measured energy, the normal amount by now when available, and up to three circuit changes ranked by absolute kWh. It stays on today when you browse older graphs. Without a usable single mains measurement, it labels the total as monitored circuits only. Estimated loads are excluded.
+
+Existing dashboards stay unchanged until an administrator opens **Setup Health → Update dashboard** and confirms. Copy any custom edits first.
+
 The dashboard uses the current entity registry, so renamed entities are respected. Its cards ship with the integration and require no third-party Lovelace dependencies.
 
 - **Home:** mains watts/amps, combined appliance power, household energy, searchable appliance tiles, energy/cost rankings, and Running history. Both legs of a dual-phase appliance appear as one power series. Without mains, totals are labeled as monitored load.
@@ -275,7 +279,7 @@ Administrators can open **Saved alert feedback** from Setup Health or alert evid
 
 | Response | Effect |
 |---|---|
-| Dismiss | Clears the current episode; a later recurrence can alert again. |
+| Dismiss | Acknowledges the current episode. A later recurrence can alert again. |
 | Expected | Mutes matching notifications for 90 days without changing sensitivity or thresholds. |
 | Confirmed issue | Retains your assessment; affected HVAC response episodes are excluded from learning. |
 | Not helpful | Requires more repeated matching evidence for about 45 days. |

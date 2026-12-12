@@ -4707,8 +4707,8 @@ test("dashboard date selector reattaches its resize observer", async ({ page }) 
   await page.addInitScript(() => {
     window.__dateSelectorObserveCalls = 0;
     window.ResizeObserver = class {
-      observe() {
-        window.__dateSelectorObserveCalls += 1;
+      observe(target) {
+        if (!target.hasAttribute("data-chart-layout")) window.__dateSelectorObserveCalls += 1;
       }
 
       disconnect() {}

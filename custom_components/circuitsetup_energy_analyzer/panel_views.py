@@ -224,14 +224,24 @@ class SetupHealthView(HomeAssistantView):
 
     @require_admin
     async def post(self, request: Any) -> Any:
-        """Persist weekly digest opt-in and delivery settings."""
+        """Update the generated dashboard or weekly digest settings."""
         from . import panel
 
         hass = request.app[KEY_HASS]
+        values = await request.json()
+        meters = panel._loaded_coordinators(hass)
+        entry_id = request.query.get(panel.ATTR_ENTRY_ID)
+        if isinstance(values, Mapping) and values.get("action") == "update_dashboard":
+            meter = (
+                panel._setup_health_coordinator(meters, entry_id) if entry_id else None
+            )
+            if meter is None:
+                return web.json_response({"error": "missing_meter"}, status=404)
+            return web.json_response(await meter.async_create_dashboard())
         result = await panel.async_set_weekly_digest_settings(
-            panel._loaded_coordinators(hass),
-            entry_id=request.query.get(panel.ATTR_ENTRY_ID),
-            values=await request.json(),
+            meters,
+            entry_id=entry_id,
+            values=values,
         )
         return web.json_response(result)
 

@@ -174,6 +174,17 @@ def build_recommended_dashboard(
                 "grid_options": {"columns": 12},
             }
         )
+    home_cards.insert(
+        0,
+        {
+            "type": SUMMARY_CARD,
+            "today_summary": True,
+            "entry_id": context.entry_id,
+            "api_path": f"{DOMAIN}/appliance_insights",
+            "labels": dict(translation_section("dashboard", "live_cards")),
+            "grid_options": {"columns": 12},
+        },
+    )
     if context.appliances:
         home_cards.extend(
             _build_appliances_view(context)["sections"][0]["cards"]
