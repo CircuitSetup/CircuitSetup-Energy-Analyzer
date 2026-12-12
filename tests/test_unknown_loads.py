@@ -120,6 +120,24 @@ def test_equal_watt_loads_keep_distinct_electrical_matches(
     assert inventory["unknown_estimated_energy_today_kwh"] == 0.45
 
 
+def test_equal_watt_edge_without_va_or_pf_stays_unassigned() -> None:
+    inventory = build_unknown_load_inventory(
+        circuit_id="mains",
+        signatures=[
+            signature("on-first", 300.0, 20.0, 305.0, delta_pf=0.01),
+            signature("on-second", 300.0, 20.0, 580.0, delta_pf=0.30),
+        ],
+        edges=[NilmEdge(BASE_TIME, 300.0, delta_var=20.0)],
+        now=BASE_TIME + timedelta(minutes=10),
+    )
+
+    assert inventory["ambiguous_unknown_load_count"] == 2
+    assert inventory["unknown_estimated_energy_today_kwh"] == 0.0
+    assert all(
+        load["matched_on_edge_count"] == 0 for load in inventory["unknown_loads"]
+    )
+
+
 def test_directional_signatures_share_one_unknown_load_component() -> None:
     """ON/OFF clusters for one appliance must not duplicate its runtime or energy."""
 
@@ -1422,6 +1440,25 @@ def test_estimate_unknown_load_uses_partial_electrical_evidence_without_va() -> 
     assert "estimated pf" not in " ".join(resistive["evidence"]).lower()
     assert " va " not in " ".join(motor["evidence"]).lower()
     assert "estimated pf" not in " ".join(motor["evidence"]).lower()
+
+
+def test_heating_without_va_reports_stable_pf_only() -> None:
+    result = estimate_unknown_load(
+        signature(
+            "on-heat",
+            2000.0,
+            25.0,
+            None,
+            delta_pf=0.01,
+            split_phase_type="balanced_240v",
+        )
+    )
+
+    assert result["likely_type"] == "heating_element_candidate"
+    assert result["typical_power_factor"] is None
+    evidence = " ".join(result["evidence"]).lower()
+    assert "stable" in evidence
+    assert "unity" not in evidence
 
 
 def test_estimate_unknown_load_marks_balanced_low_var_as_heat_candidate() -> None:

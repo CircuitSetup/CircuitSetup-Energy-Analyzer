@@ -79,7 +79,9 @@ def identify_estimated_load(
         typical_watts=typical_watts,
         typical_var=typical_var,
         typical_va=typical_va,
-        typical_power_factor=typical_power_factor,
+        typical_power_factor=(
+            round(typical_power_factor, 3) if typical_power_factor is not None else None
+        ),
         reactive_ratio=reactive_ratio,
         has_enough_evidence=has_enough_evidence,
     )
@@ -189,9 +191,14 @@ def _evidence_reason(
             "are observed."
         )
     if likely_type == "heating_element_candidate":
+        pf_evidence = (
+            "PF stayed stable during the transition"
+            if typical_power_factor is None
+            else "PF near unity"
+        )
         return (
             "Possible heating load candidate: balanced 240 V, high W, low VAR, "
-            "and PF near unity."
+            f"and {pf_evidence}."
         )
     if likely_type == "resistive":
         if typical_power_factor is None:
@@ -241,7 +248,7 @@ def _typical_power_factor(watts: float, va: float | None) -> float | None:
     # Only allow clipping to unity within the same near-unity tolerance.
     if va is None or va <= 0 or va < watts * NEAR_UNITY_PF:
         return None
-    return round(min(1.0, abs(watts) / va), 3)
+    return min(1.0, abs(watts) / va)
 
 
 def _finite_float(value: Any) -> float | None:

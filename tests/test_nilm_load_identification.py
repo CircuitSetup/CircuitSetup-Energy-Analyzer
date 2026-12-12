@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from custom_components.circuitsetup_energy_analyzer.nilm_load_identification import (
     identify_estimated_load,
 )
@@ -21,6 +23,62 @@ def test_identifies_heating_before_generic_resistive_for_large_balanced_240v() -
     assert result.review_label == "possible 240 V heating load"
     assert result.typical_power_factor == 0.998
     assert "heating" in result.evidence_reason
+
+
+@pytest.mark.parametrize(
+    ("watts", "va", "expected"),
+    [
+        (1899.9, 2000.0, "unknown"),
+        (1900.0, 2000.0, "heating_element_candidate"),
+        (1900.1, 2000.0, "heating_element_candidate"),
+        (2000.0, 1899.9, "unknown"),
+        (2000.0, 1900.0, "heating_element_candidate"),
+        (2000.0, 1900.1, "heating_element_candidate"),
+    ],
+)
+def test_heating_requires_near_unity_before_rounding(
+    watts: float, va: float, expected: str
+) -> None:
+    result = identify_estimated_load(
+        median_delta_w=watts,
+        median_delta_var=25.0,
+        median_delta_va=va,
+        median_delta_pf=0.01,
+        split_phase_type="balanced_240v",
+        occurrence_count=6,
+        confidence=0.86,
+    )
+
+    assert result.likely_type == expected
+
+
+def test_motor_pf_limit_uses_unrounded_measurements() -> None:
+    result = identify_estimated_load(
+        median_delta_w=450.1,
+        median_delta_var=215.0,
+        median_delta_va=500.0,
+        split_phase_type="single_leg_b",
+        occurrence_count=6,
+        confidence=0.86,
+    )
+
+    assert result.typical_power_factor == 0.9
+    assert result.likely_type == "unknown"
+
+
+def test_missing_va_and_pf_cannot_identify_heating() -> None:
+    result = identify_estimated_load(
+        median_delta_w=2000.0,
+        median_delta_var=25.0,
+        split_phase_type="balanced_240v",
+        occurrence_count=6,
+        confidence=0.86,
+        user_label="Water heater",
+    )
+
+    assert result.likely_type == "unknown"
+    assert result.review_label == "Water heater"
+    assert result.typical_power_factor is None
 
 
 def test_small_va_change_does_not_imply_unity_pf_or_heating() -> None:

@@ -3477,14 +3477,7 @@ def _evidence(
             "Limited recurring evidence; keep this as unknown until more samples "
             "are observed."
         )
-    elif likely_type == "heating_element_candidate":
-        evidence.append(
-            "Possible heating element candidate: balanced 240 V, high W, "
-            "low VAR, and PF near unity."
-        )
-    elif likely_type == "resistive":
-        evidence.append(evidence_reason)
-    elif likely_type == "motor":
+    elif likely_type in {"heating_element_candidate", "resistive", "motor"}:
         evidence.append(evidence_reason)
     elif likely_type == "power_electronics":
         evidence.append(
