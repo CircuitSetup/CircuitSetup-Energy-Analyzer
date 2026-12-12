@@ -747,6 +747,13 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
     const group = (key, body) => `<section class="panel" data-settings-group><h2>${t(key)}</h2>${body}</section>`;
     const notification = circuit?.notifications;
     const digest = data.digest;
+    const running = data.running_version;
+    const installed = data.installed_version;
+    const versions = `<div data-analyzer-versions>
+      <p>${t("running_version")} <strong>${running ? e(running) : t("version_unavailable")}</strong></p>
+      <p>${t("installed_version")} <strong>${installed ? e(installed) : t("version_unavailable")}</strong></p>
+      ${running && installed && running !== installed ? `<p role="status">${t("restart_needed")}</p>` : ""}
+    </div>`;
     return `<div class="settings-page">
       <section class="panel setting-pickers">
         ${picker("meter", data.meters, "entry_id", data.entry_id)}
@@ -767,7 +774,7 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
       ${group("learning", `<p>${hint("learning", data.retention)}</p>${configure}`)}
       ${group("dashboard", `<p>${hint("dashboard", data.layout)}</p>${configure}`)}
       ${group("loads", `<p>${t("loads_hint")}</p><a href="${e(this._preferencePath("nilm_workspace"))}">${t("review")}</a>`)}
-      ${group("advanced", `<p>${t("health_hint")}</p><a href="${e(this._preferencePath("setup_health"))}">${t("health")}</a>`)}
+      ${group("advanced", `${versions}<p>${t("health_hint")}</p><a href="${e(this._preferencePath("setup_health"))}">${t("health")}</a>`)}
     </div>`;
   }
 

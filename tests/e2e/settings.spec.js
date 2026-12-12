@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
-async function openSettings(page, stale = false) {
+async function openSettings(page, stale = false, versions = {}) {
   const writes = [];
   const meters = [{entry_id:"kitchen", name:"Kitchen"}, {entry_id:"garage", name:"Garage"}];
   await page.route("**/api/**", async route => {
@@ -20,7 +20,7 @@ async function openSettings(page, stale = false) {
       notifications: {delivery_mode:"immediate", high_daily_energy:true, finished_running:false, cooldown_minutes:30},
     }));
     return route.fulfill({json:{
-      meters, entry_id:entry, circuits, revision:"revision-" + writes.length,
+      ...versions, meters, entry_id:entry, circuits, revision:"revision-" + writes.length,
       digest:{enabled:false,delivery:"panel_only",notify_service:""},
       retention:"standard", layout:"simple",
     }});
@@ -84,3 +84,18 @@ test("settings fit the screen and expose accessible controls", async ({page}) =>
   const results = await new AxeBuilder({page}).include("circuitsetup-energy-analyzer-panel").analyze();
   expect(results.violations).toEqual([]);
 });
+
+for (const [installed, restart] of [["1.2.3", false], ["1.2.4", true], [null, false]]) {
+  test(`version search reports installed ${installed} and restart requirement`, async ({page}) => {
+    const writes = await openSettings(page, false, {
+      running_version: "1.2.3", installed_version: installed,
+    });
+    await page.getByRole("searchbox").fill("version");
+    const diagnostics = page.locator("[data-analyzer-versions]");
+    await expect(diagnostics).toBeVisible();
+    await expect(diagnostics).toContainText("Running version 1.2.3");
+    await expect(diagnostics).toContainText(`Installed version ${installed || "Unavailable"}`);
+    await expect(diagnostics.getByRole("status")).toHaveCount(restart ? 1 : 0);
+    expect(writes).toEqual([]);
+  });
+}

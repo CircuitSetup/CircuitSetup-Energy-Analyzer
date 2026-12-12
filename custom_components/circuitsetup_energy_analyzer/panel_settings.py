@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from .appliance_detail import appliance_detail_for_circuit
@@ -20,6 +21,18 @@ from .ux import SENSITIVITY_VALUES
 DIGEST_DELIVERIES = frozenset(
     {"panel_only", "persistent_notification", "mobile_notification"}
 )
+
+
+def installed_version() -> str | None:
+    """Read the installed manifest off the event loop, even during a staged update."""
+    try:
+        manifest = json.loads(
+            Path(__file__).with_name("manifest.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return None
+    version = manifest.get("version") if isinstance(manifest, dict) else None
+    return version.strip() if isinstance(version, str) and version.strip() else None
 
 
 def _notification_key(meter: Any, circuit_id: str) -> str:

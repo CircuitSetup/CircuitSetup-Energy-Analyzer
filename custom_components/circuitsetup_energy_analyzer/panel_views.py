@@ -48,14 +48,24 @@ class PreferencesView(HomeAssistantView):
         if selected and selected not in meters:
             return web.json_response({"error": "missing_meter"}, status=404)
         if request.query.get("view") == "settings":
-            from .panel_settings import settings_payload
+            from homeassistant.loader import async_get_integration
+
+            from .panel_settings import installed_version, settings_payload
 
             selected = selected or next(iter(meters), None)
             if not selected:
                 return web.json_response({"meters": []})
-            registry = request.app[KEY_HASS].config_entries
+            hass = request.app[KEY_HASS]
+            registry = hass.config_entries
+            integration = await async_get_integration(hass, DOMAIN)
             return web.json_response({
                 **settings_payload(meters[selected]),
+                "running_version": (
+                    str(integration.version) if integration.version else None
+                ),
+                "installed_version": await hass.async_add_executor_job(
+                    installed_version
+                ),
                 "entry_id": selected,
                 "meters": [
                     {
