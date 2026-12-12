@@ -250,6 +250,8 @@ NILM estimates individual loads from aggregate real power. Enable it only for th
 
 Open **Load Separation**, or **Review NILM Assignments** from the dashboard's **Mains and NILM** card.
 
+Start with the recognition question. Compare the watts, duration and last occurrence, then choose **Identify appliance** to prepare a label. **Show another occurrence** changes the graph when another completed example exists. **I'm not sure** skips this item for now without changing learning. Expand **Advanced** for signature details, reference sensors, validation, merging and publication.
+
 1. Review recurring detections in **Needs Review**. Select a card to focus its completed occurrence on the graph.
 2. Assign a signature/session, or drag across the graph and choose **Label appliance interval**. For primary-plus-mixed sources, **Confirm primary appliance** preserves the configured appliance identity.
 3. Validate completed sessions or link **Reference sensors**. Review confidence, false-positive/false-negative rates, and power/energy errors when available.

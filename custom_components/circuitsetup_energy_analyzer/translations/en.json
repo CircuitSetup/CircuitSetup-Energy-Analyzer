@@ -2967,12 +2967,41 @@
       }
     },
     "panel": {
+      "guided_load": {
+        "prompt": "Do you recognize this appliance?",
+        "estimated": "This is an estimated load detected from changes in power use.",
+        "watts": "Typical watts",
+        "duration": "Typical duration",
+        "frequency": "Times seen",
+        "last_seen": "Last seen",
+        "unavailable": "Not available yet",
+        "identify": "Identify appliance",
+        "another": "Show another occurrence",
+        "unsure": "I'm not sure",
+        "no_other": "No other completed occurrence is available yet.",
+        "skipped": "Skipped for now. Nothing was learned or changed. You can return to this load at any time.",
+        "signature_details": "Advanced: signature details",
+        "assignment_details": "Advanced: validation, reference sensors and appliance settings",
+        "sensitivity": "Advanced: detection sensitivity",
+        "review_options": "Advanced: merge or ignore this load"
+      },
       "dashboard_update": {
         "title": "Update dashboard",
         "warning": "This rebuilds the generated dashboard for this meter. Copy any custom edits first. Other dashboards are left alone.",
         "confirm": "Create or replace generated dashboard",
         "success": "Dashboard updated.",
         "failed": "Could not update the dashboard. Check the dashboard settings in Configure."
+      },
+      "chart_tools": {
+        "expand": "Expand chart",
+        "close": "Close chart",
+        "viewer": "Expanded chart",
+        "zoom_in": "Zoom in",
+        "zoom_out": "Zoom out",
+        "earlier": "Earlier",
+        "later": "Later",
+        "reset": "Reset chart",
+        "normal_range": "Normal range"
       },
       "feedback": {
         "title": "Saved alert feedback",
@@ -2989,17 +3018,6 @@
         "confirmed": "Confirmed issue",
         "correct": "Correct match",
         "wrong": "Incorrect match"
-      },
-      "chart_tools": {
-        "expand": "Expand chart",
-        "close": "Close chart",
-        "viewer": "Expanded chart",
-        "zoom_in": "Zoom in",
-        "zoom_out": "Zoom out",
-        "earlier": "Earlier",
-        "later": "Later",
-        "reset": "Reset chart",
-        "normal_range": "Normal range"
       },
       "detail_summary": {
         "points": "{value} percentage points",

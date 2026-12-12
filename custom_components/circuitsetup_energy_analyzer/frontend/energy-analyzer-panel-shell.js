@@ -1832,6 +1832,9 @@ export class PanelShellMethods {
         this._nilmDecisionDrafts.set(input.dataset.nilmDecisionAssignmentKey, Object.assign({}, current, { assignmentId: input.value }));
       });
     }
+    for (const button of this.shadowRoot.querySelectorAll("[data-nilm-guided-action]")) {
+      button.addEventListener("click", () => this._applyNilmDecision(button.dataset.nilmGuidedAction));
+    }
     for (const button of this.shadowRoot.querySelectorAll("[data-nilm-apply-decision]")) {
       button.addEventListener("click", () => {
         this._applyNilmDecision(button.dataset.nilmApplyDecision);
