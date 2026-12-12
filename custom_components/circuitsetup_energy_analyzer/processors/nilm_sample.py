@@ -1185,6 +1185,14 @@ class NilmSampleProcessor:
                 )
                 store_dirty = True
 
+        if (
+            edges
+            and edges[-1].direction == "off"
+            and len(next_unmatched) >= 3
+            and next_unmatched[-1] is edges[-1]
+            and detector.separate_adjacent_starts(next_unmatched, signature_specs)
+        ):
+            self.total_events_by_circuit[circuit_id] += 1
         next_unmatched = _newest_nilm_edges(
             next_unmatched,
             self._unmatched_edges_max_items,
@@ -4574,18 +4582,9 @@ def _nilm_session_history_payloads(
         spec["signature_fingerprint"] = signature_fingerprint
         spec["assignment_id"] = assignment_id
         assignment = assignment_by_id.get(assignment_id or "", {})
-        for key in ("min_duration_seconds", "max_duration_seconds"):
+        for key in ("min_duration_seconds", "max_duration_seconds", "run_profile"):
             if key in assignment:
                 spec[key] = assignment[key]
-        run_profile = assignment.get("run_profile")
-        if isinstance(run_profile, Mapping) and isinstance(
-            run_profile.get("duration_s"), Mapping
-        ):
-            spec["duration_profile"] = dict(run_profile["duration_s"])
-        if isinstance(run_profile, Mapping) and isinstance(
-            run_profile.get("energy_kwh"), Mapping
-        ):
-            spec["energy_profile"] = dict(run_profile["energy_kwh"])
         matcher_specs.append(spec)
     return [
         nilm_session_to_dict(session)

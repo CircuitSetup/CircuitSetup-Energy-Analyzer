@@ -7,7 +7,7 @@ PANEL_ELEMENT_NAME = "circuitsetup-energy-analyzer-panel"
 STATIC_URL_PATH = "/circuitsetup_energy_analyzer_static"
 PANEL_MODULE_NAME = "energy-analyzer-panel.js"
 
-PANEL_MODULE_VERSION = "20261211-8"
+PANEL_MODULE_VERSION = "20261212-1"
 PREFERENCES_API_PATH = f"/api/{DOMAIN}/preferences"
 EVIDENCE_API_PATH = f"/api/{DOMAIN}/alert_evidence"
 HVAC_ASSOCIATIONS_API_PATH = f"/api/{DOMAIN}/hvac_associations"
