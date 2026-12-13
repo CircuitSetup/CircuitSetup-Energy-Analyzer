@@ -15,7 +15,9 @@ from custom_components.circuitsetup_energy_analyzer.entity import CircuitInfo
 
 
 def make_sensor(hass, key="cost_cycle"):
-    coordinator = DataUpdateCoordinator(hass, logging.getLogger(__name__), name="test")
+    coordinator = DataUpdateCoordinator(
+        hass, logging.getLogger(__name__), name="test", config_entry=None
+    )
     coordinator.options = {"entity_detail_level": "expert"}
     coordinator.async_set_updated_data(
         SimpleNamespace(
