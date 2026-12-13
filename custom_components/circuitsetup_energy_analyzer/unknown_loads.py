@@ -35,6 +35,12 @@ NILM_SESSION_HISTORY_TIMESTAMP_MAX_CHARS = 64
 NILM_SESSION_HISTORY_TIMESTAMP_MAX_UTF8_BYTES = 64
 NILM_SESSION_HISTORY_SCALAR_ABS_MAX = 1_000_000_000
 NILM_SESSION_HISTORY_COUNT_MAX = 1_000_000
+NILM_TRACE_ENERGY_SOURCE_RANK = {
+    "unavailable": 0,
+    "transition_fallback": 1,
+    "residual_trace_partial": 2,
+    "residual_trace_measured": 3,
+}
 _NILM_SESSION_HISTORY_TIMESTAMP_LATEST = (
     datetime.max - timedelta(days=30)
 ).replace(tzinfo=UTC)
@@ -301,6 +307,67 @@ def _nilm_session_history_number(
     if unit_interval and not 0.0 <= normalized <= 1.0:
         return None
     return normalized
+
+
+def nilm_session_shutoff_id(session: Mapping[str, Any]) -> str | None:
+    """Identify a completed transition within one circuit, never by time alone."""
+    if not session.get("end"):
+        return None
+    return _nilm_session_history_text(session.get("off_edge_id"))
+
+
+def deduplicate_nilm_session_shutoffs(
+    sessions: list[dict[str, Any]], assignments: Iterable[Any],
+) -> list[dict[str, Any]]:
+    """Repair competing claims on a circuit's shutoffs without moving feedback."""
+    owners: dict[str, int] = {}
+    conflicts: dict[str, list[int]] = {}
+    for index, session in enumerate(sessions):
+        shutoff = nilm_session_shutoff_id(session)
+        if shutoff is None:
+            continue
+        previous = owners.setdefault(shutoff, index)
+        if previous != index:
+            conflicts.setdefault(shutoff, [previous]).append(index)
+    if not conflicts:
+        return sessions
+
+    # Preserve explicit user decisions before comparing inferred matches.
+    links: dict[str, int] = {}
+    for assignment in assignments:
+        if not isinstance(assignment, Mapping):
+            continue
+        for priority, key in enumerate(
+            ("session_ids", "rejected_session_ids", "confirmed_session_ids"), start=1
+        ):
+            values = assignment.get(key)
+            if isinstance(values, (list, tuple)):
+                for value in values:
+                    if session_id := _nilm_session_history_text(value):
+                        links[session_id] = max(priority, links.get(session_id, 0))
+
+    def rank(index: int) -> tuple[int, bool, bool, int, float, str]:
+        session = sessions[index]
+        session_id = _nilm_session_history_text(session.get("session_id")) or ""
+        source = _nilm_session_history_text(session.get("energy_source")) or ""
+        confidence = _nilm_session_history_number(
+            session.get("pairing_confidence", session.get("confidence")),
+            unit_interval=True,
+        )
+        return (
+            links.get(session_id, 0),
+            bool(session.get("assignment_id")),
+            not session.get("ambiguous"),
+            NILM_TRACE_ENERGY_SOURCE_RANK.get(source, 0),
+            confidence or 0.0,
+            session_id,
+        )
+
+    discarded: set[int] = set()
+    for indices in conflicts.values():
+        winner = max(indices, key=rank)
+        discarded.update(index for index in indices if index != winner)
+    return [row for index, row in enumerate(sessions) if index not in discarded]
 
 
 def _nilm_session_history_count(value: Any) -> int | None:

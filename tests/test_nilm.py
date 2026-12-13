@@ -6114,6 +6114,38 @@ def test_global_session_pairing_assigns_each_edge_pair_once() -> None:
     assert sessions[0].off_edge_id is not None
 
 
+def test_session_pairing_cannot_use_two_copies_of_one_shutoff() -> None:
+    sessions = pair_nilm_sessions_for_signatures(
+        [edge(0, 150.0), edge(60, 150.0), edge(300, -150.0), edge(300, -150.0)],
+        mains_circuit_id="mains",
+        signature_specs=[{"signature_fingerprint": "pump", "typical_watts": 150.0}],
+    )
+    assert len(sessions) == 2
+    assert sum(session.off_edge_id is not None for session in sessions) == 1
+
+
+def test_shutoff_stays_reserved_when_original_start_no_longer_matches() -> None:
+    first = edge(0, 620.0)
+    second = edge(60, 500.0)
+    used = edge(300, -500.0)
+    available = edge(400, -450.0)
+    (saved,) = pair_nilm_sessions_for_signatures(
+        [first, used],
+        mains_circuit_id="mains",
+        signature_specs=[{"signature_fingerprint": "old", "typical_watts": 600.0}],
+    )
+    assert saved.off_edge_id is not None
+    replay = pair_nilm_sessions_for_signatures(
+        [first, second, used, available],
+        mains_circuit_id="mains",
+        signature_specs=[{"signature_fingerprint": "new", "typical_watts": 500.0}],
+        shutoff_owners={saved.off_edge_id: saved.on_edge_id},
+    )
+    assert [(s.start, s.end) for s in replay] == [
+        (second.timestamp, available.timestamp)
+    ]
+
+
 def test_session_pairing_selection_allows_nested_concurrent_evidence() -> None:
     on_first = edge(0, 100.0)
     on_second = edge(10, 100.0)

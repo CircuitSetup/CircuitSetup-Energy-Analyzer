@@ -7560,6 +7560,7 @@ def pair_nilm_sessions_for_signatures(
     ambiguity_margin: float = 0.08,
     power_trace: Iterable[NilmResidualPowerPoint | tuple[datetime, float]] = (),
     trace_metadata: NilmResidualTraceMetadata | None = None,
+    shutoff_owners: Mapping[str, str] | None = None,
 ) -> list[NilmSession]:
     """Pair NILM sessions once across all competing signatures."""
 
@@ -7590,9 +7591,11 @@ def pair_nilm_sessions_for_signatures(
         0,
     )
     on_edges = all_on_edges[candidate_on_start:]
-    off_edges = [
+    recent_stops = [
         edge for edge in ordered_edges if edge.direction == "off"
     ][-NILM_SESSION_CANDIDATE_EDGE_MAX_ITEMS:]
+    stops_by_id = {_nilm_edge_id(edge): edge for edge in recent_stops}
+    off_edges = list(stops_by_id.values())
     pairing_profiles: list[
         tuple[
             timedelta,
@@ -7647,6 +7650,22 @@ def pair_nilm_sessions_for_signatures(
         [_nilm_signature_edge_score(edge, spec) for spec in specs]
         for edge in on_edges
     ]
+    # A saved start can age out before its stop or lose its signature. If
+    # replay cannot even reopen that start, only it may use the stop. Apply
+    # this before scoring so another start can match its own alternative.
+    reserved_stops: dict[int, int | None] = {}
+    if shutoff_owners:
+        starts = {_nilm_edge_id(edge): i for i, edge in enumerate(on_edges)}
+        for off_index, edge_id in enumerate(stops_by_id):
+            owner = shutoff_owners.get(edge_id)
+            if owner is None:
+                continue
+            owner_index = starts.get(owner)
+            if owner_index is None or not any(
+                score is not None and score > min_confidence
+                for score in on_signature_scores[owner_index]
+            ):
+                reserved_stops[off_index] = owner_index
     off_signature_scores = [
         [_nilm_signature_edge_score(edge, spec) for spec in specs]
         for edge in off_edges
@@ -7664,6 +7683,8 @@ def pair_nilm_sessions_for_signatures(
                 continue
             if elapsed > longest:
                 break
+            if reserved_stops.get(off_index, on_index) != on_index:
+                continue
             profile_scores: list[float | None] = []
             pair_has_candidate = False
             for (
@@ -8011,6 +8032,7 @@ def pair_nilm_sessions_for_signatures(
         )
         too_early_off = any(
             off_index not in used_off_indices
+            and reserved_stops.get(off_index, on_index) == on_index
             and _nilm_session_pair_score(
                 on_edge,
                 off_edge,

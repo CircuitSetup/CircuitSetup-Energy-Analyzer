@@ -130,6 +130,7 @@ from .services import (
     SERVICE_VALIDATE_NILM_ASSIGNMENT_HISTORY,
     SERVICE_VALIDATE_NILM_SESSION,
 )
+from .unknown_loads import nilm_session_shutoff_id
 from .ux import friendly_feature_name
 
 MAX_NILM_PANEL_SIGNATURES = 5
@@ -5353,36 +5354,24 @@ def _add_nilm_session_display_labels(
     return labeled
 
 
-def _nilm_closed_session_edges(session: Mapping[str, Any]) -> tuple[str, str] | None:
-    on_edge = session.get(ATTR_ON_EDGE_ID)
-    off_edge = session.get("off_edge_id")
-    if session.get("end") and isinstance(on_edge, str) and isinstance(off_edge, str):
-        on_edge, off_edge = on_edge.strip(), off_edge.strip()
-        if on_edge and off_edge:
-            return on_edge, off_edge
-    return None
-
-
 def _merge_nilm_session_payloads(
     generated: Iterable[Mapping[str, Any]],
     retained: Iterable[Mapping[str, Any]],
     *,
     reviewed_session_ids: Mapping[str, set[str]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Prefer the saved occurrence when replaying the same edge pair on this circuit."""
+    """A saved shutoff cannot close a second start in the workspace replay."""
     retained = list(retained)
-    retained_pairs = {
-        pair
+    retained_shutoffs = {
+        shutoff
         for session in retained
         if str(session.get(ATTR_SESSION_ID) or "").strip()
-        and (pair := _nilm_closed_session_edges(session)) is not None
+        and (shutoff := nilm_session_shutoff_id(session)) is not None
     }
-    # A new signature can change the replay's session ID. Reviews and measured
-    # energy belong to the retained row for those same physical edges.
     unrecorded = (
         session
         for session in generated
-        if _nilm_closed_session_edges(session) not in retained_pairs
+        if nilm_session_shutoff_id(session) not in retained_shutoffs
     )
     merged: list[dict[str, Any]] = []
     indexes: dict[str, int] = {}
