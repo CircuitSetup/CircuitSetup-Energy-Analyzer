@@ -9496,6 +9496,108 @@ def test_nilm_session_history_reserves_duration_bound_close_edge(
     assert {session["session_id"] for session in merged} == expected_session_ids
 
 
+def test_nilm_session_history_reserves_shutoff_when_start_leaves_matcher() -> None:
+    from collections import defaultdict
+
+    from custom_components.circuitsetup_energy_analyzer import processors
+    from custom_components.circuitsetup_energy_analyzer.nilm import (
+        NILM_SESSION_CANDIDATE_EDGE_MAX_ITEMS,
+        NilmEdge,
+    )
+    from custom_components.circuitsetup_energy_analyzer.processors.nilm_sample import (
+        _nilm_session_history_payloads,
+    )
+
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    stop = start + timedelta(hours=3)
+    edges = [
+        NilmEdge(start, 418.0, 0.0, 420.0, 0.0, "on"),
+        NilmEdge(stop - timedelta(minutes=5), 509.0, 0.0, 510.0, 0.0, "on"),
+        NilmEdge(stop, -413.0, 0.0, -415.0, 0.0, "off"),
+    ]
+    signatures = [{"signature_id": "load", "typical_watts": 470.0}]
+    store = FeatureStoreData(nilm_signatures={"mains": signatures})
+    processor = processors.NilmSampleProcessor(
+        nilm_enabled=lambda _config: True,
+        min_delta_w_for_circuit=lambda _circuit_id: 100.0,
+        detectors={},
+        total_events_by_circuit=defaultdict(int),
+        unmatched_edges_by_circuit={"mains": edges},
+        ignored_signatures=set(),
+        known_load_events=lambda *_args: (),
+        observe_topology=lambda *_args: [],
+    )
+    processor.refresh_session_history("mains", store)
+    history = store.nilm_session_history_by_circuit["mains"]
+    (original,) = [s for s in history if s["end"]]
+    assert original["start"] == start.isoformat()
+
+    # Only the first start falls outside the bounded candidate window.
+    edges.extend(
+        NilmEdge(stop + timedelta(seconds=i), 3000.0, 0.0, 3000.0, 0.0, "on")
+        for i in range(1, NILM_SESSION_CANDIDATE_EDGE_MAX_ITEMS)
+    )
+    (replay,) = _nilm_session_history_payloads("mains", edges, signatures, [])
+    assert replay["start"] != original["start"]
+    assert replay["off_edge_id"] == original["off_edge_id"]
+    for _ in range(2):
+        processor.refresh_session_history("mains", store)
+        history = store.nilm_session_history_by_circuit["mains"]
+        assert [s for s in history if s["end"]] == [original]
+
+    # A separate, less attractive stop is still available for the second start.
+    edges.append(NilmEdge(stop + timedelta(minutes=2), -410.0, 0.0, -415.0, 0.0, "off"))
+    processor.refresh_session_history("mains", store)
+    completed = [s for s in store.nilm_session_history_by_circuit["mains"] if s["end"]]
+    assert original in completed
+    assert len({s["off_edge_id"] for s in completed}) == len(completed) == 2
+
+
+def test_nilm_history_rejects_partial_shutoff_replay_before_replacing_review() -> None:
+    from custom_components.circuitsetup_energy_analyzer.processors.nilm_sample import (
+        _merge_nilm_session_history,
+    )
+
+    saved = {
+        "session_id": "first", "on_edge_id": "a", "off_edge_id": "x",
+        "end": "2026-01-01T00:10:00+00:00",
+    }
+    pending = {
+        "session_id": "second", "on_edge_id": "b", "end": None,
+        "assignment_id": "pump",
+    }
+    assignment = {"assignment_id": "pump", "confirmed_session_ids": ["second"]}
+    replay = {
+        **pending, "session_id": "conflict", "off_edge_id": " x ", "end": saved["end"],
+    }
+    merged = _merge_nilm_session_history(
+        [saved, pending], [replay], assignments=[assignment]
+    )
+
+    assert merged == [saved, pending]
+    assert assignment["confirmed_session_ids"] == ["second"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_nilm_history_allows_one_batch_to_repair_both_pairs(reverse: bool) -> None:
+    from custom_components.circuitsetup_energy_analyzer.processors.nilm_sample import (
+        _merge_nilm_session_history,
+    )
+
+    saved = {
+        "session_id": "old", "on_edge_id": "a", "off_edge_id": "x",
+        "end": "2026-01-01T00:10:00+00:00",
+    }
+    updates = [
+        {**saved, "session_id": "new-a", "off_edge_id": "y"},
+        {**saved, "session_id": "new-b", "on_edge_id": "b"},
+    ]
+    if reverse:
+        updates.reverse()
+    merged = _merge_nilm_session_history([saved], updates)
+    assert {s["session_id"] for s in merged} == {"new-a", "new-b"}
+
+
 @pytest.mark.parametrize("existing_off_edge_id", ["off-1", "off-old"])
 def test_nilm_session_history_replaces_stale_closed_edge_pair(
     existing_off_edge_id: str,

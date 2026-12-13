@@ -32,6 +32,7 @@ from .settings_advisor import (
 from .unknown_loads import (
     NILM_SESSION_HISTORY_MAX_ITEMS_PER_CIRCUIT,
     _sanitize_nilm_session_history_ingress,
+    deduplicate_nilm_session_shutoffs,
 )
 from .ux import normalize_nilm_detection_sensitivity, normalize_sensitivity
 
@@ -675,6 +676,12 @@ def feature_store_data_from_dict(raw: Mapping[str, Any] | None) -> FeatureStoreD
         ),
         dashboard_status=_dict_of_jsonable_values(raw.get("dashboard_status", {})),
     )
+    # Repair pre-existing double closures before models consume saved history.
+    for circuit_id, sessions in data.nilm_session_history_by_circuit.items():
+        assignments = data.nilm_appliance_assignments_by_circuit.get(circuit_id, ())
+        data.nilm_session_history_by_circuit[circuit_id] = (
+            deduplicate_nilm_session_shutoffs(sessions, assignments)
+        )
     migrate_nilm_confidence_semantics(
         data.nilm_appliance_assignments_by_circuit,
         data.nilm_signatures,

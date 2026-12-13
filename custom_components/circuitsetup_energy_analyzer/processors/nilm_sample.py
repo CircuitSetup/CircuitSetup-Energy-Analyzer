@@ -69,6 +69,7 @@ from ..unknown_loads import (
     NILM_SESSION_HISTORY_IDENTITY_MAX_ALIASES_PER_COMPONENT,
     NILM_SESSION_HISTORY_IDENTITY_MAX_COMPONENTS,
     NILM_SESSION_HISTORY_MAX_ITEMS_PER_CIRCUIT,
+    NILM_TRACE_ENERGY_SOURCE_RANK,
     NilmSessionHistoryCoverage,
     _nilm_session_history_identity_alias,
     _nilm_session_history_identity_component_closure,
@@ -76,8 +77,10 @@ from ..unknown_loads import (
     _NilmSessionHistoryIdentityComponent,
     _sanitize_nilm_session_history_ingress,
     build_unknown_load_inventory,
+    deduplicate_nilm_session_shutoffs,
     migrate_unknown_load_inventory,
     nilm_session_history_coverage_from_payload,
+    nilm_session_shutoff_id,
     unknown_load_inventory_needs_rebuild,
 )
 from .base import FeatureResult, ProcessingContext, StateUpdate
@@ -1382,6 +1385,11 @@ class NilmSampleProcessor:
             self.unmatched_edges_by_circuit[circuit_id],
             store_data.nilm_signatures.get(circuit_id, []),
             assignments,
+            shutoff_owners={
+                shutoff: _nilm_session_history_text(row.get("on_edge_id")) or ""
+                for row in next_sessions
+                if (shutoff := nilm_session_shutoff_id(row)) is not None
+            },
             power_trace=self._residual_power_trace_by_circuit.get(circuit_id, ()),
             trace_metadata=self._residual_trace_metadata_by_circuit.get(circuit_id),
         )
@@ -1390,6 +1398,10 @@ class NilmSampleProcessor:
                 next_sessions,
                 session_payloads,
                 assignments=assignments,
+            )
+        else:
+            next_sessions = deduplicate_nilm_session_shutoffs(
+                next_sessions, assignments
             )
         next_sessions = _deduplicate_nilm_session_history(next_sessions)
         coverage = _nilm_session_history_coverage(
@@ -4559,6 +4571,7 @@ def _nilm_session_history_payloads(
     signatures: list[dict[str, Any]],
     assignments: Iterable[Any],
     *,
+    shutoff_owners: Mapping[str, str] | None = None,
     power_trace: Iterable[NilmResidualPowerPoint | tuple[datetime, float]] = (),
     trace_metadata: NilmResidualTraceMetadata | None = None,
 ) -> list[dict[str, Any]]:
@@ -4592,6 +4605,7 @@ def _nilm_session_history_payloads(
             edge_list,
             mains_circuit_id=circuit_id,
             signature_specs=matcher_specs,
+            shutoff_owners=shutoff_owners,
             power_trace=power_trace,
             trace_metadata=trace_metadata,
         )
@@ -4705,7 +4719,23 @@ def _merge_nilm_session_history(
             or _nilm_session_history_text(session.get("off_edge_id"))
             not in reserved_close_edges
         }
+    # A partial replay may omit a saved start even inside the window (e.g.
+    # after a signature disappears). Only release its stop if this same batch
+    # replaces that start. Decide before mutating history or review links.
+    updates = list(updates)
+    replayed_starts = {
+        start for update in updates
+        if _nilm_session_history_text(update.get("session_id"))
+        and (start := _nilm_session_history_text(update.get("on_edge_id")))
+    }
+    retained_shutoffs = {
+        shutoff for session in merged.values()
+        if (shutoff := nilm_session_shutoff_id(session)) is not None
+        and _nilm_session_history_text(session.get("on_edge_id")) not in replayed_starts
+    }
     for update in updates:
+        if nilm_session_shutoff_id(update) in retained_shutoffs:
+            continue
         if (
             not str(update.get("assignment_id") or "").strip()
             and _nilm_session_history_text(update.get("off_edge_id"))
@@ -4804,8 +4834,11 @@ def _merge_nilm_session_history(
             on_edge_id=on_edge_id,
         )
         merged[session_id] = payload
+    unique = deduplicate_nilm_session_shutoffs(
+        list(merged.values()), assignments_by_id.values()
+    )
     return sorted(
-        merged.values(),
+        unique,
         key=lambda session: str(session.get("end") or session.get("start") or ""),
         reverse=True,
     )
@@ -4816,14 +4849,6 @@ def _nilm_duration_bound_close_edge(session: Mapping[str, Any]) -> str | None:
     if not isinstance(stored_close, Mapping):
         return None
     return _nilm_session_history_text(stored_close.get("off_edge_id"))
-
-
-_NILM_TRACE_ENERGY_SOURCE_RANK = {
-    "unavailable": 0,
-    "transition_fallback": 1,
-    "residual_trace_partial": 2,
-    "residual_trace_measured": 3,
-}
 
 
 def _nilm_session_history_same_closed_interval(
@@ -4856,8 +4881,8 @@ def _nilm_session_history_prefer_trace_evidence(
     """Keep stronger persisted trace evidence when a later refresh lacks it."""
     existing_source = str(existing.get("energy_source") or "unavailable").casefold()
     update_source = str(update.get("energy_source") or "unavailable").casefold()
-    if _NILM_TRACE_ENERGY_SOURCE_RANK.get(existing_source, 0) <= (
-        _NILM_TRACE_ENERGY_SOURCE_RANK.get(update_source, 0)
+    if NILM_TRACE_ENERGY_SOURCE_RANK.get(existing_source, 0) <= (
+        NILM_TRACE_ENERGY_SOURCE_RANK.get(update_source, 0)
     ):
         return dict(update)
 

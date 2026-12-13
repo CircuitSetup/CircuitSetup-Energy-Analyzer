@@ -7364,16 +7364,17 @@ def test_nilm_workspace_counts_reclassified_edge_pair_once(review: str | None) -
 
 
 @pytest.mark.parametrize(
-    "stored_edges",
+    "stored_edges,shared_shutoff",
     [
-        {"on_edge_id": "other-on"},
-        {"off_edge_id": "other-off"},
-        {"off_edge_id": None},
-        {"off_edge_id": None, "end": None},
+        ({"on_edge_id": "other-on"}, True),
+        ({"on_edge_id": "other-on", "off_edge_id": " off "}, True),
+        ({"off_edge_id": "other-off"}, False),
+        ({"off_edge_id": None}, False),
+        ({"off_edge_id": None, "end": None}, False),
     ],
 )
-def test_nilm_session_merge_requires_both_edges_to_match(
-    stored_edges: dict[str, str | None],
+def test_nilm_session_merge_prefers_saved_shutoff_across_starts(
+    stored_edges: dict[str, str | None], shared_shutoff: bool,
 ) -> None:
     from custom_components.circuitsetup_energy_analyzer.panel_nilm import (
         _merge_nilm_session_payloads,
@@ -7387,7 +7388,7 @@ def test_nilm_session_merge_requires_both_edges_to_match(
     }
     retained = {**generated, "session_id": "saved", **stored_edges}
     merged = _merge_nilm_session_payloads([generated], [retained])
-    assert merged == [generated, retained]
+    assert merged == ([retained] if shared_shutoff else [generated, retained])
 
 
 def test_nilm_workspace_payload_restores_persisted_session_history() -> None:

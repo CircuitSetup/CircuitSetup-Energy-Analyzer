@@ -1390,6 +1390,50 @@ def test_feature_store_round_trips_nilm_label_intervals() -> None:
     assert restored.nilm_label_intervals_by_circuit == {"mains": [interval]}
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_nilm_history_repairs_shared_shutoffs_on_load(reverse: bool) -> None:
+    original = {
+        "session_id": "original", "on_edge_id": "a", "off_edge_id": "x",
+        "start": "2026-01-01T00:00:00+00:00", "end": "2026-01-01T00:20:00+00:00",
+        "pairing_confidence": 0.85,
+    }
+    replay = {
+        **original, "session_id": "replay", "on_edge_id": "b", "off_edge_id": " x ",
+        "start": "2026-01-01T00:15:00+00:00", "pairing_confidence": 0.6,
+    }
+    reviewed = {
+        **replay, "session_id": "reviewed", "on_edge_id": "c", "off_edge_id": "y",
+        "assignment_id": "pump",
+    }
+    stronger = {
+        **original, "session_id": "stronger", "on_edge_id": "d", "off_edge_id": "y",
+        "assignment_id": "pump",
+    }
+    measured = {
+        **replay, "session_id": "measured", "on_edge_id": "e", "off_edge_id": "z",
+        "energy_source": "residual_trace_measured", "measured_energy_kwh": 0.05,
+    }
+    fallback = {
+        **original, "session_id": "fallback", "on_edge_id": "f", "off_edge_id": "z",
+        "energy_source": "transition_fallback", "estimated_energy_kwh": 0.2,
+    }
+    rows = [original, replay, reviewed, stronger, measured, fallback]
+    if reverse:
+        rows.reverse()
+    restored = feature_store_data_from_dict({
+        "nilm_appliance_assignments_by_circuit": {
+            "mains": [{"assignment_id": "pump", "confirmed_session_ids": ["reviewed"]}]
+        },
+        "nilm_session_history_by_circuit": {"mains": rows, "other": [replay]},
+    })
+    history = restored.nilm_session_history_by_circuit
+    assert {s["session_id"] for s in history["mains"]} == {
+        "original", "reviewed", "measured",
+    }
+    assert sum(s.get("measured_energy_kwh", 0) for s in history["mains"]) == 0.05
+    assert [s["session_id"] for s in history["other"]] == ["replay"]
+
+
 def test_feature_store_round_trips_nilm_session_history() -> None:
     now = datetime(2026, 6, 2, 12, 0, tzinfo=UTC)
     session = {
