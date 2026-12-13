@@ -375,6 +375,8 @@ The analyzer retains compact local evidence separately from Home Assistant Recor
 
 Additional caps bound alert history, feedback, suggestions, context samples, and NILM inventories. Recorder history still determines what is available to history graphs and reference imports. Retention does not replace Home Assistant backups or the Energy Dashboard.
 
+To reduce Recorder growth, circuit sensors keep volatile timestamps, sample diagnostics, projections and large evidence previews out of recorded attributes; their live dashboard attributes remain available. Attribute-only detail and billing forecasts publish at most once per minute when source updates arrive. Measured energy, cost and power states, availability and status transitions still publish immediately. A timestamp-only change does not republish an unchanged sensor. Existing Recorder rows are left to your normal retention settings.
+
 ## Troubleshooting
 
 Start with **Setup Health** and Home Assistant **Repairs**. Read the relevant entity's `status_explanation`, source IDs, sample counts, and timestamps before changing thresholds.

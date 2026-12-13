@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from copy import deepcopy
 from dataclasses import asdict, dataclass, is_dataclass, replace
 from functools import partial
+from time import monotonic
 from typing import Any
 from urllib.parse import urlencode
 
@@ -16,6 +18,7 @@ from homeassistant.const import (
     UnitOfEnergy,
     UnitOfPower,
 )
+from homeassistant.core import callback
 
 from .alert_links import DEFAULT_ALERT_EVIDENCE_PATH
 from .appliance_metadata import appliance_icon_for_profile
@@ -2578,8 +2581,61 @@ class EffectiveElectricityRateSensor(CoordinatorEntity, SensorEntity):
         )
 
 
+# Keep live evidence available to dashboards without storing a new copy of
+# volatile samples, projections, or large previews in Recorder on every update.
+# HA combines this declaration at class creation, not entity initialization.
+_SENSOR_UNRECORDED_ATTRIBUTES = frozenset(
+    {
+        "as_of",
+        "current_power_w",
+        "sample_count",
+        "pending_feature_samples",
+        "pending_feature_sample_count",
+        "pending_feature_samples_shown_count",
+        "items",
+        "candidate_loads",
+        "quality_issues",
+        "quality_issues_full",
+        "appliance_health_evidence",
+        "power_quality_evidence",
+        "electrical_status_explanation",
+        "metric_status_explanation",
+        "leg_status_explanation",
+        "signatures",
+        "unknown_loads",
+        "suggestions",
+        "recommendations",
+        "explanations",
+        "summary_explanation",
+        "status_explanation",
+        "energy_usage_explanation",
+        "billing_cycle_explanation",
+        "contextual_expected_range",
+        "contextual_baseline_median_kwh",
+        "contextual_baseline_median_cost",
+        "contextual_baseline_confidence",
+        "billing_cycle_forecast_kwh",
+        "cost_cycle_forecast",
+        "projected_cycle_cost",
+        "projected_cycle_kwh",
+        "daily_energy_usage_kwh",
+        "energy_usage_share_percent",
+        "billing_cycle_usage_kwh",
+        "cost_cycle",
+        "daily_usage_kwh",
+        "daily_usage_share_percent",
+        "baseline_total_kwh",
+        "baseline_day_count",
+    }
+)
+_SENSOR_DETAIL_INTERVAL_SECONDS = 60.0
+_PROJECTION_SENSOR_KEYS = frozenset({"billing_cycle_forecast", "cost_cycle_forecast"})
+
+
 class CircuitAnalyzerSensor(CircuitAnalyzerEntity, SensorEntity):
     """Sensor exposing one analyzed value for a configured circuit."""
+
+    _unrecorded_attributes = _SENSOR_UNRECORDED_ATTRIBUTES
 
     def __init__(
         self,
@@ -2595,10 +2651,13 @@ class CircuitAnalyzerSensor(CircuitAnalyzerEntity, SensorEntity):
             circuit=circuit,
             key=description.key,
         )
+        self._published_snapshot: tuple[Any, ...] | None = None
+        self._published_at = 0.0
         self.entity_description = description
         self._attributes_fn = description.attributes_fn
         if self._attributes_fn in (
-            health_summary_attributes, energy_summary_attributes
+            health_summary_attributes,
+            energy_summary_attributes,
         ):
             self._attributes_fn = partial(self._attributes_fn, entry_id=entry_id)
         self._attr_suggested_object_id = _LEGACY_SENSOR_OBJECT_ID_SUFFIXES.get(
@@ -2624,6 +2683,62 @@ class CircuitAnalyzerSensor(CircuitAnalyzerEntity, SensorEntity):
         )
         self._attr_native_unit_of_measurement = description.native_unit_of_measurement
         self._attr_state_class = description.state_class
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Publish values/transitions now and coalesce attribute-only evidence."""
+        value = self.native_value
+        attributes = dict(self.extra_state_attributes or {})
+        # A timestamp alone is not a new observation for an unchanged sensor.
+        attributes.pop("as_of", None)
+        transitions = {
+            key: item
+            for key, item in attributes.items()
+            if key.endswith("status")
+            or key
+            in {
+                "active_alert_count",
+                "readiness",
+                "data_quality_problem",
+                "hvac_association_revision",
+                "power_quality_alert_confirmed",
+                "status_reason",
+                "status_label",
+                "learning",
+                "alert_confirmed",
+                "maintenance_active",
+                "is_running",
+                "operating_state",
+                "operating_stable_state",
+                "date",
+                "cycle_start",
+                "cycle_end",
+                "active_rate_name",
+                "current_rate_per_kwh",
+            }
+        }
+        snapshot = (self.available, value, transitions, attributes)
+        previous = self._published_snapshot
+        now = monotonic()
+        if previous is not None:
+            if snapshot == previous:
+                return
+            transition_changed = (
+                snapshot[0] != previous[0] or transitions != previous[2]
+            )
+            value_changed = value != previous[1]
+            immediate_value = (
+                value_changed
+                and self.entity_description.key not in _PROJECTION_SENSOR_KEYS
+            )
+            if not (transition_changed or immediate_value) and (
+                now - self._published_at < _SENSOR_DETAIL_INTERVAL_SECONDS
+            ):
+                return
+        # Evidence mappings can be mutated in place by subsequent source samples.
+        self._published_snapshot = deepcopy(snapshot)
+        self._published_at = now
+        self.async_write_ha_state()
 
     @property
     def icon(self) -> str | None:
