@@ -2497,6 +2497,25 @@ class _FakeDashboardsCollection:
                 await dashboard_store.async_delete()
 
 
+def _hass_with_dashboard_api(
+    lovelace_data: SimpleNamespace, collection: _FakeDashboardsCollection
+) -> SimpleNamespace:
+    class DashboardApi:
+        storage_collection = collection
+
+        def ws_list_item(self) -> None:
+            """The registered list handler is bound to the collection API."""
+
+    return SimpleNamespace(
+        data={
+            "lovelace": lovelace_data,
+            "websocket_api": {
+                "lovelace/dashboards/list": (DashboardApi().ws_list_item, None)
+            },
+        }
+    )
+
+
 class _FakeLovelaceStorage:
     def __init__(
         self,
@@ -2718,11 +2737,8 @@ async def test_lovelace_dashboard_save_registers_graph_card_resource() -> None:
     }
 
     saved = await dashboard_storage._async_save_lovelace_dashboard_config(
-        SimpleNamespace(),
         lovelace_data,
-        {"url_path": DASHBOARD_URL_PATH},
         config,
-        update=False,
     )
 
     assert saved is True
@@ -2760,11 +2776,8 @@ async def test_lovelace_dashboard_save_updates_graph_card_resource_version() -> 
     }
 
     saved = await dashboard_storage._async_save_lovelace_dashboard_config(
-        SimpleNamespace(),
         lovelace_data,
-        {"url_path": DASHBOARD_URL_PATH},
         config,
-        update=True,
     )
 
     assert saved is True
@@ -2806,11 +2819,8 @@ async def test_lovelace_dashboard_strips_custom_cards_without_writable_resource(
     }
 
     saved = await dashboard_storage._async_save_lovelace_dashboard_config(
-        SimpleNamespace(),
         lovelace_data,
-        {"url_path": DASHBOARD_URL_PATH},
         config,
-        update=True,
     )
 
     assert saved is True
@@ -2969,9 +2979,7 @@ async def test_coordinator_reads_attribute_shaped_lovelace_data() -> None:
 
 
 @pytest.mark.asyncio
-async def test_coordinator_creates_dashboard_from_current_lovelace_data(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_coordinator_creates_dashboard_from_current_lovelace_data() -> None:
     from custom_components.circuitsetup_energy_analyzer.coordinator import (
         EnergyAnalyzerCoordinator,
     )
@@ -2984,17 +2992,7 @@ async def test_coordinator_creates_dashboard_from_current_lovelace_data(
     )
     collection.dashboard_stores = lovelace_data.dashboards
 
-    async def load_collection(hass: object, data: object) -> object:
-        assert data is lovelace_data
-        return collection
-
-    monkeypatch.setattr(
-        dashboard_storage,
-        "_async_load_lovelace_dashboards_collection",
-        load_collection,
-        raising=False,
-    )
-    hass = SimpleNamespace(data={"lovelace": lovelace_data})
+    hass = _hass_with_dashboard_api(lovelace_data, collection)
     coordinator = EnergyAnalyzerCoordinator(
         hass,
         entry_data={"circuits": _circuit_dicts()},
@@ -3019,9 +3017,7 @@ async def test_coordinator_creates_dashboard_from_current_lovelace_data(
 
 
 @pytest.mark.asyncio
-async def test_coordinator_handles_sync_lovelace_dashboard_items(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_coordinator_handles_sync_lovelace_dashboard_items() -> None:
     from custom_components.circuitsetup_energy_analyzer.coordinator import (
         EnergyAnalyzerCoordinator,
     )
@@ -3034,17 +3030,7 @@ async def test_coordinator_handles_sync_lovelace_dashboard_items(
     )
     collection.dashboard_stores = lovelace_data.dashboards
 
-    async def load_collection(hass: object, data: object) -> object:
-        assert data is lovelace_data
-        return collection
-
-    monkeypatch.setattr(
-        dashboard_storage,
-        "_async_load_lovelace_dashboards_collection",
-        load_collection,
-        raising=False,
-    )
-    hass = SimpleNamespace(data={"lovelace": lovelace_data})
+    hass = _hass_with_dashboard_api(lovelace_data, collection)
     coordinator = EnergyAnalyzerCoordinator(
         hass,
         entry_data={"circuits": _circuit_dicts()},
@@ -3230,9 +3216,7 @@ async def test_coordinator_does_not_remove_yaml_dashboard_as_orphan() -> None:
 
 
 @pytest.mark.asyncio
-async def test_coordinator_removes_live_dashboard_after_loading_fresh_collection(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_coordinator_removes_live_dashboard_via_registered_collection() -> None:
     from custom_components.circuitsetup_energy_analyzer.coordinator import (
         EnergyAnalyzerCoordinator,
     )
@@ -3247,17 +3231,7 @@ async def test_coordinator_removes_live_dashboard_after_loading_fresh_collection
         yaml_dashboards={},
     )
 
-    async def load_collection(hass: object, data: object) -> object:
-        assert data is lovelace_data
-        return collection
-
-    monkeypatch.setattr(
-        dashboard_storage,
-        "_async_load_lovelace_dashboards_collection",
-        load_collection,
-        raising=False,
-    )
-    hass = SimpleNamespace(data={"lovelace": lovelace_data})
+    hass = _hass_with_dashboard_api(lovelace_data, collection)
     coordinator = EnergyAnalyzerCoordinator(
         hass,
         entry_data={"circuits": _circuit_dicts()},
@@ -3276,13 +3250,16 @@ async def test_coordinator_removes_live_dashboard_after_loading_fresh_collection
 
 
 @pytest.mark.asyncio
-async def test_coordinator_records_reason_when_lovelace_collection_is_missing() -> None:
+@pytest.mark.parametrize("data", [{}, {"lovelace": SimpleNamespace(dashboards={})}])
+async def test_coordinator_records_reason_when_lovelace_collection_is_missing(
+    data: dict[str, object],
+) -> None:
     from custom_components.circuitsetup_energy_analyzer.coordinator import (
         EnergyAnalyzerCoordinator,
     )
 
     coordinator = EnergyAnalyzerCoordinator(
-        SimpleNamespace(data={}),
+        SimpleNamespace(data=data),
         entry_data={"circuits": _circuit_dicts()},
         options={"dashboard_layout": DASHBOARD_LAYOUT_STANDARD},
     )

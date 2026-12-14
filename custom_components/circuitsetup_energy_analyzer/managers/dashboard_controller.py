@@ -122,16 +122,11 @@ class DashboardController:
     ) -> tuple[str, str | None]:
         """Create or update the backing Lovelace dashboard storage item."""
         lovelace_data = _lovelace_data_from_hass(self._coordinator.hass)
-        collection = _lovelace_dashboard_item_value(
-            lovelace_data,
-            "dashboards_collection",
+        collection = _lovelace_dashboards_collection(
+            self._coordinator.hass, lovelace_data
         )
-        if collection is None and _lovelace_dashboards(lovelace_data) is not None:
-            collection = await _async_load_lovelace_dashboards_collection(
-                self._coordinator.hass,
-                lovelace_data,
-            )
-        if collection is None:
+        dashboards = _lovelace_dashboards(lovelace_data)
+        if collection is None or dashboards is None:
             return "unavailable", "lovelace_dashboard_collection_unavailable"
 
         items_method = getattr(collection, "async_items", None)
@@ -145,81 +140,54 @@ class DashboardController:
         dashboard_config[_DASHBOARD_OWNER_KEY] = self._coordinator.entry_id
         storage_payload = _lovelace_dashboard_storage_payload(payload)
         existing = next(
-            (
-                item
-                for item in items
-                if _lovelace_dashboard_matches(item, payload)
-            ),
+            (item for item in items if _lovelace_dashboard_matches(item, payload)),
             None,
         )
-        runtime_only = existing is None
-        if existing is None:
-            existing = _runtime_lovelace_dashboard(lovelace_data, payload)
-        if existing is not None:
+        if existing is not None or DASHBOARD_URL_PATH in dashboards:
             if not await _async_lovelace_dashboard_is_owned(
                 lovelace_data, self._coordinator.entry_id
             ):
                 return "unavailable", "dashboard_not_owned"
-            if not runtime_only and not callable(update_method):
-                return "unavailable", "dashboard_update_unavailable"
-            item_id = _lovelace_dashboard_item_id(existing, payload)
-            allowed_update_keys = {
-                "icon",
-                "require_admin",
-                "show_in_sidebar",
-                "title",
-            }
-            update_payload = {
-                key: value
-                for key, value in storage_payload.items()
-                if key in allowed_update_keys
-            }
-            updated_item = None
-            if not runtime_only:
-                updated_item = await _async_lovelace_method_result(
+            if existing is not None:
+                if not callable(update_method):
+                    return "unavailable", "dashboard_update_unavailable"
+                item_id = _lovelace_dashboard_item_id(existing, payload)
+                update_payload = {
+                    key: storage_payload[key]
+                    for key in ("icon", "require_admin", "show_in_sidebar", "title")
+                    if key in storage_payload
+                }
+                await _async_lovelace_method_result(
                     update_method(item_id, update_payload)
                 )
-            item = {
-                **_lovelace_dashboard_item_mapping(existing),
-                **(dict(updated_item) if isinstance(updated_item, Mapping) else {}),
-                **update_payload,
-            }
-            if not await _async_save_lovelace_dashboard_config(
-                self._coordinator.hass,
-                lovelace_data,
-                item,
-                dashboard_config,
-                update=True,
-            ):
-                return "unavailable", "dashboard_config_save_unavailable"
-            return "updated", None
+            action = "updated"
+        else:
+            await _async_lovelace_method_result(create_method(storage_payload))
+            action = "created"
 
-        created_item = await _async_lovelace_method_result(
-            create_method(dict(storage_payload))
-        )
-        item = created_item if isinstance(created_item, Mapping) else storage_payload
+        # The collection's listener registers the panel and its storage object.
         if not await _async_save_lovelace_dashboard_config(
-            self._coordinator.hass,
-            lovelace_data,
-            item,
-            dashboard_config,
-            update=False,
+            lovelace_data, dashboard_config
         ):
             return "unavailable", "dashboard_config_save_unavailable"
-        return "created", None
+        return action, None
+
+    @property
+    def dashboard_present(self) -> bool:
+        """Check the live dashboard list even after a successful earlier request."""
+        dashboards = _lovelace_dashboards(
+            _lovelace_data_from_hass(self._coordinator.hass)
+        )
+        return dashboards is not None and DASHBOARD_URL_PATH in dashboards
 
     async def async_remove_lovelace_dashboard(self) -> tuple[str, str | None]:
         """Remove the backing Lovelace dashboard storage item."""
         lovelace_data = _lovelace_data_from_hass(self._coordinator.hass)
-        collection = _lovelace_dashboard_item_value(
-            lovelace_data,
-            "dashboards_collection",
+        collection = _lovelace_dashboards_collection(
+            self._coordinator.hass, lovelace_data
         )
-        if collection is None and _lovelace_dashboards(lovelace_data) is not None:
-            collection = await _async_load_lovelace_dashboards_collection(
-                self._coordinator.hass,
-                lovelace_data,
-            )
+        if collection is None:
+            return "unavailable", "lovelace_dashboard_collection_unavailable"
 
         payload = {"url_path": DASHBOARD_URL_PATH}
         dashboards = _lovelace_dashboards(lovelace_data)
@@ -228,50 +196,30 @@ class DashboardController:
                 lovelace_data, self._coordinator.entry_id
             ):
                 return "unavailable", "dashboard_not_owned"
-        if collection is not None:
-            items_method = getattr(collection, "async_items", None)
-            delete_method = getattr(collection, "async_delete_item", None)
-            if not callable(items_method) or not callable(delete_method):
-                return "unavailable", "lovelace_dashboard_delete_unavailable"
+        items_method = getattr(collection, "async_items", None)
+        delete_method = getattr(collection, "async_delete_item", None)
+        if not callable(items_method) or not callable(delete_method):
+            return "unavailable", "lovelace_dashboard_delete_unavailable"
 
-            items = await _async_lovelace_method_result(items_method())
-            existing = next(
-                (
-                    item
-                    for item in items
-                    if _lovelace_dashboard_matches(item, payload)
-                ),
-                None,
-            )
-            if existing is None:
-                if await _async_delete_lovelace_dashboard_config(
-                    self._coordinator.hass,
-                    lovelace_data,
-                    DASHBOARD_URL_PATH,
-                ):
-                    return "deleted", None
-                return "missing", None
-
+        items = await _async_lovelace_method_result(items_method())
+        existing = next(
+            (item for item in items if _lovelace_dashboard_matches(item, payload)),
+            None,
+        )
+        if existing is not None:
             if dashboards is None or DASHBOARD_URL_PATH not in dashboards:
                 return "unavailable", "dashboard_not_owned"
             item_id = _lovelace_dashboard_item_id(existing, payload)
             if not item_id:
                 return "unavailable", "lovelace_dashboard_delete_unavailable"
             await _async_lovelace_method_result(delete_method(item_id))
-            await _async_delete_lovelace_dashboard_config(
-                self._coordinator.hass,
-                lovelace_data,
-                DASHBOARD_URL_PATH,
-            )
-            return "deleted", None
 
-        if await _async_delete_lovelace_dashboard_config(
+        removed = await _async_delete_lovelace_dashboard_config(
             self._coordinator.hass,
             lovelace_data,
             DASHBOARD_URL_PATH,
-        ):
-            return "deleted", None
-        return "missing", None
+        )
+        return ("deleted" if existing is not None or removed else "missing"), None
 
 
 def _configured_mains_voltage_entities(coordinator: Any) -> tuple[str, ...]:
@@ -283,9 +231,10 @@ def _configured_mains_voltage_entities(coordinator: Any) -> tuple[str, ...]:
     for circuit in getattr(coordinator, "circuit_configs", ()) or ():
         mode = getattr(circuit, "mode", "")
         profile = getattr(circuit, "appliance_profile", "")
-        if str(getattr(mode, "value", mode)) != "mains_nilm" and str(
-            getattr(profile, "value", profile)
-        ) != "mains_nilm":
+        if (
+            str(getattr(mode, "value", mode)) != "mains_nilm"
+            and str(getattr(profile, "value", profile)) != "mains_nilm"
+        ):
             continue
         for sensor in getattr(circuit, "sensors", ()) or ():
             entity_id = str(getattr(sensor, "entity_id", "") or "").strip()
@@ -309,23 +258,6 @@ def _lovelace_dashboard_matches(item: Any, payload: Mapping[str, Any]) -> bool:
     )
 
 
-def _runtime_lovelace_dashboard(
-    lovelace_data: Any,
-    payload: Mapping[str, Any],
-) -> Mapping[str, Any] | None:
-    target = _normalize_lovelace_path(payload.get("url_path"))
-    dashboards = _lovelace_dashboards(lovelace_data)
-    if not target or dashboards is None:
-        return None
-    dashboard = dashboards.get(target)
-    if dashboard is None:
-        return None
-    config = _lovelace_dashboard_item_value(dashboard, "config")
-    if isinstance(config, Mapping):
-        return config
-    return {"id": target, "url_path": target}
-
-
 def _lovelace_data_from_hass(hass: Any) -> Any:
     hass_data = getattr(hass, "data", {})
     if isinstance(hass_data, Mapping):
@@ -333,21 +265,24 @@ def _lovelace_data_from_hass(hass: Any) -> Any:
     return getattr(hass_data, "lovelace", {})
 
 
-async def _async_load_lovelace_dashboards_collection(
-    hass: Any,
-    lovelace_data: Any,
-) -> Any | None:
-    del lovelace_data
-    try:
-        from homeassistant.components.lovelace import dashboard as lovelace_dashboard
-    except ImportError:
-        return None
+def _lovelace_dashboards_collection(hass: Any, lovelace_data: Any) -> Any | None:
+    """Use the same dashboard collection that handles Home Assistant UI edits."""
+    collection = _lovelace_dashboard_item_value(lovelace_data, "dashboards_collection")
+    if collection is not None:
+        return collection
 
-    collection = lovelace_dashboard.DashboardsCollection(hass)
-    async_load = getattr(collection, "async_load", None)
-    if callable(async_load):
-        await _async_lovelace_method_result(async_load())
-    return collection
+    # Newer HA keeps the live collection on the registered list handler. A new
+    # DashboardsCollection would have separate items, listeners and delayed writes.
+    handlers = _lovelace_dashboard_item_value(
+        getattr(hass, "data", None), "websocket_api"
+    )
+    if not isinstance(handlers, Mapping):
+        return None
+    command = handlers.get("lovelace/dashboards/list")
+    if not isinstance(command, tuple) or not command:
+        return None
+    api = getattr(command[0], "__self__", None)
+    return getattr(api, "storage_collection", None)
 
 
 def _lovelace_dashboards(lovelace_data: Any) -> MutableMapping[Any, Any] | None:
@@ -355,9 +290,7 @@ def _lovelace_dashboards(lovelace_data: Any) -> MutableMapping[Any, Any] | None:
     return dashboards if isinstance(dashboards, MutableMapping) else None
 
 
-async def _async_lovelace_dashboard_is_owned(
-    lovelace_data: Any, entry_id: str
-) -> bool:
+async def _async_lovelace_dashboard_is_owned(lovelace_data: Any, entry_id: str) -> bool:
     dashboards = _lovelace_dashboards(lovelace_data)
     store = dashboards.get(DASHBOARD_URL_PATH) if dashboards is not None else None
     load = getattr(store, "async_load", None)
@@ -382,45 +315,23 @@ def _lovelace_dashboard_config(payload: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def _async_save_lovelace_dashboard_config(
-    hass: Any,
     lovelace_data: Any,
-    item: Mapping[str, Any],
     config: Mapping[str, Any],
-    *,
-    update: bool,
 ) -> bool:
     dashboards = _lovelace_dashboards(lovelace_data)
-    if dashboards is None:
-        return False
-
-    url_path = _normalize_lovelace_path(
-        _lovelace_dashboard_item_value(item, "url_path")
+    dashboard_store = (
+        dashboards.get(DASHBOARD_URL_PATH) if dashboards is not None else None
     )
-    if not url_path:
-        return False
-
-    dashboard_store = dashboards.get(url_path)
-    if dashboard_store is None:
-        dashboard_store = _new_lovelace_storage(hass, item)
-        if dashboard_store is None:
-            return False
-        dashboards[url_path] = dashboard_store
-
-    if hasattr(dashboard_store, "config"):
-        dashboard_store.config = dict(item)
-
     save = getattr(dashboard_store, "async_save", None)
     if not callable(save):
         return False
     save_config = dict(config)
-    if (
-        dashboard_includes_nilm_graph_card(save_config)
-        and not await _async_ensure_lovelace_dashboard_graph_resource(lovelace_data)
-    ):
+    if dashboard_includes_nilm_graph_card(
+        save_config
+    ) and not await _async_ensure_lovelace_dashboard_graph_resource(lovelace_data):
         for card_type in DASHBOARD_CUSTOM_CARD_TYPES:
             save_config = _lovelace_config_without_card_type(save_config, card_type)
     await _async_lovelace_method_result(save(save_config))
-    _register_lovelace_dashboard_panel(hass, item, update=update)
     return True
 
 
@@ -584,66 +495,6 @@ async def _async_lovelace_method_result(result: Any) -> Any:
     return result
 
 
-def _new_lovelace_storage(hass: Any, item: Mapping[str, Any]) -> Any | None:
-    try:
-        from homeassistant.components.lovelace import dashboard as lovelace_dashboard
-    except ImportError:
-        return None
-    return lovelace_dashboard.LovelaceStorage(hass, dict(item))
-
-
-def _register_lovelace_dashboard_panel(
-    hass: Any,
-    item: Mapping[str, Any],
-    *,
-    update: bool,
-) -> None:
-    try:
-        from homeassistant.components import frontend
-        from homeassistant.components.lovelace.const import (
-            CONF_ICON,
-            CONF_REQUIRE_ADMIN,
-            CONF_SHOW_IN_SIDEBAR,
-            CONF_TITLE,
-            CONF_URL_PATH,
-            DEFAULT_ICON,
-            MODE_STORAGE,
-        )
-        from homeassistant.components.lovelace.const import (
-            DOMAIN as LOVELACE_DOMAIN,
-        )
-    except ImportError:
-        return
-
-    try:
-        panel_kwargs = {
-            "frontend_url_path": item.get(CONF_URL_PATH),
-            "require_admin": item[CONF_REQUIRE_ADMIN],
-            "show_in_sidebar": item[CONF_SHOW_IN_SIDEBAR],
-            "sidebar_title": item[CONF_TITLE],
-            "sidebar_icon": item.get(CONF_ICON, DEFAULT_ICON),
-            "config": {"mode": MODE_STORAGE},
-            "update": update,
-        }
-        try:
-            frontend.async_register_built_in_panel(
-                hass,
-                LOVELACE_DOMAIN,
-                **panel_kwargs,
-            )
-        except TypeError as err:
-            if "show_in_sidebar" not in str(err):
-                raise
-            panel_kwargs.pop("show_in_sidebar", None)
-            frontend.async_register_built_in_panel(
-                hass,
-                LOVELACE_DOMAIN,
-                **panel_kwargs,
-            )
-    except (AttributeError, KeyError, ValueError):
-        return
-
-
 def _lovelace_dashboard_item_id(
     item: Any,
     payload: Mapping[str, Any],
@@ -654,16 +505,6 @@ def _lovelace_dashboard_item_id(
         or payload.get("url_path")
         or ""
     )
-
-
-def _lovelace_dashboard_item_mapping(item: Any) -> dict[str, Any]:
-    if isinstance(item, Mapping):
-        return dict(item)
-    return {
-        key: value
-        for key in ("id", "url_path", "mode", "title", "icon", "show_in_sidebar")
-        if (value := getattr(item, key, None)) is not None
-    }
 
 
 def _lovelace_dashboard_item_value(item: Any, key: str) -> Any:
