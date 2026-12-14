@@ -5266,6 +5266,8 @@ test("historical dashboard keeps live summary and house status current", async (
           setup_health_entity: "sensor.setup_health",
           primary_mains: {
             power_entities: ["sensor.mains_power"],
+            monitored_coverage_entity: "sensor.coverage",
+            nilm_signature_count_entity: "sensor.signatures",
           },
         },
       },
@@ -5273,6 +5275,8 @@ test("historical dashboard keeps live summary and house status current", async (
     {
       "sensor.billing_cost": { state: "42.10", attributes: { unit_of_measurement: "USD" } },
       "sensor.mains_power": { state: "100", attributes: { unit_of_measurement: "W" } },
+      "sensor.coverage": { state: "78", attributes: { unit_of_measurement: "%" } },
+      "sensor.signatures": { state: "4", attributes: {} },
       "sensor.setup_health": { state: "Ready", attributes: {} },
     },
   );
@@ -5281,6 +5285,9 @@ test("historical dashboard keeps live summary and house status current", async (
   await expect(summary).toContainText("$42.10");
   await expect(house).not.toContainText("House power:");
   await expect(house).toContainText("Ready");
+  await expect(house.locator(".metric", { hasText: "Known load coverage" })).toContainText("78");
+  await expect(house.locator(".metric", { hasText: "Detected signatures" })).toContainText("4");
+  await expect(house).not.toContainText("Unavailable");
 
   await page.evaluate(() => {
     window.dispatchEvent(new CustomEvent("circuitsetup-dashboard-range-changed", {

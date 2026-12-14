@@ -192,14 +192,35 @@ views:
     title: Insights
     path: insights
     icon: mdi:lightbulb-on-outline
-    max_columns: 4
+    max_columns: 3
     sections:
       - type: grid
-        column_span: 4
+        column_span: 1
+        cards:
+          - type: custom:circuitsetup-energy-analyzer-summary
+            grid_options:
+              columns: 12
+            today_summary: true
+            api_path: circuitsetup_energy_analyzer/appliance_insights
+          - type: custom:circuitsetup-energy-analyzer-summary
+            grid_options:
+              columns: 12
+            title: Billing Cycle
+            entities:
+              - entity: sensor.mains_cost_today
+                name: Cost today
+              - entity: sensor.mains_cost_cycle
+                name: Cost this cycle
+              - entity: sensor.mains_cost_cycle_forecast
+                name: Projected cost
+              - entity: sensor.mains_billing_cycle_usage
+                name: Energy this cycle
+      - type: grid
+        column_span: 1
         cards:
           - type: custom:circuitsetup-energy-analyzer-house-flow
             grid_options:
-              columns: 16
+              columns: 12
             mode: mains
             title: Mains and NILM
             primary_mains:
@@ -215,20 +236,24 @@ views:
               solar_surplus_power_entity: sensor.mains_solar_surplus_power
           - type: button
             grid_options:
-              columns: 16
+              columns: 12
             name: Review NILM Assignments
             icon: mdi:playlist-check
+            icon_height: 24px
             tap_action:
               action: navigate
               navigation_path: /circuitsetup-energy-analyzer-evidence?nilm_workspace=1&circuit_id=mains
+      - type: grid
+        column_span: 1
+        cards:
           - type: custom:circuitsetup-energy-analyzer-summary
             grid_options:
-              columns: 16
-            title: Billing Cycle
-            entities:
-              - entity: sensor.mains_billing_cycle_usage
-                name: Usage
-              - entity: sensor.mains_cost_cycle
-                name: Cost so far
-              - entity: sensor.mains_cost_cycle_forecast
-                name: Projected cost
+              columns: 12
+            title: Appliance details
+            links:
+              - name: HVAC
+                path: /circuitsetup-energy-analyzer-evidence?appliance_detail=1&circuit_id=hvac
+              - name: Refrigerator
+                path: /circuitsetup-energy-analyzer-evidence?appliance_detail=1&circuit_id=refrigerator
+              - name: Washer
+                path: /circuitsetup-energy-analyzer-evidence?appliance_detail=1&circuit_id=washer

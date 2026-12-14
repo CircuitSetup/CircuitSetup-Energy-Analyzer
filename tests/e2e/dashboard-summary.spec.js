@@ -36,7 +36,7 @@ test('today summary stays measured and scoped when historical graphs are selecte
   await expect(card.getByRole('link',{name:'Dryer'})).toHaveAttribute('href',/entry_id=meter-a&circuit_id=dryer/);
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('circuitsetup-dashboard-range-changed',{detail:{start:Date.parse('2026-01-01'),end:Date.parse('2026-01-02')}})));
   await expect(card.getByText('12 kWh',{exact:true})).toBeVisible();
-  await expect(card.getByText('Today so far. Graph date selections do not change this summary.')).toBeVisible();
+  await expect(card.getByText('Since midnight, excluding estimated loads.')).toBeVisible();
   expect(await page.evaluate(()=>window.__apiCalls.filter(call=>call.apiPath.includes('view=summary')).map(call=>call.apiPath))).toEqual(['circuitsetup_energy_analyzer/appliance_insights?view=summary&entry_id=meter-a']);
 });
 

@@ -359,6 +359,8 @@ def _contextual_daily_energy_comparison(
 
     if selected is None:
         return {
+            # Today's measured total has a time even while normal use is learning.
+            "as_of": as_ha_local(context.now, context.time_zone).isoformat(),
             "comparison_basis": "rolling",
             "baseline_fallback_level": "not_enough_data",
             "global_baseline_used": True,
