@@ -2187,7 +2187,9 @@
       "advanced_circuit_removed": "This circuit is no longer configured. Select a current circuit.",
       "invalid_thermostat_temperature_sensor_entity": "Choose one of the configured indoor temperature sensors, or leave the field blank.",
       "dashboard_layout_requires_higher_entity_detail": "The selected dashboard layout needs a higher Entity Detail Level. Choose a simpler layout, or check Match Entity Detail Level To Layout.",
-      "dashboard_creation_unavailable": "Home Assistant did not make the dashboard collection available. Reload Home Assistant or open Lovelace once, then try again.",
+      "dashboard_analyzer_unavailable": "The analyzer is not ready. Wait for the integration to load, then try again.",
+      "dashboard_not_owned": "Another dashboard already uses /circuitsetup-energy-analyzer. To protect its contents, the analyzer left it unchanged. Check which dashboard uses that address in Settings > Dashboards.",
+      "dashboard_creation_unavailable": "Home Assistant could not save the dashboard. Check Settings > Dashboards and try again.",
       "dashboard_removal_unavailable": "Home Assistant did not make the dashboard collection available for dashboard removal. Reload Home Assistant or open Lovelace once, then try again.",
       "mixed_dual_phase_not_supported": "Shared dual-phase analysis is not supported."
     }
@@ -2828,8 +2830,8 @@
         "solar_flow": "Solar Flow",
         "solar_surplus": "Solar Surplus",
         "utility_status": "Utility Status",
-        "billing_usage": "Billing cycle usage",
-        "cost_so_far": "Cost so far",
+        "billing_usage": "Energy this cycle",
+        "cost_so_far": "Cost this cycle",
         "projected_cost": "Projected cost",
         "known_load_coverage": "Known Load Coverage",
         "total_monitored_power": "Total Monitored Power",
@@ -2878,7 +2880,7 @@
       },
       "live_cards": {
         "today_measured_summary": "Today's measured summary",
-        "summary_today_only": "Today so far. Graph date selections do not change this summary.",
+        "summary_today_only": "Since midnight, excluding estimated loads.",
         "whole_home_measured": "Whole-home measured energy",
         "monitored_circuits": "Monitored circuits only",
         "normal_energy_now": "Normal by now — {energy}",
@@ -2908,6 +2910,7 @@
         "known_load_coverage": "Known load coverage",
         "additional_mains": "Additional mains channels",
         "unknown_loads": "Unknown loads",
+        "signatures": "Detected signatures",
         "solar_flow": "Solar flow",
         "solar_surplus": "Solar surplus",
         "utility_comparison": "Utility comparison",
@@ -2990,9 +2993,7 @@
         "missing": "Missing entities: {labels}\nNext step: reload the integration or review Entity Detail Level."
       },
       "expert": {
-        "heading": "Detail links",
-        "description": "Open an appliance detail page for history, comparisons, analyzer findings, and available actions.",
-        "link_label": "{name} details"
+        "heading": "Appliance details"
       }
     },
     "panel": {

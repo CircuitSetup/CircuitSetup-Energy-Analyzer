@@ -2665,8 +2665,9 @@ async def test_options_flow_creates_recommended_dashboard(
         async def async_set_dashboard_layout(self, layout: str) -> None:
             self.calls.append(("async_set_dashboard_layout", (layout,)))
 
-        async def async_create_dashboard(self) -> None:
+        async def async_create_dashboard(self) -> dict[str, str]:
             self.calls.append(("async_create_dashboard", ()))
+            return {"action": "created"}
 
     coordinator = Coordinator()
     monkeypatch.setattr(config_flow, "ha_selector", lambda config: config)
@@ -2710,8 +2711,56 @@ async def test_options_flow_creates_recommended_dashboard(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("loaded", [False, True])
+async def test_dashboard_options_stay_open_without_a_dashboard_action(
+    loaded: bool,
+) -> None:
+    from custom_components.circuitsetup_energy_analyzer.config_flow import (
+        CircuitSetupEnergyAnalyzerOptionsFlow,
+    )
+
+    entry = SimpleNamespace(entry_id="entry-1", data={}, options={})
+    flow = CircuitSetupEnergyAnalyzerOptionsFlow(entry)
+    entries = {entry.entry_id: SimpleNamespace()} if loaded else {}
+    flow.hass = SimpleNamespace(data={DOMAIN: entries})
+
+    result = await flow.async_step_dashboard(
+        {
+            CONF_DASHBOARD_LAYOUT: DASHBOARD_LAYOUT_EXPERT,
+            "apply_entity_detail_profile": True,
+        }
+    )
+
+    assert result["type"] == "form"
+    assert result["step_id"] == "dashboard"
+    assert result["errors"] == {"base": "dashboard_analyzer_unavailable"}
+    assert _schema_default(result["data_schema"], CONF_DASHBOARD_LAYOUT) == "expert"
+    assert _schema_default(result["data_schema"], "apply_entity_detail_profile") is True
+    assert entry.options == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response", "error"),
+    [
+        (
+            {
+                "action": "unavailable",
+                "reason": "lovelace_dashboard_collection_unavailable",
+            },
+            "dashboard_creation_unavailable",
+        ),
+        (
+            {"action": "unavailable", "reason": "dashboard_not_owned"},
+            "dashboard_not_owned",
+        ),
+        (None, "dashboard_creation_unavailable"),
+    ],
+)
 async def test_options_flow_reports_dashboard_creation_failure(
     monkeypatch: pytest.MonkeyPatch,
+    response: dict[str, str] | None,
+    error: str,
 ) -> None:
     import custom_components.circuitsetup_energy_analyzer.config_flow as config_flow
     from custom_components.circuitsetup_energy_analyzer.config_flow import (
@@ -2725,12 +2774,9 @@ async def test_options_flow_reports_dashboard_creation_failure(
         async def async_set_dashboard_layout(self, layout: str) -> None:
             self.calls.append(("async_set_dashboard_layout", (layout,)))
 
-        async def async_create_dashboard(self) -> dict[str, str]:
+        async def async_create_dashboard(self) -> dict[str, str] | None:
             self.calls.append(("async_create_dashboard", ()))
-            return {
-                "action": "unavailable",
-                "reason": "lovelace_dashboard_collection_unavailable",
-            }
+            return response
 
     coordinator = Coordinator()
     monkeypatch.setattr(config_flow, "ha_selector", lambda config: config)
@@ -2751,7 +2797,7 @@ async def test_options_flow_reports_dashboard_creation_failure(
 
     assert result["type"] == "form"
     assert result["step_id"] == "dashboard"
-    assert result["errors"] == {"base": "dashboard_creation_unavailable"}
+    assert result["errors"] == {"base": error}
     assert _schema_default(result["data_schema"], CONF_DASHBOARD_LAYOUT) == (
         DASHBOARD_LAYOUT_EXPERT
     )
@@ -2778,8 +2824,9 @@ async def test_options_flow_dashboard_warns_when_layout_exceeds_entity_detail(
         async def async_set_dashboard_layout(self, layout: str) -> None:
             self.calls.append(("async_set_dashboard_layout", (layout,)))
 
-        async def async_create_dashboard(self) -> None:
+        async def async_create_dashboard(self) -> dict[str, str]:
             self.calls.append(("async_create_dashboard", ()))
+            return {"action": "created"}
 
     coordinator = Coordinator()
     monkeypatch.setattr(config_flow, "ha_selector", lambda config: config)
@@ -2828,8 +2875,9 @@ async def test_options_flow_dashboard_matches_detail(
         async def async_set_dashboard_layout(self, layout: str) -> None:
             self.calls.append(("async_set_dashboard_layout", (layout,)))
 
-        async def async_create_dashboard(self) -> None:
+        async def async_create_dashboard(self) -> dict[str, str]:
             self.calls.append(("async_create_dashboard", ()))
+            return {"action": "created"}
 
     monkeypatch.setattr(config_flow, "ha_selector", lambda config: config)
     coordinator = Coordinator()
@@ -2881,8 +2929,9 @@ async def test_options_flow_dashboard_allows_expert_layout_with_standard_detail(
         async def async_set_dashboard_layout(self, layout: str) -> None:
             self.calls.append(("async_set_dashboard_layout", (layout,)))
 
-        async def async_create_dashboard(self) -> None:
+        async def async_create_dashboard(self) -> dict[str, str]:
             self.calls.append(("async_create_dashboard", ()))
+            return {"action": "updated"}
 
     coordinator = Coordinator()
     monkeypatch.setattr(config_flow, "ha_selector", lambda config: config)
@@ -2984,11 +3033,13 @@ async def test_options_flow_removes_recommended_dashboard_without_changing_layou
         async def async_set_dashboard_layout(self, layout: str) -> None:
             self.calls.append(("async_set_dashboard_layout", (layout,)))
 
-        async def async_create_dashboard(self) -> None:
+        async def async_create_dashboard(self) -> dict[str, str]:
             self.calls.append(("async_create_dashboard", ()))
+            return {"action": "created"}
 
-        async def async_remove_dashboard(self) -> None:
+        async def async_remove_dashboard(self) -> dict[str, str]:
             self.calls.append(("async_remove_dashboard", ()))
+            return {"action": "deleted"}
 
     coordinator = Coordinator()
     monkeypatch.setattr(config_flow, "ha_selector", lambda config: config)

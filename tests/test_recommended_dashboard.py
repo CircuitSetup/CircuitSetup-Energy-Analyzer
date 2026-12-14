@@ -333,6 +333,48 @@ def test_dashboard_uses_focused_conditional_views(
 
     assert [view["path"] for view in _dashboard_views(dashboard)] == expected_paths
     assert all(view.get("sections") for view in _dashboard_views(dashboard))
+    summaries = [
+        (view["path"], card)
+        for view in _dashboard_views(dashboard)
+        for card in _dashboard_cards(view)
+        if card.get("today_summary")
+    ]
+    [(path, summary)] = summaries
+    assert path == ("overview" if layout == DASHBOARD_LAYOUT_SIMPLE else "insights")
+    assert summary["api_path"] == "circuitsetup_energy_analyzer/appliance_insights"
+
+
+def test_insights_groups_today_and_billing_review_and_appliances() -> None:
+    dashboard = build_recommended_dashboard(
+        _example_circuits(),
+        DASHBOARD_LAYOUT_EXPERT,
+        entry_id="meter-a",
+        outdoor_temperature_entity="sensor.outdoor_temperature",
+    )
+    insights = dashboard["views"][2]
+    assert insights["path"] == "insights"
+    assert insights["max_columns"] == 3
+    today, review, appliances = insights["sections"]
+    summary, billing = today["cards"]
+    assert summary["today_summary"] is True
+    assert summary["entry_id"] == "meter-a"
+    assert billing["title"] == "Billing Cycle"
+    loads, action, weather = review["cards"]
+    assert loads["mode"] == "mains"
+    assert action["name"] == "Review NILM Assignments"
+    assert action["icon_height"] == "24px"
+    assert weather["entities"][0]["entity"] == "sensor.outdoor_temperature"
+    (details,) = appliances["cards"]
+    assert details["title"] == "Appliance details"
+    assert [item["name"] for item in details["links"]] == sorted(
+        (c.name for c in _example_circuits() if c.circuit_id != "mains"),
+        key=str.casefold,
+    )
+    for item in details["links"]:
+        assert "appliance_detail=1" in item["path"]
+        assert "entry_id=meter-a" in item["path"]
+    assert "footer" not in insights
+    assert DATE_RANGE_CARD not in str(insights)
 
 
 def test_dashboard_groups_related_cards_into_three_views() -> None:
@@ -384,25 +426,23 @@ def test_dashboard_adds_shared_date_control_and_orders_home_cards(
     assert all(
         view["footer"]["card"]["type"]
         == "custom:circuitsetup-energy-analyzer-date-range"
-        for view in _dashboard_views(dashboard)
+        for view in _dashboard_views(dashboard)[:2]
     )
     assert all(
         view["footer"]["card"]["api_path"]
         == "circuitsetup_energy_analyzer/appliance_insights"
-        for view in _dashboard_views(dashboard)
+        for view in _dashboard_views(dashboard)[:2]
     )
     home = next(
         view for view in _dashboard_views(dashboard) if view["path"] == "overview"
     )
-    assert [card["type"] for card in home["sections"][0]["cards"][:5]] == [
-        SUMMARY_CARD,
+    assert [card["type"] for card in home["sections"][0]["cards"]] == [
         CONTEXT_GRAPH_CARD,
         "custom:circuitsetup-energy-analyzer-house-flow",
         "custom:circuitsetup-energy-analyzer-appliance-grid",
         "custom:circuitsetup-energy-analyzer-energy-cost",
     ]
-    assert home["sections"][0]["cards"][0]["today_summary"] is True
-    assert home["sections"][0]["cards"][1]["title"] == "All appliance power"
+    assert home["sections"][0]["cards"][0]["title"] == "All appliance power"
 
 
 def test_dashboard_keeps_date_control_on_older_home_assistant(
@@ -418,7 +458,7 @@ def test_dashboard_keeps_date_control_on_older_home_assistant(
         DASHBOARD_LAYOUT_EXPERT,
     )
 
-    for view in _dashboard_views(dashboard):
+    for view in _dashboard_views(dashboard)[:2]:
         assert "footer" not in view
         (date_card,) = view["sections"][-1]["cards"]
         assert date_card["type"] == DATE_RANGE_CARD
@@ -503,8 +543,7 @@ def test_home_cards_order_graphs_before_appliances_and_configured_voltage(
     home = next(
         view for view in _dashboard_views(dashboard) if view["path"] == "overview"
     )
-    today_card, *cards = home["sections"][0]["cards"]
-    assert today_card["today_summary"] is True
+    cards = home["sections"][0]["cards"]
 
     assert [card.get("title") for card in cards[:5]] == [
         "Mains total power and amps",
@@ -941,7 +980,7 @@ def test_home_card_includes_appliance_electrical_sources_for_live_totals() -> No
     assert payload["power_factor_entities"] == ["sensor.washer_power_factor"]
 
 
-def test_dashboard_separates_daily_and_billing_cost_entities() -> None:
+def test_insights_compares_today_with_billing_costs() -> None:
     dashboard = build_recommended_dashboard(
         _example_circuits(),
         DASHBOARD_LAYOUT_STANDARD,
@@ -994,7 +1033,7 @@ def test_dashboard_separates_daily_and_billing_cost_entities() -> None:
     }
     assert "sensor.mains_cost_cycle" in billing_entities
     assert "sensor.mains_cost_cycle_forecast" in billing_entities
-    assert all("cost_today" not in entity_id for entity_id in billing_entities)
+    assert "sensor.mains_cost_today" in billing_entities
 
 
 def test_hvac_associations_card_is_on_energy_costs_only() -> None:
@@ -1273,25 +1312,18 @@ def test_generated_dashboard_matches_glance_columns_to_visible_entities() -> Non
         (DASHBOARD_LAYOUT_EXPERT, _example_circuits()),
     ),
 )
-def test_generated_dashboard_balances_last_four_column_row(
+def test_generated_dashboard_uses_only_populated_sections(
     layout: str,
     circuits: tuple[CircuitConfig, ...],
 ) -> None:
-    dashboard = build_recommended_dashboard(
-        circuits,
-        layout,
-    )
-    used_columns = 0
-    for section in _dashboard_sections(dashboard):
-        span = int(section.get("column_span", 1))
-        if used_columns + span > 4:
-            assert used_columns == 4
-            used_columns = 0
-        used_columns += span
-        if used_columns == 4:
-            used_columns = 0
-
-    assert used_columns == 0
+    dashboard = build_recommended_dashboard(circuits, layout)
+    for view in _dashboard_views(dashboard):
+        assert all(section["cards"] for section in view["sections"])
+        if view["path"] == "insights":
+            assert len(view["sections"]) == view["max_columns"]
+            assert all(section["column_span"] == 1 for section in view["sections"])
+        else:
+            assert all(section["column_span"] == 4 for section in view["sections"])
 
 
 def test_generated_dashboard_omits_duplicate_appliance_summary_cards() -> None:
@@ -1342,15 +1374,10 @@ def test_dashboard_visual_story_sections_use_existing_summary_entities() -> None
         view for view in _dashboard_views(dashboard) if view["path"] == "insights"
     )
     assert _card_with_title(insights_view, "Billing Cycle")["entities"] == [
-        {
-            "entity": "sensor.mains_billing_cycle_usage",
-            "name": "Mains NILM Billing cycle usage",
-        },
-        {"entity": "sensor.mains_cost_cycle", "name": "Mains NILM Cost so far"},
-        {
-            "entity": "sensor.mains_cost_cycle_forecast",
-            "name": "Mains NILM Projected cost",
-        },
+        {"entity": "sensor.mains_cost_today", "name": "Cost today"},
+        {"entity": "sensor.mains_cost_cycle", "name": "Cost this cycle"},
+        {"entity": "sensor.mains_cost_cycle_forecast", "name": "Projected cost"},
+        {"entity": "sensor.mains_billing_cycle_usage", "name": "Energy this cycle"},
     ]
 
 
@@ -1394,57 +1421,37 @@ def test_dashboard_long_form_cards_use_readable_section_widths() -> None:
         DASHBOARD_LAYOUT_STANDARD,
     )
 
-    assert all(
-        section["column_span"] == 4 for section in _dashboard_sections(dashboard)
-    )
     for view in _dashboard_views(dashboard):
         for section in view["sections"]:
-            content_cards = section["cards"]
-            if len(content_cards) == 1 and content_cards[0]["type"] == DATE_RANGE_CARD:
-                assert content_cards[0]["grid_options"]["columns"] == "full"
-                continue
-            if view["path"] == "overview":
-                assert {
-                    card["grid_options"]["columns"] for card in content_cards
-                } == {24}
-                continue
-            expected_columns = (
-                24
-                if view["path"] == "energy-costs"
-                else 48 // min(4, len(content_cards))
-            )
-            assert {
-                card["grid_options"]["columns"] for card in content_cards
-            } == {expected_columns}
+            for card in section["cards"]:
+                width = card["grid_options"]["columns"]
+                if card["type"] == DATE_RANGE_CARD:
+                    assert width == "full"
+                elif view["path"] == "insights":
+                    assert width == 12
+                else:
+                    assert width == 24
     assert _card_of_type(
         dashboard,
         "custom:circuitsetup-energy-analyzer-appliance-grid",
     )
 
 
-def test_single_insight_card_uses_full_width() -> None:
+def test_insights_keeps_today_when_no_other_metrics_are_available() -> None:
     dashboard = build_recommended_dashboard(
-        (_example_circuits()[1],),
+        (_circuits()[0],),
         DASHBOARD_LAYOUT_STANDARD,
+        hass=SimpleNamespace(entity_registry=SimpleNamespace(entities={})),
+        entry_id="entry-1",
     )
-    insights = next(
-        view for view in _dashboard_views(dashboard) if view["path"] == "insights"
-    )
-
-    (card,) = insights["sections"][0]["cards"]
-    assert card["grid_options"]["columns"] == 48
-
-
-def test_dashboard_balancing_accounts_for_wide_appliance_status_section() -> None:
-    dashboard = build_recommended_dashboard(
-        _example_circuits(),
-        DASHBOARD_LAYOUT_STANDARD,
-    )
-
-    assert {
-        section.get("column_span", 1)
-        for section in _dashboard_sections(dashboard)
-    } == {4}
+    home, insights = dashboard["views"]
+    assert home["path"] == "overview"
+    assert insights["path"] == "insights"
+    assert insights["max_columns"] == 1
+    (section,) = insights["sections"]
+    (card,) = section["cards"]
+    assert card["today_summary"] is True
+    assert card["grid_options"] == {"columns": 12}
 
 
 def test_dashboard_omits_empty_appliance_status_for_mains_only() -> None:
@@ -1520,7 +1527,7 @@ def test_dashboard_detail_links_open_appliance_detail_pages() -> None:
 
     assert not [card for card in buttons if "Detail" in str(card.get("name", ""))]
     assert "appliance_detail=1" in str(dashboard)
-    assert "Detail links" in str(dashboard)
+    assert "Appliance details" in str(dashboard)
     assert (
         "/circuitsetup-energy-analyzer-evidence?"
         "circuit_id=fridge&amp;appliance_detail=1"
@@ -1666,6 +1673,8 @@ def test_expert_dashboard_keeps_nilm_review_without_empty_graph() -> None:
         view for view in _dashboard_views(dashboard) if view["path"] == "insights"
     )
     cards = _dashboard_cards(insights_view)
+    assert not any(card.get("mode") == "mains" for card in cards)
+    assert insights_view["sections"][0]["cards"][0]["today_summary"]
 
     assert "energy-costs" not in {
         view["path"] for view in _dashboard_views(dashboard)
@@ -2497,6 +2506,25 @@ class _FakeDashboardsCollection:
                 await dashboard_store.async_delete()
 
 
+def _hass_with_dashboard_api(
+    lovelace_data: SimpleNamespace, collection: _FakeDashboardsCollection
+) -> SimpleNamespace:
+    class DashboardApi:
+        storage_collection = collection
+
+        def ws_list_item(self) -> None:
+            """The registered list handler is bound to the collection API."""
+
+    return SimpleNamespace(
+        data={
+            "lovelace": lovelace_data,
+            "websocket_api": {
+                "lovelace/dashboards/list": (DashboardApi().ws_list_item, None)
+            },
+        }
+    )
+
+
 class _FakeLovelaceStorage:
     def __init__(
         self,
@@ -2718,11 +2746,8 @@ async def test_lovelace_dashboard_save_registers_graph_card_resource() -> None:
     }
 
     saved = await dashboard_storage._async_save_lovelace_dashboard_config(
-        SimpleNamespace(),
         lovelace_data,
-        {"url_path": DASHBOARD_URL_PATH},
         config,
-        update=False,
     )
 
     assert saved is True
@@ -2760,11 +2785,8 @@ async def test_lovelace_dashboard_save_updates_graph_card_resource_version() -> 
     }
 
     saved = await dashboard_storage._async_save_lovelace_dashboard_config(
-        SimpleNamespace(),
         lovelace_data,
-        {"url_path": DASHBOARD_URL_PATH},
         config,
-        update=True,
     )
 
     assert saved is True
@@ -2806,11 +2828,8 @@ async def test_lovelace_dashboard_strips_custom_cards_without_writable_resource(
     }
 
     saved = await dashboard_storage._async_save_lovelace_dashboard_config(
-        SimpleNamespace(),
         lovelace_data,
-        {"url_path": DASHBOARD_URL_PATH},
         config,
-        update=True,
     )
 
     assert saved is True
@@ -2969,9 +2988,7 @@ async def test_coordinator_reads_attribute_shaped_lovelace_data() -> None:
 
 
 @pytest.mark.asyncio
-async def test_coordinator_creates_dashboard_from_current_lovelace_data(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_coordinator_creates_dashboard_from_current_lovelace_data() -> None:
     from custom_components.circuitsetup_energy_analyzer.coordinator import (
         EnergyAnalyzerCoordinator,
     )
@@ -2984,17 +3001,7 @@ async def test_coordinator_creates_dashboard_from_current_lovelace_data(
     )
     collection.dashboard_stores = lovelace_data.dashboards
 
-    async def load_collection(hass: object, data: object) -> object:
-        assert data is lovelace_data
-        return collection
-
-    monkeypatch.setattr(
-        dashboard_storage,
-        "_async_load_lovelace_dashboards_collection",
-        load_collection,
-        raising=False,
-    )
-    hass = SimpleNamespace(data={"lovelace": lovelace_data})
+    hass = _hass_with_dashboard_api(lovelace_data, collection)
     coordinator = EnergyAnalyzerCoordinator(
         hass,
         entry_data={"circuits": _circuit_dicts()},
@@ -3019,9 +3026,7 @@ async def test_coordinator_creates_dashboard_from_current_lovelace_data(
 
 
 @pytest.mark.asyncio
-async def test_coordinator_handles_sync_lovelace_dashboard_items(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_coordinator_handles_sync_lovelace_dashboard_items() -> None:
     from custom_components.circuitsetup_energy_analyzer.coordinator import (
         EnergyAnalyzerCoordinator,
     )
@@ -3034,17 +3039,7 @@ async def test_coordinator_handles_sync_lovelace_dashboard_items(
     )
     collection.dashboard_stores = lovelace_data.dashboards
 
-    async def load_collection(hass: object, data: object) -> object:
-        assert data is lovelace_data
-        return collection
-
-    monkeypatch.setattr(
-        dashboard_storage,
-        "_async_load_lovelace_dashboards_collection",
-        load_collection,
-        raising=False,
-    )
-    hass = SimpleNamespace(data={"lovelace": lovelace_data})
+    hass = _hass_with_dashboard_api(lovelace_data, collection)
     coordinator = EnergyAnalyzerCoordinator(
         hass,
         entry_data={"circuits": _circuit_dicts()},
@@ -3230,9 +3225,7 @@ async def test_coordinator_does_not_remove_yaml_dashboard_as_orphan() -> None:
 
 
 @pytest.mark.asyncio
-async def test_coordinator_removes_live_dashboard_after_loading_fresh_collection(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_coordinator_removes_live_dashboard_via_registered_collection() -> None:
     from custom_components.circuitsetup_energy_analyzer.coordinator import (
         EnergyAnalyzerCoordinator,
     )
@@ -3247,17 +3240,7 @@ async def test_coordinator_removes_live_dashboard_after_loading_fresh_collection
         yaml_dashboards={},
     )
 
-    async def load_collection(hass: object, data: object) -> object:
-        assert data is lovelace_data
-        return collection
-
-    monkeypatch.setattr(
-        dashboard_storage,
-        "_async_load_lovelace_dashboards_collection",
-        load_collection,
-        raising=False,
-    )
-    hass = SimpleNamespace(data={"lovelace": lovelace_data})
+    hass = _hass_with_dashboard_api(lovelace_data, collection)
     coordinator = EnergyAnalyzerCoordinator(
         hass,
         entry_data={"circuits": _circuit_dicts()},
@@ -3276,13 +3259,16 @@ async def test_coordinator_removes_live_dashboard_after_loading_fresh_collection
 
 
 @pytest.mark.asyncio
-async def test_coordinator_records_reason_when_lovelace_collection_is_missing() -> None:
+@pytest.mark.parametrize("data", [{}, {"lovelace": SimpleNamespace(dashboards={})}])
+async def test_coordinator_records_reason_when_lovelace_collection_is_missing(
+    data: dict[str, object],
+) -> None:
     from custom_components.circuitsetup_energy_analyzer.coordinator import (
         EnergyAnalyzerCoordinator,
     )
 
     coordinator = EnergyAnalyzerCoordinator(
-        SimpleNamespace(data={}),
+        SimpleNamespace(data=data),
         entry_data={"circuits": _circuit_dicts()},
         options={"dashboard_layout": DASHBOARD_LAYOUT_STANDARD},
     )

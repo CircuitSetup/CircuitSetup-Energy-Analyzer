@@ -2049,7 +2049,7 @@ export function registerDashboardGraphs(CircuitSetupEnergyAnalyzerPanel) {
               ${(meter.contributors || []).length ? `<h3>${this._escape(this._label("largest_measured_changes", "Largest measured circuit changes"))}</h3><p class="muted">${this._escape(this._label("summary_changes_scope", "Circuit changes can offset each other and do not add up to the home total."))}</p>` : ""}
               ${(meter.contributors || []).slice(0, 3).map(item => `<div class="summary-contributor"><a href="${this._escape(item.detail_path)}"><strong>${this._escape(item.display_name)}</strong></a> · ${item.change_kwh > 0 ? "+" : ""}${this._escape(this._formatValue(item.change_kwh, "kWh"))}<p class="muted">${this._escape(item.explanation || "")}</p></div>`).join("")}
             </section>`).join("");
-      this.shadowRoot.innerHTML = `<ha-card><style>${this._styles()} .summary-contributor { margin-top: 12px; } .summary-contributor p { margin-top: 4px; }</style><div class="dashboard-card" data-today-summary><h2>${this._escape(this._label("today_measured_summary", "Today's measured summary"))}</h2><p class="muted">${this._escape(this._label("summary_today_only", "Today so far. Graph date selections do not change this summary."))}</p>${body}</div></ha-card>`;
+      this.shadowRoot.innerHTML = `<ha-card><style>${this._styles()} .summary-contributor { margin-top: 12px; } .summary-contributor p { margin-top: 4px; }</style><div class="dashboard-card" data-today-summary><h2>${this._escape(this._label("today_measured_summary", "Today's measured summary"))}</h2><p class="muted">${this._escape(this._label("summary_today_only", "Since midnight, excluding estimated loads."))}</p>${body}</div></ha-card>`;
       this.shadowRoot.querySelector("[data-retry-summary]")?.addEventListener("click", () => {
         this._todayLoaded = 0;
         this._render();
@@ -2235,8 +2235,11 @@ export function registerDashboardGraphs(CircuitSetupEnergyAnalyzerPanel) {
       `;
       const nilm = config.mode === "mains" ? `
         <div class="kpis">
-          ${this._metricHtml(this._label("unknown_loads", "NILM loads"), this._number(mains.nilm_unknown_loads_entity), "")}
-          ${this._metricHtml(this._label("running", "Signatures"), this._number(mains.nilm_signature_count_entity), "")}
+          ${mains.monitored_coverage_entity ? this._metricHtml(this._label("known_load_coverage", "Known load coverage"), coverage, "%") : ""}
+          ${mains.monitored_power_entity ? this._metricHtml(this._label("known_monitored_load", "Known monitored load"), knownPower, this._unit(mains.monitored_power_entity, "W")) : ""}
+          ${mains.balance_power_entity ? this._metricHtml(this._label("unassigned_load", "Unassigned load"), unassignedPower, this._unit(mains.balance_power_entity, "W")) : ""}
+          ${mains.nilm_unknown_loads_entity ? this._metricHtml(this._label("unknown_loads", "Unidentified loads"), this._number(mains.nilm_unknown_loads_entity), "") : ""}
+          ${mains.nilm_signature_count_entity ? this._metricHtml(this._label("signatures", "Detected signatures"), this._number(mains.nilm_signature_count_entity), "") : ""}
           ${mains.solar_surplus_power_entity ? this._metricHtml(this._label("solar_surplus", "Solar surplus"), this._number(mains.solar_surplus_power_entity), this._unit(mains.solar_surplus_power_entity, "W")) : ""}
           ${mains.solar_flow_status_entity ? this._statusMetric(this._label("solar_flow", "Solar flow"), mains.solar_flow_status_entity) : ""}
           ${mains.utility_comparison_status_entity ? this._statusMetric(this._label("utility_comparison", "Utility comparison"), mains.utility_comparison_status_entity) : ""}

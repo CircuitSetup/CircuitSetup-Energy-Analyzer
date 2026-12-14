@@ -174,17 +174,19 @@ def build_recommended_dashboard(
                 "grid_options": {"columns": 12},
             }
         )
-    home_cards.insert(
-        0,
-        {
-            "type": SUMMARY_CARD,
-            "today_summary": True,
-            "entry_id": context.entry_id,
-            "api_path": f"{DOMAIN}/appliance_insights",
-            "labels": dict(translation_section("dashboard", "live_cards")),
-            "grid_options": {"columns": 12},
-        },
-    )
+    has_insights = context.layout in {
+        DASHBOARD_LAYOUT_STANDARD,
+        DASHBOARD_LAYOUT_EXPERT,
+    }
+    today_summary = {
+        "type": SUMMARY_CARD,
+        "today_summary": True,
+        "entry_id": context.entry_id,
+        "api_path": f"{DOMAIN}/appliance_insights",
+        "labels": dict(translation_section("dashboard", "live_cards")),
+    }
+    if not has_insights:
+        home_cards.insert(0, today_summary)
     if context.appliances:
         home_cards.extend(
             _build_appliances_view(context)["sections"][0]["cards"]
@@ -209,17 +211,13 @@ def build_recommended_dashboard(
                 "grid_options": {"columns": 12},
             }
         )
-    contextual_cards: list[dict[str, Any]] = []
-    if (
-        context.layout in {DASHBOARD_LAYOUT_STANDARD, DASHBOARD_LAYOUT_EXPERT}
-        and (context.has_weather or context.has_water)
-    ):
-        contextual_cards = _build_insights_view(context)["sections"][0]["cards"]
+    contextual_cards = (
+        _context_cards(context)
+        if has_insights and (context.has_weather or context.has_water)
+        else []
+    )
     contextual_graphs = [
-        card for card in contextual_cards if card.get("type") == CONTEXT_GRAPH_CARD
-    ]
-    contextual_insights = [
-        card for card in contextual_cards if card.get("type") != CONTEXT_GRAPH_CARD
+        card for card in contextual_cards if card["type"] == CONTEXT_GRAPH_CARD
     ]
     views = [home_view]
     energy_costs_view = _build_energy_costs_view(
@@ -228,40 +226,10 @@ def build_recommended_dashboard(
     )
     if energy_costs_view["sections"][0]["cards"]:
         views.append(energy_costs_view)
-    insight_cards: list[dict[str, Any]] = []
-    if (
-        context.layout in {DASHBOARD_LAYOUT_STANDARD, DASHBOARD_LAYOUT_EXPERT}
-        and _nilm_sources(context)
-    ):
-        insight_cards.extend(
-            _build_mains_nilm_view(context)["sections"][0]["cards"]
-        )
-    insight_cards.extend(contextual_insights)
-    if context.layout == DASHBOARD_LAYOUT_EXPERT and context.circuits:
-        insight_cards.extend(
-            _build_diagnostics_view(context)["sections"][0]["cards"]
-        )
-    if context.layout in {DASHBOARD_LAYOUT_STANDARD, DASHBOARD_LAYOUT_EXPERT}:
-        billing_rows = _billing_cycle_rows(context)
-        if billing_rows:
-            insight_cards.append(
-                _summary_card(
-                    _dashboard_text("cards", "billing_cycle"),
-                    entities=billing_rows,
-                )
-            )
-    if insight_cards:
-        views.append(
-            _dashboard_view(
-                title=_dashboard_text("views", "insights"),
-                path="insights",
-                icon="mdi:lightbulb-on-outline",
-                cards=insight_cards,
-            )
-        )
+    # Only the graph views respond to the shared date range.
     for view in views:
-        cards = view["sections"][0]["cards"]
-        content_card_count = len(cards)
+        for card in view["sections"][0]["cards"]:
+            card["grid_options"] = {"columns": 24}
         date_card = {
             "type": DATE_RANGE_CARD,
             "entry_id": context.entry_id,
@@ -283,22 +251,8 @@ def build_recommended_dashboard(
                     ],
                 }
             )
-        # A full-width section has 12 card cells for each spanned view column.
-        card_columns = (
-            24
-            if view["path"] == "energy-costs"
-            or (view["path"] == "overview" and content_card_count > 1)
-            else (DASHBOARD_COLUMNS * 12)
-            // min(
-                DASHBOARD_COLUMNS,
-                max(1, content_card_count),
-            )
-        )
-        for card in cards:
-            if view["path"] == "overview":
-                card["grid_options"]["columns"] = 24
-            else:
-                card["grid_options"]["columns"] = card_columns
+    if has_insights:
+        views.append(_build_insights_view(context, today_summary, contextual_cards))
     return {
         "title": DASHBOARD_TITLE,
         "views": views,
@@ -794,79 +748,67 @@ def _build_energy_costs_view(
     )
 
 
-def _build_mains_nilm_view(context: DashboardContext) -> dict[str, Any]:
+def _mains_nilm_cards(context: DashboardContext) -> list[dict[str, Any]]:
     sources = _nilm_sources(context)
+    if not sources:
+        return []
     primary = context.primary_mains
     cards: list[dict[str, Any]] = []
-    if primary is not None:
-        cards.append(
-            {
-            "type": HOUSE_FLOW_CARD,
-            "mode": "mains",
-            "title": _dashboard_text("cards", "mains_and_nilm"),
-            "primary_mains": _dashboard_circuit_payload(
-                primary,
-                (
-                    "monitored_power",
-                    "balance_power",
-                    "monitored_coverage",
-                    "nilm_unknown_loads",
-                    "nilm_signature_count",
-                    "solar_flow_status",
-                    "solar_surplus_power",
-                    "utility_comparison_status",
-                ),
-            ),
-            "secondary_mains": [
-                {
-                    "circuit_id": circuit.circuit_id,
-                    "name": circuit.name,
-                    "power_entities": list(circuit.power_entities),
-                    "chart_power_entities": list(circuit.chart_power_entities),
-                }
-                for circuit in context.mains[1:]
-            ],
-            "labels": dict(translation_section("dashboard", "live_cards")),
-            }
-        )
-    if len(sources) == 1:
-        source = sources[0]
-        cards.append(
-            {
-                "type": "button",
-                "name": _dashboard_text("cards", "review_nilm_assignments"),
-                "icon": "mdi:playlist-check",
-                "tap_action": {
-                    "action": "navigate",
-                    "navigation_path": _nilm_dashboard_path(
-                        context.entry_id, source.circuit_id
-                    ),
-                },
-            }
-        )
-    else:
-        cards.extend(
-            {
-                "type": "button",
-                "name": _dashboard_text(
-                    "cards", "open_load_separation_for_source"
-                ).format(name=source.name),
-                "icon": "mdi:playlist-check",
-                "tap_action": {
-                    "action": "navigate",
-                    "navigation_path": _nilm_dashboard_path(
-                        context.entry_id, source.circuit_id
-                    ),
-                },
-            }
-            for source in sources
-        )
-    return _dashboard_view(
-        title=_dashboard_text("views", "mains_nilm"),
-        path="mains-nilm",
-        icon="mdi:transmission-tower",
-        cards=cards,
+    metrics = (
+        "monitored_power",
+        "balance_power",
+        "monitored_coverage",
+        "nilm_unknown_loads",
+        "nilm_signature_count",
+        "solar_flow_status",
+        "solar_surplus_power",
+        "utility_comparison_status",
     )
+    # Compact entity profiles can still open review without any live metrics.
+    if primary is not None and (
+        len(context.mains) > 1 or any(key in primary.entities for key in metrics)
+    ):
+        cards.append(
+            {
+                "type": HOUSE_FLOW_CARD,
+                "mode": "mains",
+                "title": _dashboard_text("cards", "mains_and_nilm"),
+                "primary_mains": _dashboard_circuit_payload(primary, metrics),
+                "secondary_mains": [
+                    {
+                        "circuit_id": circuit.circuit_id,
+                        "name": circuit.name,
+                        "power_entities": list(circuit.power_entities),
+                        "chart_power_entities": list(circuit.chart_power_entities),
+                    }
+                    for circuit in context.mains[1:]
+                ],
+                "labels": dict(translation_section("dashboard", "live_cards")),
+            }
+        )
+    for source in sources:
+        name = (
+            _dashboard_text("cards", "review_nilm_assignments")
+            if len(sources) == 1
+            else _dashboard_text("cards", "open_load_separation_for_source").format(
+                name=source.name
+            )
+        )
+        cards.append(
+            {
+                "type": "button",
+                "name": name,
+                "icon": "mdi:playlist-check",
+                "icon_height": "24px",
+                "tap_action": {
+                    "action": "navigate",
+                    "navigation_path": _nilm_dashboard_path(
+                        context.entry_id, source.circuit_id
+                    ),
+                },
+            }
+        )
+    return cards
 
 
 def _nilm_sources(context: DashboardContext) -> tuple[DashboardCircuit, ...]:
@@ -891,7 +833,7 @@ def _nilm_dashboard_path(entry_id: str | None, circuit_id: str) -> str:
     )
 
 
-def _build_insights_view(context: DashboardContext) -> dict[str, Any]:
+def _context_cards(context: DashboardContext) -> list[dict[str, Any]]:
     cards: list[dict[str, Any]] = []
     history_rows: list[dict[str, str]] = []
     weather_rows: list[dict[str, str]] = []
@@ -925,6 +867,15 @@ def _build_insights_view(context: DashboardContext) -> dict[str, Any]:
             }
         )
     if weather_rows:
+        weather_rows.sort(key=lambda row: row["name"].casefold())
+        if context.outdoor_temperature_entity:
+            weather_rows.insert(
+                0,
+                {
+                    "entity": context.outdoor_temperature_entity,
+                    "name": _dashboard_text("entity_labels", "outdoor_temperature"),
+                },
+            )
         cards.append(
             _summary_card(
                 _dashboard_text("cards", "hvac_weather_status"),
@@ -951,35 +902,59 @@ def _build_insights_view(context: DashboardContext) -> dict[str, Any]:
                 "labels": dict(translation_section("dashboard", "live_cards")),
             }
         )
-    return _dashboard_view(
-        title=_dashboard_text("views", "insights"),
-        path="insights",
-        icon="mdi:lightbulb-on-outline",
-        cards=cards,
-    )
+    return cards
 
 
-def _build_diagnostics_view(context: DashboardContext) -> dict[str, Any]:
-    return _dashboard_view(
-        title=_dashboard_text("views", "diagnostics"),
-        path="diagnostics",
-        icon="mdi:tools",
-        cards=[
+def _build_insights_view(
+    context: DashboardContext,
+    today_summary: dict[str, Any],
+    contextual_cards: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """Keep current totals, review actions and appliance details together."""
+    today = [today_summary]
+    if billing_rows := _billing_cycle_rows(context):
+        today.append(
             _summary_card(
-                _dashboard_text("expert", "heading"),
-                description=_dashboard_text("expert", "description"),
-                links=[
-                    {
-                        "name": _dashboard_text("expert", "link_label").format(
-                            name=circuit.name
-                        ),
-                        "path": circuit.detail_path,
-                    }
-                    for circuit in context.appliances
-                ],
+                _dashboard_text("cards", "billing_cycle"), entities=billing_rows
             )
-        ],
+        )
+    groups = [today]
+    review = _mains_nilm_cards(context)
+    review.extend(
+        card for card in contextual_cards if card["type"] != CONTEXT_GRAPH_CARD
     )
+    if review:
+        groups.append(review)
+    if context.layout == DASHBOARD_LAYOUT_EXPERT and context.appliances:
+        appliances = sorted(context.appliances, key=lambda c: c.name.casefold())
+        groups.append(
+            [
+                _summary_card(
+                    _dashboard_text("expert", "heading"),
+                    links=[
+                        {"name": circuit.name, "path": circuit.detail_path}
+                        for circuit in appliances
+                    ],
+                )
+            ]
+        )
+    return {
+        "title": _dashboard_text("views", "insights"),
+        "path": "insights",
+        "icon": "mdi:lightbulb-on-outline",
+        "type": "sections",
+        "max_columns": len(groups),
+        "sections": [
+            {
+                "type": "grid",
+                "column_span": 1,
+                "cards": [
+                    {**card, "grid_options": {"columns": 12}} for card in group
+                ],
+            }
+            for group in groups
+        ],
+    }
 
 
 def _dashboard_view(
@@ -1143,15 +1118,18 @@ def _billing_cycle_rows(context: DashboardContext) -> list[dict[str, str]]:
         if circuit is None:
             continue
         for key, label in (
-            ("billing_cycle_usage", _dashboard_text("entity_labels", "billing_usage")),
+            ("cost_today", _dashboard_text("live_cards", "cost_today")),
             ("cost_cycle", _dashboard_text("entity_labels", "cost_so_far")),
             ("cost_cycle_forecast", _dashboard_text("entity_labels", "projected_cost")),
+            ("billing_cycle_usage", _dashboard_text("entity_labels", "billing_usage")),
         ):
             if entity_id := circuit.entities.get(key):
                 rows.append(
                     {
                         "entity": entity_id,
-                        "name": f"{circuit.name} {label}",
+                        "name": label
+                        if len(context.mains) == 1
+                        else f"{circuit.name} {label}",
                     }
                 )
     return rows

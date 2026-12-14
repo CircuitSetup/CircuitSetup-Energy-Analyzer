@@ -13078,6 +13078,9 @@ async def test_runtime_power_only_circuit_derives_energy_without_repair(
     from custom_components.circuitsetup_energy_analyzer import (
         coordinator as coordinator_module,
     )
+    from custom_components.circuitsetup_energy_analyzer.appliance_insights import (
+        summary_projection,
+    )
 
     issues: list[tuple[str, str]] = []
 
@@ -13144,6 +13147,17 @@ async def test_runtime_power_only_circuit_derives_energy_without_repair(
         coordinator.state.energy_usage_evidence_by_circuit["fridge"]["energy_source"]
         == "derived_from_power"
     )
+    # Fresh measurements are useful even before a same-time baseline exists.
+    meters = {"entry": coordinator}
+    today = summary_projection(meters, entry_id="entry", now=now[0])["meters"][0]
+    assert today["energy_kwh"] == pytest.approx(0.015)
+    assert today["status"] == "learning"
+    assert today["normal_energy_kwh"] is None
+    assert today["change_percent"] is None
+    tomorrow = summary_projection(
+        meters, entry_id="entry", now=now[0] + timedelta(days=1)
+    )["meters"][0]
+    assert tomorrow["energy_kwh"] is None
 
 
 @pytest.mark.asyncio

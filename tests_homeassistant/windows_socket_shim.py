@@ -42,7 +42,10 @@ def _patch_windows_proactor_peer_reset() -> None:
             self._sock = None
             server = self._server
             if server is not None:
-                server._detach()
+                if sys.version_info >= (3, 13):
+                    server._detach(self)
+                else:
+                    server._detach()
                 self._server = None
             self._called_connection_lost = True
 

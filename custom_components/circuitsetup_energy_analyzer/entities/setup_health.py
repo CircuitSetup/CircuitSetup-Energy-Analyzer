@@ -312,10 +312,11 @@ def _setup_health_checklist(
     if not isinstance(dashboard_request, Mapping):
         store_data = getattr(coordinator, "store_data", None)
         dashboard_request = getattr(store_data, "dashboard_status", None)
-    dashboard_action = (
-        str(dashboard_request.get("action") or "")
-        if isinstance(dashboard_request, Mapping)
-        else ""
+    dashboard_controller = getattr(coordinator, "dashboard_controller", None)
+    dashboard_created = (
+        isinstance(dashboard_request, Mapping)
+        and dashboard_request.get("action") in ("created", "updated")
+        and getattr(dashboard_controller, "dashboard_present", True)
     )
     nilm_enabled = any(
         _setup_health_nilm_enabled_for_circuit(coordinator, raw_circuit, circuit)
@@ -425,7 +426,7 @@ def _setup_health_checklist(
         _setup_health_checklist_item(
             "dashboard_created",
             _setup_health_checklist_value("dashboard_created", "title"),
-            "ok" if dashboard_action in {"created", "updated"} else "needs_attention",
+            "ok" if dashboard_created else "needs_attention",
             _setup_health_checklist_value("dashboard_created", "why_it_matters"),
             fix=_setup_health_checklist_value("dashboard_created", "fix"),
             compact=compact,

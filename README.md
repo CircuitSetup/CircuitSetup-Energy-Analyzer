@@ -127,12 +127,12 @@ Open **Configure > Create Or Update Dashboard** and choose a layout:
 | Layout | Views |
 |---|---|
 | **Simple** | Home and Energy & Costs. |
-| **Standard** | Simple plus Insights for available mains, NILM, and context features. |
-| **Expert** | Standard plus diagnostic navigation in Insights. |
+| **Standard** | Adds Insights and moves today's measured summary there. |
+| **Expert** | Adds an alphabetical appliance directory to Insights. |
 
 Select **Match Entity Detail Level To Layout** if the chosen layout needs additional entities. **Remove Existing Dashboard** removes the generated dashboard. Run the create/update action again after an upgrade to refresh an older layout.
 
-The Home summary shows today’s measured energy, the normal amount by now when available, and up to three circuit changes ranked by absolute kWh. It stays on today when you browse older graphs. Without a usable single mains measurement, it labels the total as monitored circuits only. Estimated loads are excluded.
+Open **Insights** (**Home** in Simple) to see today’s measured energy. While the analyzer learns, it shows the current total. Once it has enough history, it compares that total with normal use by this time of day and highlights up to three circuit changes ranked by absolute kWh. Without a usable single mains measurement, the total covers monitored circuits only. Estimated loads are excluded.
 
 Existing dashboards stay unchanged until an administrator opens **Setup Health → Update dashboard** and confirms. Copy any custom edits first.
 
@@ -140,7 +140,7 @@ The dashboard uses the current entity registry, so renamed entities are respecte
 
 - **Home:** mains watts/amps, combined appliance power, household energy, searchable appliance tiles, energy/cost rankings, and Running history. Both legs of a dual-phase appliance appear as one power series. Without mains, totals are labeled as monitored load.
 - **Energy & Costs:** available context graphs, HVAC & Thermostats, and published NILM appliance power.
-- **Insights:** mains coverage, NILM review, contextual summaries, billing-cycle totals, and selected Expert diagnostics. Empty optional views are omitted.
+- **Insights** groups today’s total with billing costs, places load review alongside available mains and HVAC readings, and links to appliance details in Expert. These readings stay current when you browse older graphs on other tabs.
 
 Use the shared date control to move between periods, compare the preceding equal-length range, or download CSV. Select a legend item to isolate a series and select it again to restore the others. **Expand chart** opens zoom, pan, reset and touch controls. The daily energy graph offers a normal range when a completed-day baseline is available. Graphs have tooltips, double-click zoom, and a History arrow that opens the displayed range in Home Assistant History.
 
@@ -270,7 +270,7 @@ NILM estimates individual loads from aggregate real power. Enable it only for th
 - A mixed circuit with **Several loads with no primary**.
 - **A primary appliance plus other loads**.
 
-Open **Load Separation**, or **Review NILM Assignments** from the dashboard's **Mains and NILM** card.
+Open **Load Separation**, or choose **Review NILM Assignments** on the **Insights** tab.
 
 Start with the recognition question. Compare the watts, duration and last occurrence, then choose **Identify appliance** to prepare a label. **Show another occurrence** changes the graph when another completed example exists. **I'm not sure** skips this item for now without changing learning. Expand **Advanced** for signature details, reference sensors, validation, merging and publication.
 

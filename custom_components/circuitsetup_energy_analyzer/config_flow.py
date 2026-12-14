@@ -4971,94 +4971,65 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
                     DEFAULT_ENTITY_DETAIL_LEVEL,
                 )
             )
-            matching_detail_level: str | None = None
+
+            def dashboard_error(error: str) -> config_entries.ConfigFlowResult:
+                return self.async_show_form(
+                    step_id="dashboard",
+                    data_schema=_dashboard_schema(
+                        self._config_entry,
+                        layout=layout,
+                        remove_dashboard=remove_dashboard,
+                        apply_entity_detail_profile=apply_entity_detail_profile,
+                    ),
+                    errors={"base": error},
+                )
+
             if not remove_dashboard and dashboard_layout_exceeds_entity_detail(
                 layout, current_detail_level
             ):
                 if not apply_entity_detail_profile:
-                    return self.async_show_form(
-                        step_id="dashboard",
-                        data_schema=_dashboard_schema(
-                            self._config_entry,
-                            layout=layout,
-                            remove_dashboard=remove_dashboard,
-                            apply_entity_detail_profile=apply_entity_detail_profile,
-                        ),
-                        errors={
-                            "base": ("dashboard_layout_requires_higher_entity_detail")
-                        },
+                    return dashboard_error(
+                        "dashboard_layout_requires_higher_entity_detail"
                     )
-                matching_detail_level = entity_detail_level_for_dashboard_layout(layout)
-                detail_updates[CONF_ENTITY_DETAIL_LEVEL] = matching_detail_level
+                detail_updates[CONF_ENTITY_DETAIL_LEVEL] = (
+                    entity_detail_level_for_dashboard_layout(layout)
+                )
+
             coordinator = _options_flow_coordinator(self)
-            if coordinator is not None:
-                if remove_dashboard:
-                    delete_dashboard = getattr(
-                        coordinator,
-                        "async_remove_dashboard",
-                        None,
-                    )
-                    if callable(delete_dashboard):
-                        dashboard_result = delete_dashboard()
-                        if hasattr(dashboard_result, "__await__"):
-                            dashboard_result = await dashboard_result
-                        if _dashboard_removal_unavailable(
-                            dashboard_result,
-                            coordinator,
-                        ):
-                            return self.async_show_form(
-                                step_id="dashboard",
-                                data_schema=_dashboard_schema(
-                                    self._config_entry,
-                                    layout=layout,
-                                    remove_dashboard=remove_dashboard,
-                                    apply_entity_detail_profile=(
-                                        apply_entity_detail_profile
-                                    ),
-                                ),
-                                errors={"base": "dashboard_removal_unavailable"},
-                            )
-                else:
-                    set_layout = getattr(
-                        coordinator,
-                        "async_set_dashboard_layout",
-                        None,
-                    )
-                    layout_was_changed = False
-                    if callable(set_layout):
-                        result = set_layout(layout)
-                        if hasattr(result, "__await__"):
-                            await result
-                        layout_was_changed = layout != current_layout
-                    create_dashboard = getattr(
-                        coordinator,
-                        "async_create_dashboard",
-                        None,
-                    )
-                    if callable(create_dashboard):
-                        dashboard_result = create_dashboard()
-                        if hasattr(dashboard_result, "__await__"):
-                            dashboard_result = await dashboard_result
-                        if _dashboard_creation_unavailable(
-                            dashboard_result,
-                            coordinator,
-                        ):
-                            if callable(set_layout) and layout_was_changed:
-                                rollback = set_layout(current_layout)
-                                if hasattr(rollback, "__await__"):
-                                    await rollback
-                            return self.async_show_form(
-                                step_id="dashboard",
-                                data_schema=_dashboard_schema(
-                                    self._config_entry,
-                                    layout=layout,
-                                    remove_dashboard=remove_dashboard,
-                                    apply_entity_detail_profile=(
-                                        apply_entity_detail_profile
-                                    ),
-                                ),
-                                errors={"base": "dashboard_creation_unavailable"},
-                            )
+            run_action = getattr(
+                coordinator,
+                "async_remove_dashboard"
+                if remove_dashboard
+                else "async_create_dashboard",
+                None,
+            )
+            set_layout = getattr(coordinator, "async_set_dashboard_layout", None)
+            if not callable(run_action) or (
+                not remove_dashboard and not callable(set_layout)
+            ):
+                return dashboard_error("dashboard_analyzer_unavailable")
+
+            if not remove_dashboard:
+                await set_layout(layout)
+            result = await run_action()
+            action = result.get("action") if isinstance(result, Mapping) else None
+            expected = (
+                ("deleted", "missing") if remove_dashboard else ("created", "updated")
+            )
+            if action not in expected:
+                if not remove_dashboard and layout != current_layout:
+                    await set_layout(current_layout)
+                if (
+                    isinstance(result, Mapping)
+                    and result.get("reason") == "dashboard_not_owned"
+                ):
+                    return dashboard_error("dashboard_not_owned")
+                return dashboard_error(
+                    "dashboard_removal_unavailable"
+                    if remove_dashboard
+                    else "dashboard_creation_unavailable"
+                )
+
             return self.async_create_entry(
                 title="",
                 data=_options_with_updates(
@@ -5218,26 +5189,6 @@ def _options_flow_coordinator(flow: Any) -> Any | None:
         return None
     entry_id = getattr(getattr(flow, "_config_entry", None), "entry_id", None)
     return domain_data.get(entry_id)
-
-
-def _dashboard_creation_unavailable(result: Any, coordinator: Any) -> bool:
-    if isinstance(result, Mapping):
-        return result.get("action") == "unavailable"
-    last_request = getattr(coordinator, "last_dashboard_create_request", None)
-    return (
-        isinstance(last_request, Mapping)
-        and last_request.get("action") == "unavailable"
-    )
-
-
-def _dashboard_removal_unavailable(result: Any, coordinator: Any) -> bool:
-    if isinstance(result, Mapping):
-        return result.get("action") == "unavailable"
-    last_request = getattr(coordinator, "last_dashboard_remove_request", None)
-    return (
-        isinstance(last_request, Mapping)
-        and last_request.get("action") == "unavailable"
-    )
 
 
 async def _async_refresh_setting_recommendations(coordinator: Any) -> None:
