@@ -26,6 +26,126 @@ from custom_components.circuitsetup_energy_analyzer.models import (
 from custom_components.circuitsetup_energy_analyzer.storage import FeatureStoreData
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit_entry", [None, "first", "second"])
+async def test_destructive_entity_target_preserves_meter_ownership(
+    monkeypatch: pytest.MonkeyPatch, explicit_entry: str | None
+) -> None:
+    import custom_components.circuitsetup_energy_analyzer.services as services
+
+    entries = {
+        entry_id: SimpleNamespace(
+            async_set_updated_data=lambda data: None,
+            has_circuit=lambda circuit_id: circuit_id == "mains",
+            async_relearn_baseline=AsyncMock(),
+        )
+        for entry_id in ("first", "second")
+    }
+    registry = SimpleNamespace(
+        async_get=lambda entity_id: SimpleNamespace(
+            platform=DOMAIN,
+            config_entry_id="second",
+            unique_id="second_mains_health_summary",
+        )
+    )
+    monkeypatch.setattr(
+        services, "er", SimpleNamespace(async_get=lambda hass: registry)
+    )
+    hass = SimpleNamespace(data={DOMAIN: entries})
+    data = {"entity_id": "sensor.renamed_mains_health"}
+    if explicit_entry:
+        data["entry_id"] = explicit_entry
+    if explicit_entry == "first":
+        with pytest.raises(services.ServiceValidationError):
+            await services._dispatch_service(hass, "relearn_baseline", data)
+        entries["second"].async_relearn_baseline.assert_not_awaited()
+    else:
+        await services._dispatch_service(hass, "relearn_baseline", data)
+        entries["second"].async_relearn_baseline.assert_awaited_once_with("mains")
+    entries["first"].async_relearn_baseline.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_destructive_entity_target_rejects_multiple_meters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import custom_components.circuitsetup_energy_analyzer.services as services
+
+    entries = {
+        entry_id: SimpleNamespace(
+            async_set_updated_data=lambda data: None,
+            has_circuit=lambda circuit_id: circuit_id == "mains",
+            async_relearn_baseline=AsyncMock(),
+        )
+        for entry_id in ("first", "second")
+    }
+    registry = SimpleNamespace(
+        async_get=lambda entity_id: SimpleNamespace(
+            platform=DOMAIN,
+            config_entry_id=entity_id.split(".")[1],
+            unique_id=f"{entity_id.split('.')[1]}_mains_health_summary",
+        )
+    )
+    monkeypatch.setattr(
+        services, "er", SimpleNamespace(async_get=lambda hass: registry)
+    )
+    with pytest.raises(services.ServiceValidationError):
+        await services._dispatch_service(
+            SimpleNamespace(data={DOMAIN: entries}),
+            "relearn_baseline",
+            {"entity_id": ["sensor.first", "sensor.second"]},
+        )
+    for entry in entries.values():
+        entry.async_relearn_baseline.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "registry_kind", ["missing", "foreign", "unloaded", "unavailable"]
+)
+async def test_destructive_entity_target_never_falls_back_to_another_meter(
+    monkeypatch: pytest.MonkeyPatch, registry_kind: str
+) -> None:
+    import custom_components.circuitsetup_energy_analyzer.services as services
+
+    entries = {
+        entry_id: SimpleNamespace(
+            async_set_updated_data=lambda data: None,
+            has_circuit=lambda circuit_id: circuit_id == "mains",
+            circuit_configs=[SimpleNamespace(circuit_id="mains")],
+            async_relearn_baseline=AsyncMock(),
+        )
+        for entry_id in ("first", "second")
+    }
+    entity = (
+        None
+        if registry_kind == "missing"
+        else SimpleNamespace(
+            platform="other" if registry_kind == "foreign" else DOMAIN,
+            config_entry_id="unloaded",
+            unique_id="unloaded_mains_health_summary",
+        )
+    )
+    registry = SimpleNamespace(async_get=lambda entity_id: entity)
+    monkeypatch.setattr(
+        services,
+        "er",
+        (
+            None
+            if registry_kind == "unavailable"
+            else SimpleNamespace(async_get=lambda hass: registry)
+        ),
+    )
+    with pytest.raises(services.ServiceValidationError):
+        await services._dispatch_service(
+            SimpleNamespace(data={DOMAIN: entries}),
+            "relearn_baseline",
+            {"entity_id": "sensor.mains_health_summary"},
+        )
+    for entry in entries.values():
+        entry.async_relearn_baseline.assert_not_awaited()
+
+
 def test_notification_id_for_alert_uses_feature_or_event_type() -> None:
     from custom_components.circuitsetup_energy_analyzer.notifications import (
         notification_id_for_alert,

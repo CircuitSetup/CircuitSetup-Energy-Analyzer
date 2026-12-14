@@ -85,11 +85,13 @@ LIFECYCLE_LOG_BLOCKLIST = (
 )
 
 
+@pytest.mark.parametrize("version", [8, 9, 10])
 @pytest.mark.usefixtures("enable_custom_integrations")
 @pytest.mark.asyncio
-async def test_feature_store_migrates_previous_major_version(
+async def test_feature_store_migrates_compatible_versions(
     hass: Any,
     monkeypatch: pytest.MonkeyPatch,
+    version: int,
 ) -> None:
     from homeassistant.helpers.storage import Store
 
@@ -103,17 +105,51 @@ async def test_feature_store_migrates_previous_major_version(
         FeatureStoreData,
     )
 
-    entry_id = "unsupported-store-version"
+    entry_id = f"compatible-store-{version}"
     key = f"{STORAGE_KEY}.{entry_id}"
-    previous_data = {"sensitivity_by_circuit": {"fridge": "quiet"}}
-    await Store(hass, STORAGE_VERSION - 1, key).async_save(previous_data)
+    previous_data = {
+        "schema_version": version,
+        "sensitivity_by_circuit": {"fridge": "quiet"},
+        "energy_usage_by_circuit": {"fridge": {"last_energy_kwh": 112.5}},
+    }
+    await Store(hass, version, key).async_save(previous_data)
 
     loaded = await FeatureStore(hass, entry_id).async_load()
 
-    assert loaded == FeatureStoreData(sensitivity_by_circuit={"fridge": "quiet"})
+    assert loaded == FeatureStoreData(
+        sensitivity_by_circuit={"fridge": "quiet"},
+        energy_usage_by_circuit={"fridge": {"last_energy_kwh": 112.5}},
+    )
     assert loaded.hvac_response_history_by_stream == {}
     assert loaded.hvac_baseline_era_by_stream == {}
     assert await Store(hass, STORAGE_VERSION, key).async_load() == previous_data
+
+
+@pytest.mark.parametrize(("version", "minor"), [(5, 1), (11, 2), (12, 1)])
+@pytest.mark.usefixtures("enable_custom_integrations")
+@pytest.mark.asyncio
+async def test_unsupported_feature_store_is_left_intact(
+    hass: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    version: int,
+    minor: int,
+) -> None:
+    from homeassistant.exceptions import ConfigEntryError
+    from homeassistant.helpers.storage import Store
+
+    _point_custom_components_at_worktree(monkeypatch)
+    from custom_components.circuitsetup_energy_analyzer.const import STORAGE_KEY
+    from custom_components.circuitsetup_energy_analyzer.storage import FeatureStore
+
+    entry_id = f"unsupported-store-{version}-{minor}"
+    key = f"{STORAGE_KEY}.{entry_id}"
+    original = {"learned_history": {"pump": [1, 2, 3]}}
+    await Store(hass, version, key, minor_version=minor).async_save(original)
+
+    with pytest.raises(ConfigEntryError, match="unsupported storage schema"):
+        await FeatureStore(hass, entry_id).async_load()
+
+    assert await Store(hass, version, key, minor_version=minor).async_load() == original
 
 
 @pytest.mark.asyncio
@@ -294,6 +330,39 @@ async def test_config_entry_setup_reload_unload_lifecycle(
     assert entry.entry_id not in hass.data.get(DOMAIN, {})
     assert _unexpected_lifecycle_log_messages(caplog.records) == []
     assert _unexpected_lifecycle_warning_messages(recwarn) == []
+
+
+@pytest.mark.usefixtures("enable_custom_integrations", "socket_enabled")
+@pytest.mark.asyncio
+async def test_saving_mains_options_switches_active_meter(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _point_custom_components_at_worktree(monkeypatch)
+    old_meter = "sensor.first_mains_power"
+    new_meter = "sensor.second_mains_power"
+    _set_source_state(hass, old_meter, "750", "W", "power")
+    _set_source_state(hass, new_meter, "1050", "W", "power")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_MAINS_SOURCE_ENTITIES: [old_meter]},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert old_meter in hass.data[DOMAIN][entry.entry_id].source_entities
+
+    options = hass.config_entries.options
+    menu = await options.async_init(entry.entry_id)
+    form = await options.async_configure(menu["flow_id"], {"next_step_id": "mains"})
+    result = await options.async_configure(
+        form["flow_id"], {CONF_MAINS_SOURCE_ENTITIES: [new_meter]}
+    )
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+    assert entry.options[CONF_MAINS_SOURCE_ENTITIES] == [new_meter]
+    active = hass.data[DOMAIN][entry.entry_id].source_entities
+    assert new_meter in active
+    assert old_meter not in active
 
 
 @pytest.mark.usefixtures("enable_custom_integrations", "socket_enabled")

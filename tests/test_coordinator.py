@@ -10415,7 +10415,8 @@ async def test_nilm_session_validation_retires_matching_finished_alert(
     coordinator.state.active_alerts_by_circuit["mains"] = [alert]
     coordinator.notification_controller.notified_alert_ids.add(alert_id)
 
-    await coordinator.async_validate_nilm_session("mains", "session_1")
+    async with asyncio.timeout(3):
+        await coordinator.async_validate_nilm_session("mains", "session_1")
 
     assert coordinator.store_data.alerts == []
     assert coordinator.state.active_alerts_by_circuit == {}
@@ -12543,11 +12544,15 @@ async def test_nilm_notification_feedback_adjusts_assignment_confidence() -> Non
     alert_id = notification_id_for_alert(alert)
     coordinator.store_data.alerts.append(alert)
 
-    mark_wrong = getattr(coordinator, "async_mark_nilm_appliance_wrong", None)
-    mark_correct = getattr(coordinator, "async_mark_nilm_appliance_correct", None)
-    assert mark_wrong is not None
-    assert mark_correct is not None
-    assert await mark_wrong(alert_id) is True
+    assignments = coordinator.store_data.nilm_appliance_assignments_by_circuit
+    async with coordinator.nilm_controller._review_transaction_lock:
+        worker_snapshot = deepcopy(assignments["mains"])
+        decision = asyncio.create_task(
+            coordinator.async_mark_nilm_appliance_wrong(alert_id)
+        )
+        await asyncio.sleep(0)
+        assignments["mains"] = worker_snapshot
+    assert await decision is True
 
     assignment = coordinator.store_data.nilm_appliance_assignments_by_circuit["mains"][
         0
@@ -12561,7 +12566,7 @@ async def test_nilm_notification_feedback_adjusts_assignment_confidence() -> Non
     assert assignment["false_positive_rate"] == pytest.approx(1.0)
 
     coordinator.store_data.alerts.append(alert)
-    assert await mark_correct(alert_id) is True
+    assert await coordinator.async_mark_nilm_appliance_correct(alert_id) is True
 
     assert assignment["feedback_evidence_score"] == pytest.approx(0.05)
     assert assignment["last_validation"] == "correct"
@@ -16424,7 +16429,6 @@ async def test_timed_maintenance_expires_before_processing_context_is_built(
         duration="01:30:00",
         relearn_on_end=True,
     )
-    coordinator.async_relearn_baseline = AsyncMock()
     active_when_context_built: list[bool] = []
     original_build = coordinator.context_builder.build
 
@@ -16437,12 +16441,15 @@ async def test_timed_maintenance_expires_before_processing_context_is_built(
     coordinator.context_builder.build = build_context
     current_time[0] = datetime(2026, 7, 28, 13, 30, tzinfo=UTC)
 
-    await coordinator.async_process_update()
+    async with asyncio.timeout(3):
+        await coordinator.async_process_update()
 
     assert active_when_context_built
     assert not any(active_when_context_built)
     assert coordinator.store_data.maintenance_by_circuit["fridge"]["active"] is False
-    coordinator.async_relearn_baseline.assert_awaited_once_with("fridge")
+    assert coordinator.store_data.learning_started_at_by_circuit["fridge"] == (
+        current_time[0].isoformat()
+    )
 
 
 @pytest.mark.asyncio

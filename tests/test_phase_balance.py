@@ -62,3 +62,22 @@ def test_dual_phase_leg_imbalance_ignores_idle_or_control_power() -> None:
     assert result.status == "idle"
     assert result.imbalance_ratio == 0.0
     assert result.dominant_leg == "unknown"
+
+
+def test_dual_phase_leg_imbalance_zero_floor_handles_off_circuit() -> None:
+    result = evaluate_dual_phase_leg_imbalance(
+        left_real_power_w=0.0,
+        right_real_power_w=0.0,
+        minimum_total_power_w=0.0,
+    )
+
+    assert result.status == "idle"
+    assert result.imbalance_ratio == 0.0
+
+    active = evaluate_dual_phase_leg_imbalance(
+        left_real_power_w=1.0,
+        right_real_power_w=0.0,
+        minimum_total_power_w=0.0,
+    )
+    assert active.status == "imbalanced"
+    assert active.imbalance_ratio == 2.0

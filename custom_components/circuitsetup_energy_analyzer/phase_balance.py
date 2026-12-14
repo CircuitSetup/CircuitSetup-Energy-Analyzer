@@ -63,7 +63,7 @@ def evaluate_dual_phase_leg_imbalance(
     left_magnitude = abs(float(left_real_power_w))
     right_magnitude = abs(float(right_real_power_w))
     total_power = left_magnitude + right_magnitude
-    if total_power < minimum_total_power_w:
+    if total_power == 0.0 or total_power < minimum_total_power_w:
         return LegImbalanceResult(
             status="idle",
             threshold_ratio=threshold_ratio,

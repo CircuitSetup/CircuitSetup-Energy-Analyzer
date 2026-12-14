@@ -55,6 +55,8 @@ Upgrading to Home Assistant 2026.11 migrates existing HACS installations to Mark
 
 For manual installation, copy `custom_components/circuitsetup_energy_analyzer` into your Home Assistant `config/custom_components/` directory, restart, and add the integration.
 
+If setup reports an **unsupported storage schema** after an upgrade or rollback, the Analyzer leaves the stored data intact. Install the version that last wrote the data or restore a compatible backup.
+
 ![CircuitSetup Energy Analyzer in Home Assistant Devices and services](docs/images/readme/integration-overview.png)
 
 ## Setup
@@ -353,6 +355,8 @@ action:
 For custom alert notifications or follow-up actions, import the [alert automation blueprint](blueprints/automation/circuitsetup_energy_analyzer/energy_alert_notification.yaml). It uses summary evidence, waits until learning finishes, and stays quiet during maintenance. Its additional persistent notification defaults off to avoid duplicates. User-authored blueprint actions run independently of the integration's native delivery preferences.
 
 Advanced actions are available in **Developer Tools > Actions** under `circuitsetup_energy_analyzer`; see the [action definitions](custom_components/circuitsetup_energy_analyzer/services.yaml) for fields. Use an analyzer entity target where supported, or the configured `circuit_id`. Actions include maintenance, relearning, alert feedback, settings, NILM review, mapping checks, diagnostic export, and retained-history CSV export.
+
+If several meters share a circuit ID, target an Analyzer entity on the intended meter. A `circuit_id` alone can match multiple meters. Entity targets must belong to one meter and agree with any supplied `entry_id`.
 
 Successful actions emit `circuitsetup_energy_analyzer_<action>`, with two shortened completion events:
 

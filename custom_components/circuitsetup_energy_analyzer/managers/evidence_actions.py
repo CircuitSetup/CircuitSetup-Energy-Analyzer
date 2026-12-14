@@ -219,14 +219,13 @@ class EvidenceActionController:
 
     async def async_mark_nilm_appliance_correct(self, alert_id: str) -> bool:
         """Mark an estimated NILM appliance notification as correct."""
-        return await self.async_store_alert_feedback(alert_id, "correct")
+        async with self._coordinator.nilm_controller._review_transaction_lock:
+            return await self.async_store_alert_feedback(alert_id, "correct")
 
     async def async_mark_nilm_appliance_wrong(self, alert_id: str) -> bool:
         """Mark an estimated NILM appliance notification as the wrong appliance."""
-        return await self.async_store_alert_feedback(
-            alert_id,
-            "wrong_appliance",
-        )
+        async with self._coordinator.nilm_controller._review_transaction_lock:
+            return await self.async_store_alert_feedback(alert_id, "wrong_appliance")
 
     async def async_store_alert_feedback(self, alert_id: str, action: str) -> bool:
         """Store one alert-feedback decision and retire the visible alert."""
@@ -336,6 +335,7 @@ class EvidenceActionController:
             assignment_id,
             session_id,
         ):
+            # The NILM controller already holds the review lock for this decision.
             if await self.async_store_alert_feedback(alert_id, action):
                 stored.append(alert_id)
         return tuple(stored)

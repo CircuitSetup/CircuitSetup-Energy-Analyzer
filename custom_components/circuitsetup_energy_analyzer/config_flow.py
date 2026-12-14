@@ -4124,6 +4124,17 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
 
         return await self.async_step_sources(user_input)
 
+    async def _async_finish_source_options(
+        self, options: dict[str, Any], *, refresh: bool = False
+    ) -> config_entries.ConfigFlowResult:
+        """Apply new source subscriptions on HA versions without automatic reload."""
+        if refresh or (
+            _OPTIONS_FLOW_BASE is config_entries.OptionsFlow
+            and options != self._config_entry.options
+        ):
+            await _async_save_options_flow_config(self, options)
+        return self.async_create_entry(title="", data=options)
+
     async def async_step_sources(
         self,
         user_input: dict[str, Any] | None = None,
@@ -4163,10 +4174,7 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
                 self._config_entry,
                 updated_options,
             )
-            return self.async_create_entry(
-                title="",
-                data=updated_options,
-            )
+            return await self._async_finish_source_options(updated_options)
 
         return await self._async_show_options_form()
 
@@ -4301,8 +4309,7 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
             self._config_entry,
             updated_options,
         )
-        await _async_save_options_flow_config(self, updated_options)
-        return self.async_create_entry(title="", data=updated_options)
+        return await self._async_finish_source_options(updated_options, refresh=True)
 
     async def async_step_assign(
         self,
@@ -4322,9 +4329,8 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
                 update_existing=True,
             )
             if not self._assignment_groups:
-                return self.async_create_entry(
-                    title="",
-                    data=_options_with_updates(
+                return await self._async_finish_source_options(
+                    _options_with_updates(
                         self._config_entry,
                         _final_config_without_assignment_review(pending_config),
                     ),
@@ -4351,11 +4357,9 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
                         removed_source_entities=(self._refresh_stale_source_entities),
                     )
                 )
-                await _async_save_options_flow_config(self, final_config)
-                return self.async_create_entry(title="", data=final_config)
-            if bool(getattr(self, "_assignment_update_existing", False)):
-                return self.async_create_entry(title="", data=final_config)
-            return self.async_create_entry(title="", data=final_config)
+            return await self._async_finish_source_options(
+                final_config, refresh=self._reload_after_assignment
+            )
 
         return _assignment_review_form(self)
 
@@ -4390,9 +4394,9 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
                 groups,
                 remove_assignments,
             )
-            if self._reload_after_assignment:
-                await _async_save_options_flow_config(self, final_config)
-            return self.async_create_entry(title="", data=final_config)
+            return await self._async_finish_source_options(
+                final_config, refresh=self._reload_after_assignment
+            )
 
         selected = str(user_input.get(FIELD_SELECTED_ASSIGNMENT) or "")
         for group in groups:
@@ -4456,12 +4460,8 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
                     )
             except SetupValidationError as err:
                 return await self._async_show_mains_form({"base": err.error_key})
-            return self.async_create_entry(
-                title="",
-                data=_options_with_updates(
-                    self._config_entry,
-                    updates,
-                ),
+            return await self._async_finish_source_options(
+                _options_with_updates(self._config_entry, updates)
             )
 
         return await self._async_show_mains_form()
@@ -4487,9 +4487,8 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
                     ),
                     errors={"base": err.error_key},
                 )
-            return self.async_create_entry(
-                title="",
-                data=_options_with_updates(
+            return await self._async_finish_source_options(
+                _options_with_updates(
                     self._config_entry,
                     {CONF_KNOWN_LOAD_CIRCUITS: known_load_circuits},
                 ),
@@ -4519,9 +4518,8 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
                 CONF_UTILITY_COMPARISON_SETTINGS,
             )
             settings_by_circuit[circuit_id] = settings
-            return self.async_create_entry(
-                title="",
-                data=_options_with_updates(
+            return await self._async_finish_source_options(
+                _options_with_updates(
                     self._config_entry,
                     {CONF_UTILITY_COMPARISON_SETTINGS: settings_by_circuit},
                 ),
