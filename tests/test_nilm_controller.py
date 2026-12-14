@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from custom_components.circuitsetup_energy_analyzer.managers.nilm_controller import (
+    _NILM_WORKER_STORE_FIELDS,
     NilmController,
     configured_primary_assignment_id,
     nilm_assignment_publication_reason,
@@ -5277,3 +5278,43 @@ async def test_signature_merge_rejects_self_merge_before_mutating() -> None:
         await controller.async_merge_nilm_signatures("mixed", "source", "source")
 
     assert source == before
+
+
+@pytest.mark.parametrize("operation", ["rename", "label_signature"])
+@pytest.mark.asyncio
+async def test_review_change_survives_inflight_nilm_worker(operation: str) -> None:
+    """A completed worker must not replace a concurrently saved user label."""
+    now = datetime(2026, 12, 13, tzinfo=UTC)
+    controller, _ = _validation_feedback_controller([], now_values=[now] * 10)
+    store = controller._coordinator.store_data
+    store.nilm_signatures["mixed"] = [{"signature_id": "sig-pump"}]
+    detached_store = SimpleNamespace(
+        **{
+            field: deepcopy(getattr(store, field))
+            for field in _NILM_WORKER_STORE_FIELDS
+        }
+    )
+    controller._sample_processor = SimpleNamespace()
+    controller.async_save_assignment_change = AsyncMock()
+    controller._async_save_nilm_review_change = AsyncMock()
+
+    async with controller._review_transaction_lock:
+        if operation == "rename":
+            change = controller.async_rename_nilm_appliance(
+                "mixed", "assignment-pump", label="Basement pump"
+            )
+        else:
+            change = controller.async_label_nilm_signature(
+                "mixed", "sig-pump", "Basement pump"
+            )
+        task = asyncio.create_task(change)
+        # Let the review request run while an earlier worker owns its snapshot.
+        await asyncio.sleep(0)
+        controller._apply_worker_snapshot("mixed", SimpleNamespace(), detached_store)
+    await task
+
+    if operation == "rename":
+        saved = controller.assignment_for_id("mixed", "assignment-pump")
+        assert saved["display_name"] == "Basement pump"
+    else:
+        assert store.nilm_signatures["mixed"][0]["user_label"] == "Basement pump"

@@ -3,13 +3,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from copy import copy, deepcopy
 from datetime import UTC, datetime
-from functools import partial
+from functools import partial, wraps
 from statistics import median
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Concatenate
 
 from ..const import DOMAIN
 from ..discovery import sensor_metadata_role_conflict, sensor_role_from_metadata
@@ -74,6 +74,23 @@ _NILM_WORKER_STATE_FIELDS = (
     "nilm_component_runtime_by_circuit",
     "nilm_reconciliation_by_circuit",
 )
+
+
+def _serialized_review_change[**ReviewParams, ReviewResult](
+    method: Callable[
+        Concatenate[NilmController, ReviewParams], Awaitable[ReviewResult]
+    ],
+) -> Callable[Concatenate[NilmController, ReviewParams], Awaitable[ReviewResult]]:
+    """Keep user changes ordered with detached worker snapshot publication."""
+
+    @wraps(method)
+    async def serialized(
+        self: NilmController, *args: ReviewParams.args, **kwargs: ReviewParams.kwargs
+    ) -> ReviewResult:
+        async with self._review_transaction_lock:
+            return await method(self, *args, **kwargs)
+
+    return serialized
 
 
 def _nilm_worker_storage_snapshot(value: Any) -> Any:
@@ -1002,6 +1019,7 @@ class NilmController:
             reverse=True,
         )
 
+    @_serialized_review_change
     async def async_label_nilm_signature(
         self,
         circuit_id: str,
@@ -1608,6 +1626,7 @@ class NilmController:
         await coordinator.store_persistence.async_save_if_dirty(now_dt)
         return dict(payload)
 
+    @_serialized_review_change
     async def async_delete_nilm_label_interval(
         self,
         circuit_id: str,
@@ -3165,6 +3184,7 @@ class NilmController:
         )
         return prior_decision_ids & owned_session_ids & result_session_ids
 
+    @_serialized_review_change
     async def async_confirm_nilm_configured_primary(
         self,
         circuit_id: str,
@@ -3200,6 +3220,7 @@ class NilmController:
         await self._coordinator.store_persistence.async_save_if_dirty(now_dt)
         return dict(assignment)
 
+    @_serialized_review_change
     async def async_record_nilm_session_validation(
         self,
         circuit_id: str,
@@ -3726,6 +3747,7 @@ class NilmController:
                     "interval before assigning or validating it."
                 )
 
+    @_serialized_review_change
     async def async_ignore_nilm_signature(
         self,
         circuit_id: str,
@@ -3762,6 +3784,7 @@ class NilmController:
         signatures.append(signature)
         await self._async_save_nilm_review_change(circuit_id)
 
+    @_serialized_review_change
     async def async_restore_nilm_item(
         self,
         circuit_id: str,
@@ -3907,6 +3930,7 @@ class NilmController:
         await self._async_save_nilm_review_change(circuit_id)
         return dict(assignment)
 
+    @_serialized_review_change
     async def async_merge_nilm_signatures(
         self,
         circuit_id: str,
@@ -4037,6 +4061,7 @@ class NilmController:
         if callable(publish_state):
             publish_state(coordinator.state)
 
+    @_serialized_review_change
     async def async_rename_nilm_appliance(
         self,
         circuit_id: str,
@@ -4055,6 +4080,7 @@ class NilmController:
         await self.async_save_assignment_change()
         return dict(assignment)
 
+    @_serialized_review_change
     async def async_change_nilm_appliance_profile(
         self,
         circuit_id: str,
@@ -4073,6 +4099,7 @@ class NilmController:
         await self.async_save_assignment_change()
         return dict(assignment)
 
+    @_serialized_review_change
     async def async_set_nilm_helper_link(
         self,
         circuit_id: str,
@@ -4146,6 +4173,7 @@ class NilmController:
         await self.async_save_assignment_change()
         return dict(assignment)
 
+    @_serialized_review_change
     async def async_remove_nilm_helper_link(
         self,
         circuit_id: str,
@@ -4166,6 +4194,7 @@ class NilmController:
         await self.async_save_assignment_change()
         return dict(assignment)
 
+    @_serialized_review_change
     async def async_set_nilm_reference_link(
         self,
         circuit_id: str,
@@ -4282,6 +4311,7 @@ class NilmController:
                 "W, kW, mW, or MW."
             )
 
+    @_serialized_review_change
     async def async_remove_nilm_reference_link(
         self,
         circuit_id: str,
@@ -4325,6 +4355,7 @@ class NilmController:
             raise ValueError(f"Missing helper circuit '{helper_id}'.")
         return assignment, helper_id, helper_config
 
+    @_serialized_review_change
     async def async_convert_nilm_assignment_to_direct_meter(
         self,
         circuit_id: str,
@@ -4408,6 +4439,7 @@ class NilmController:
             )
         return dict(assignment)
 
+    @_serialized_review_change
     async def async_merge_nilm_assignments(
         self,
         circuit_id: str,
@@ -4520,6 +4552,7 @@ class NilmController:
         await self.async_save_assignment_change()
         return dict(target)
 
+    @_serialized_review_change
     async def async_publish_nilm_appliance_assignment(
         self,
         circuit_id: str,
@@ -4550,6 +4583,7 @@ class NilmController:
             )
         return dict(assignment)
 
+    @_serialized_review_change
     async def async_unpublish_nilm_appliance_assignment(
         self,
         circuit_id: str,
@@ -4574,6 +4608,7 @@ class NilmController:
             )
         return dict(assignment)
 
+    @_serialized_review_change
     async def async_retire_nilm_appliance_assignment(
         self,
         circuit_id: str,

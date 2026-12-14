@@ -815,6 +815,43 @@ def _service_handler(hass: Any, service: str) -> Callable[[Any], Any]:
 
 
 async def _dispatch_service(hass: Any, service: str, data: dict[str, Any]) -> None:
+    # Circuit IDs are local to a meter. Keep registry entity targets scoped to
+    # their owning config entry before any handler can mutate retained data.
+    entity_entry_ids: set[str] = set()
+    entity_ids = _service_entity_ids(data)
+    if entity_ids:
+        registry = _service_entity_registry(hass)
+        for entity_id in entity_ids:
+            entity = getattr(registry, "async_get", lambda _id: None)(entity_id)
+            if registry is not None and (
+                entity is None or getattr(entity, "platform", None) != DOMAIN
+            ):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="entity_circuit_id_invalid",
+                    translation_placeholders={"entity_id": entity_id},
+                )
+            if entity is not None and getattr(entity, "platform", None) == DOMAIN:
+                entry_id = getattr(entity, "config_entry_id", None)
+                if isinstance(entry_id, str) and entry_id:
+                    entity_entry_ids.add(entry_id)
+    if len(entity_entry_ids) > 1:
+        raise ServiceValidationError("Select entities from one analyzer entry.")
+    if entity_entry_ids:
+        entity_entry_id = next(iter(entity_entry_ids))
+        if data.get(ATTR_ENTRY_ID) and data[ATTR_ENTRY_ID] != entity_entry_id:
+            raise ServiceValidationError(
+                "The entity does not belong to the selected analyzer entry."
+            )
+        data = {**data, ATTR_ENTRY_ID: entity_entry_id}
+    elif entity_ids and not data.get(ATTR_ENTRY_ID):
+        # Legacy name-based resolution is safe only when a single loaded meter
+        # owns the circuit. Never broadcast an entity-targeted reset.
+        circuit_id = _service_circuit_id(hass, data)
+        if len(_target_coordinators(hass, circuit_id)) > 1:
+            raise ServiceValidationError(
+                "Select an analyzer entry for this entity target."
+            )
     if service == SERVICE_RUN_MAPPING_CHECKS:
         for coordinator in _loaded_coordinators(hass):
             await _call_if_present(coordinator, "async_run_mapping_checks")
@@ -871,9 +908,13 @@ async def _dispatch_service(hass: Any, service: str, data: dict[str, Any]) -> No
     if service == SERVICE_RECALCULATE_SETTING_RECOMMENDATIONS:
         circuit_id = _service_circuit_id(hass, data, required=False)
         coordinators = (
-            _target_coordinators(hass, circuit_id)
+            _target_nilm_coordinators(hass, circuit_id, data.get(ATTR_ENTRY_ID))
             if circuit_id is not None
-            else _loaded_coordinators(hass)
+            else (
+                [_entry_coordinator(hass, data[ATTR_ENTRY_ID])]
+                if data.get(ATTR_ENTRY_ID)
+                else _loaded_coordinators(hass)
+            )
         )
         for coordinator in coordinators:
             await _call_if_present(
@@ -1903,16 +1944,20 @@ def _circuit_id_from_analyzer_entity_id(hass: Any, entity_id: str) -> str:
     )
 
 
-def _circuit_id_from_entity_registry(hass: Any, entity_id: str) -> str | None:
+def _service_entity_registry(hass: Any) -> Any | None:
     if er is None:
         return None
     async_get = getattr(er, "async_get", None)
     if async_get is None:
         return None
     try:
-        registry = async_get(hass)
+        return async_get(hass)
     except TypeError:
         return None
+
+
+def _circuit_id_from_entity_registry(hass: Any, entity_id: str) -> str | None:
+    registry = _service_entity_registry(hass)
     entry = getattr(registry, "async_get", lambda _entity_id: None)(entity_id)
     if entry is None or getattr(entry, "platform", None) != DOMAIN:
         return None
@@ -2262,7 +2307,9 @@ def _service_recommendation_id(hass: Any, data: Mapping[str, Any]) -> str:
         return recommendation_id
 
     circuit_id = _service_circuit_id(hass, data)
-    target_coordinators = _target_coordinators(hass, circuit_id)
+    target_coordinators = _target_nilm_coordinators(
+        hass, circuit_id, data.get(ATTR_ENTRY_ID)
+    )
     recommendation_ids = sorted(
         {
             recommendation_id

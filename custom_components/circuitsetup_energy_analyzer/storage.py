@@ -47,7 +47,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class InvalidFeatureStoreData(ValueError):
-    """Stored feature data has an invalid root shape."""
+    """Stored feature data cannot be loaded safely."""
 
 
 
@@ -924,7 +924,9 @@ class FeatureStore:
             ) -> dict[str, Any]:
                 if not isinstance(old_data, Mapping):
                     raise InvalidFeatureStoreData("storage payload must be an object")
-                if old_major_version == STORAGE_VERSION - 1:
+                # Schemas 8 through 10 lack only fields the loader defaults.
+                # Home Assistant immediately saves the returned migration payload.
+                if old_major_version in (8, 9, 10) and old_minor_version == 1:
                     _LOGGER.info(
                         "Migrating %s storage schema %s.%s to schema %s",
                         self.key,
@@ -933,15 +935,10 @@ class FeatureStore:
                         STORAGE_VERSION,
                     )
                     return old_data
-                _LOGGER.warning(
-                    "Discarding unsupported %s storage schema %s.%s; "
-                    "starting with schema %s",
-                    self.key,
-                    old_major_version,
-                    old_minor_version,
-                    STORAGE_VERSION,
+                raise InvalidFeatureStoreData(
+                    "unsupported storage schema "
+                    f"{old_major_version}.{old_minor_version}"
                 )
-                return {}
 
         self._hass = hass
         store_options = {}
@@ -957,14 +954,23 @@ class FeatureStore:
 
     async def async_load(self: Self) -> FeatureStoreData:
         """Load stored data and return the in-memory payload."""
+        from homeassistant import exceptions as ha_exceptions
+
+        # Newer HA rejects future major versions before calling _async_migrate_func.
+        version_error = getattr(
+            ha_exceptions, "UnsupportedStorageVersionError", InvalidFeatureStoreData
+        )
         try:
             self.data = feature_store_data_from_dict(await self._store.async_load())
-        except InvalidFeatureStoreData as err:
-            from homeassistant.exceptions import ConfigEntryError
-
-            raise ConfigEntryError(
-                f"Invalid {self._store.key}: {err}. Restore this storage file "
-                "from a backup; the original was left unchanged."
+        except (InvalidFeatureStoreData, version_error) as err:
+            reason = (
+                str(err)
+                if isinstance(err, InvalidFeatureStoreData)
+                else f"unsupported storage schema {err.found_version}"
+            )
+            raise ha_exceptions.ConfigEntryError(
+                f"Cannot load {self._store.key}: {reason}. The original was left "
+                "unchanged. Use a compatible Analyzer version or restore a backup."
             ) from err
         return self.data
 

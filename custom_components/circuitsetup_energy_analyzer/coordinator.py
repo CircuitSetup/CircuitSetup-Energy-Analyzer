@@ -721,6 +721,8 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
         changed_entities: Iterable[str] | None = None,
     ) -> AnalyzerState:
         """Process current HA source states through the analyzer pipeline."""
+        # Expiry can trigger relearning, which acquires the processing lock itself.
+        await self.evidence_actions.async_expire_maintenance_if_due()
         async with self._processing_lock:
             return await self._async_process_update_locked(
                 changed_entities=changed_entities
@@ -743,7 +745,6 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             )
             for config in processing_configs
         }
-        await self.evidence_actions.async_expire_maintenance_if_due(now)
         context = self.context_builder.build(now)
         events: list[CircuitEvent] = []
         alerts: list[AlertEvidence] = []
