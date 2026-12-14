@@ -496,3 +496,31 @@ def _direct_digest_coordinator(
             nilm_session_history_by_circuit={},
         ),
     )
+
+
+def test_digest_excludes_energy_weeks_across_measurement_change() -> None:
+    start = date(2026, 7, 13)
+    days = [
+        {
+            "date": (start + timedelta(days=offset)).isoformat(),
+            "usage_kwh": 1.0 if offset < 7 else 3.0,
+            "complete": True,
+        }
+        for offset in range(14)
+    ]
+    coordinator = _direct_digest_coordinator(days)
+    history = coordinator.store_data.energy_usage_by_circuit["dryer"]
+    history.update(
+        energy_source="derived_from_power",
+        energy_measurement_version="derived_from_power:2",
+        energy_baseline_started_on="2026-07-19",
+    )
+    assert (
+        digest_items_for_coordinator(
+            coordinator,
+            now=datetime(2026, 7, 27, 12, tzinfo=UTC),
+            time_zone=ZoneInfo("UTC"),
+        )
+        == []
+    )
+    assert history["days"] == days

@@ -63,6 +63,18 @@ test("real Home Assistant loads panel routes and accepts a reversible mutation",
     await page.goto("/circuitsetup-energy-analyzer-evidence" + query);
     const panel = page.locator("circuitsetup-energy-analyzer-panel");
     await expect(panel.locator("h1")).toHaveText(heading, { timeout: 30_000 });
+    if (query.startsWith("?appliance_detail")) {
+      const patterns = panel.locator("details").filter({ hasText: "Operating patterns" });
+      await expect(patterns.locator("summary")).toContainText("Learning");
+      await patterns.locator("summary").click();
+      await expect(patterns.getByText(/14 reference days/)).toBeVisible();
+    }
+    if (heading === "Setup Health") {
+      const coverage = panel.locator("details").filter({ hasText: "Appliance measurements" });
+      await coverage.locator("summary").click();
+      await expect(coverage).toContainText("Fridge");
+      await expect(coverage).toContainText("Last sample");
+    }
     expect(await panel.textContent()).not.toMatch(
       /\b(?:config_panel|panel)\.[a-z0-9_.]+\b/i,
     );

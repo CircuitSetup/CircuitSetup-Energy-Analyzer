@@ -688,6 +688,9 @@ def setup_health_payload(
         "checklist_ready_count": attributes.get("checklist_ready_count"),
         "checklist_total_count": attributes.get("checklist_total_count"),
         "needs_attention": needs_attention,
+        "measurement_coverage": (
+            coordinator.watch.coverage() if hasattr(coordinator, "watch") else []
+        ),
         "weekly_digest": digest_settings.get("latest_report"),
         "weekly_digest_settings": {
             "enabled": digest_settings.get("enabled") is True,
@@ -888,6 +891,10 @@ def _appliance_detail_payload(
         else None
     )
     detail_payload = detail.as_dict()
+    if not detail.assignment_id and hasattr(coordinator, "watch"):
+        watch = coordinator.watch.detail(detail.circuit_id)
+        if watch is not None:
+            detail_payload["appliance_watch"] = watch
     explanation = energy_change_explanation(detail)
     detail_payload["energy_change_explanation"] = (
         explanation.as_dict() if explanation is not None else None

@@ -70,6 +70,7 @@ class SourceSampleBuilder:
         left_sample = build_circuit_sample(left_config, states, now)
         right_sample = build_circuit_sample(right_config, states, now)
         leg_samples = (left_sample, right_sample)
+        right_times = dict(right_sample.source_updated_at_by_role)
         aggregated = aggregate_dual_phase(config.circuit_id, left_sample, right_sample)
         peak_current = _max_sample_value(leg_samples, "peak_current")
         quality_issues = aggregated.quality_issues
@@ -122,6 +123,11 @@ class SourceSampleBuilder:
                 (left_sample, right_sample)
             ),
             real_power_source_timestamps=_real_power_source_times(leg_samples),
+            dual_source_times=tuple(
+                (role, stamp, right_times[role])
+                for role, stamp in left_sample.source_updated_at_by_role
+                if role in right_times
+            ),
         )
         return suppress_inactive_stale_current_issues(
             config,

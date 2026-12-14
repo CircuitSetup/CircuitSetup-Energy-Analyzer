@@ -88,6 +88,7 @@ def circuit_configs_from_entry_data(
     options: dict[str, Any] | None = None,
     *,
     mains_sensor_roles: Mapping[str, SensorRole | str | None] | None = None,
+    sensor_roles: Mapping[str, SensorRole | str | None] | None = None,
 ) -> tuple[CircuitConfig, ...]:
     configs: list[CircuitConfig] = []
     options = options or {}
@@ -101,6 +102,7 @@ def circuit_configs_from_entry_data(
         config = _circuit_config_from_raw(
             raw_circuit,
             default_retention_mode,
+            sensor_roles=sensor_roles,
             legacy_nilm_detection_enabled=_legacy_nilm_detection_enabled(
                 entry_data,
                 options,
@@ -114,6 +116,7 @@ def circuit_configs_from_entry_data(
         entry_data,
         options,
         configs,
+        sensor_roles=sensor_roles,
     )
     configs = _configs_with_merged_mains_entity_refs(
         entry_data,
@@ -127,6 +130,7 @@ def circuit_configs_from_entry_data(
             options,
             default_retention_mode,
             configs,
+            sensor_roles=sensor_roles,
         )
     )
 
@@ -148,6 +152,8 @@ def _configs_with_merged_source_entity_refs(
     entry_data: dict[str, Any],
     options: dict[str, Any],
     existing_configs: Iterable[CircuitConfig],
+    *,
+    sensor_roles: Mapping[str, SensorRole | str | None] | None = None,
 ) -> list[CircuitConfig]:
     configs = list(existing_configs)
     if not configs:
@@ -168,6 +174,7 @@ def _configs_with_merged_source_entity_refs(
         entity_id
         for entity_id in source_entities
         if entity_id not in mains_entities
+        and (sensor_roles or {}).get(entity_id, SensorRole.REAL_POWER) is not None
         and not untyped_source_entity_excluded(entity_id)
     ]
     config_index = _config_index_by_source_circuit_id(configs)
@@ -237,7 +244,14 @@ def _configs_with_merged_source_entity_refs(
     }
     source_circuit_ids = source_circuit_ids_from_entity_ids(
         [*existing_source_entity_list, *eligible_source_entities],
-        sensor_roles={sensor.entity_id: sensor.role for sensor in existing_sensor_refs},
+        sensor_roles={
+            **{
+                key: value
+                for key, value in (sensor_roles or {}).items()
+                if value is not None
+            },
+            **{sensor.entity_id: sensor.role for sensor in existing_sensor_refs},
+        },
         sensor_legs={sensor.entity_id: sensor.leg for sensor in existing_sensor_refs},
         reserved_circuit_ids=(
             circuit_id
@@ -325,7 +339,10 @@ def _configs_with_merged_source_entity_refs(
                 *config.sensors,
                 SensorRef(
                     entity_id=entity_id,
-                    role=sensor_role_from_entity_id(entity_id),
+                    role=SensorRole(
+                        (sensor_roles or {}).get(entity_id)
+                        or sensor_role_from_entity_id(entity_id)
+                    ),
                     leg=source_entity_leg_hint(entity_id),
                 ),
             ),
@@ -453,6 +470,8 @@ def _source_entity_configs_from_sources(
     options: dict[str, Any] | None,
     retention_mode: RetentionMode,
     existing_configs: Iterable[CircuitConfig],
+    *,
+    sensor_roles: Mapping[str, SensorRole | str | None] | None = None,
 ) -> tuple[CircuitConfig, ...]:
     if any(existing_configs):
         return ()
@@ -472,10 +491,18 @@ def _source_entity_configs_from_sources(
         entity_id
         for entity_id in source_entities
         if entity_id not in mains_entities
+        and (sensor_roles or {}).get(entity_id, SensorRole.REAL_POWER) is not None
         and not _automatic_source_entity_excluded(entity_id)
         and not untyped_source_entity_excluded(entity_id)
     ]
-    source_circuit_ids = source_circuit_ids_from_entity_ids(eligible_entities)
+    source_circuit_ids = source_circuit_ids_from_entity_ids(
+        eligible_entities,
+        sensor_roles={
+            key: value
+            for key, value in (sensor_roles or {}).items()
+            if value is not None
+        },
+    )
     sensors_by_circuit_id: dict[str, list[SensorRef]] = {}
     for entity_id in eligible_entities:
         circuit_id = source_circuit_ids[entity_id]
@@ -484,7 +511,10 @@ def _source_entity_configs_from_sources(
         sensors_by_circuit_id.setdefault(circuit_id, []).append(
             SensorRef(
                 entity_id=entity_id,
-                role=sensor_role_from_entity_id(entity_id),
+                role=SensorRole(
+                    (sensor_roles or {}).get(entity_id)
+                    or sensor_role_from_entity_id(entity_id)
+                ),
                 leg=source_entity_leg_hint(entity_id),
             )
         )
@@ -588,6 +618,7 @@ def _circuit_config_from_raw(
     raw_circuit: Any,
     default_retention_mode: RetentionMode = RetentionMode.STANDARD,
     *,
+    sensor_roles: Mapping[str, SensorRole | str | None] | None = None,
     legacy_nilm_detection_enabled: bool = False,
 ) -> CircuitConfig | None:
     if isinstance(raw_circuit, CircuitConfig):
@@ -617,7 +648,7 @@ def _circuit_config_from_raw(
         name=str(raw_circuit.get("name") or circuit_id),
         appliance_profile=appliance_profile,
         mode=mode,
-        sensors=_sensor_refs_from_raw(raw_circuit),
+        sensors=_sensor_refs_from_raw(raw_circuit, sensor_roles),
         retention_mode=retention_mode,
         power_flow=_power_flow_mode_from_raw(raw_circuit, appliance_profile, mode),
         nilm_detection_enabled=bool(
@@ -740,10 +771,20 @@ def _power_flow_mode_from_raw(
     return PowerFlowMode.LOAD
 
 
-def _sensor_refs_from_raw(raw_circuit: dict[str, Any]) -> tuple[SensorRef, ...]:
+def _sensor_refs_from_raw(
+    raw_circuit: dict[str, Any],
+    sensor_roles: Mapping[str, SensorRole | str | None] | None = None,
+) -> tuple[SensorRef, ...]:
     refs: list[SensorRef] = []
     for raw_sensor in raw_circuit.get("sensors", []):
-        ref = _sensor_ref_from_raw(raw_sensor)
+        entity = _raw_sensor_id(raw_sensor)
+        if sensor_roles and entity in sensor_roles:
+            resolved = sensor_roles[entity]
+            if resolved is None:
+                continue
+            ref = sensor_ref_from_raw(raw_sensor, SensorRole(resolved))
+        else:
+            ref = sensor_ref_from_raw(raw_sensor)
         if ref is not None:
             refs.append(ref)
     return _deduplicated_sensor_refs(refs)
@@ -828,13 +869,51 @@ def _optional_positive_float_value(
     return parsed if parsed > 0.0 else default
 
 
-def _sensor_ref_from_raw(raw_sensor: Any) -> SensorRef | None:
+def _raw_sensor_id(sensor: Any) -> str:
+    if isinstance(sensor, SensorRef):
+        return sensor.entity_id
+    if isinstance(sensor, Mapping):
+        return str(sensor.get("entity_id") or "")
+    return sensor if isinstance(sensor, str) else ""
+
+
+def configured_sensor_ids(entry_data: Mapping, options: Mapping) -> set[str]:
+    """Collect before parsing so duplicate saved roles cannot hide sources."""
+    ids = set(_string_list_from_sources(entry_data, options, CONF_SOURCE_ENTITIES))
+    for circuit in options.get(CONF_CIRCUITS, entry_data.get(CONF_CIRCUITS, ())):
+        if isinstance(circuit, Mapping):
+            ids.update(_raw_sensor_id(s) for s in circuit.get("sensors", ()))
+    ids.discard("")
+    return ids
+
+
+def sensor_ref_from_raw(
+    raw_sensor: Any, resolved: SensorRole | None = None
+) -> SensorRef | None:
+    """Apply the same role precedence during guided assignment and startup."""
+    if resolved is not None:
+        if isinstance(raw_sensor, SensorRef):
+            raw_sensor = {
+                "entity_id": raw_sensor.entity_id,
+                "role": raw_sensor.role,
+                "unit": raw_sensor.unit,
+                "leg": raw_sensor.leg,
+            }
+        elif isinstance(raw_sensor, str):
+            raw_sensor = {
+                "entity_id": raw_sensor,
+                "leg": source_entity_leg_hint(raw_sensor),
+            }
     if isinstance(raw_sensor, SensorRef):
         if sensor_metadata_is_unsupported(unit=raw_sensor.unit):
             return None
         metadata_role = sensor_role_from_metadata(
             unit=raw_sensor.unit, configured_role=raw_sensor.role
         )
+        if metadata_role is None and raw_sensor.role is SensorRole.REAL_POWER:
+            inferred = explicit_sensor_role_from_entity_id(raw_sensor.entity_id)
+            if inferred in {SensorRole.APPARENT_POWER, SensorRole.REACTIVE_POWER}:
+                metadata_role = inferred
         return (
             replace(raw_sensor, role=metadata_role)
             if metadata_role is not None
@@ -854,7 +933,10 @@ def _sensor_ref_from_raw(raw_sensor: Any) -> SensorRef | None:
     entity_id = raw_sensor.get("entity_id")
     if not entity_id:
         return None
-    if _harmonic_source_entity_excluded(str(entity_id)):
+    if (
+        _harmonic_source_entity_excluded(str(entity_id))
+        and raw_sensor.get("role") != SensorRole.HARMONIC_ACTIVE_POWER
+    ):
         return None
     unit = raw_sensor.get("unit")
     device_class = raw_sensor.get("device_class")
@@ -868,8 +950,24 @@ def _sensor_ref_from_raw(raw_sensor: Any) -> SensorRef | None:
         configured_role=raw_sensor.get("role"),
     )
     raw_role = raw_sensor.get("role")
-    if metadata_role is not None:
+    if resolved is not None:
+        # Explicit auxiliary channels share units with ordinary W and A.
+        if resolved == SensorRole.CURRENT and raw_role == SensorRole.PEAK_CURRENT:
+            resolved = SensorRole.PEAK_CURRENT
+        if (
+            resolved == SensorRole.REAL_POWER
+            and raw_role == SensorRole.HARMONIC_ACTIVE_POWER
+        ):
+            resolved = SensorRole.HARMONIC_ACTIVE_POWER
+        role = resolved
+    elif metadata_role is not None:
         role = metadata_role
+    elif (
+        raw_role == SensorRole.REAL_POWER.value
+        and explicit_sensor_role_from_entity_id(str(entity_id))
+        in {SensorRole.APPARENT_POWER, SensorRole.REACTIVE_POWER}
+    ):
+        role = explicit_sensor_role_from_entity_id(str(entity_id))
     elif raw_role == SensorRole.REAL_POWER.value and untyped_source_entity_excluded(
         str(entity_id)
     ):

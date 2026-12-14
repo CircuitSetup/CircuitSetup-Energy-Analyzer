@@ -6006,7 +6006,11 @@ def test_advanced_settings_schema_renders_optional_zero_defaults() -> None:
         "demand_capacity_settings",
         "standby_settings",
         "power_quality_settings",
+        "watch_settings",
     }
+    assert _schema_default(schema, "reset_watch_settings_to_defaults") is False
+    assert {"watch_temperature_entity", "watch_door_entity"} <= _schema_keys(schema)
+    assert "watch_pressure_entity" not in _schema_keys(schema)
     assert "leg_imbalance_warning_ratio" not in _schema_keys(schema)
     assert "balance_negative_tolerance_w" not in _schema_keys(schema)
     assert "solar_export_tolerance_w" not in _schema_keys(schema)

@@ -281,6 +281,10 @@ def circuit_is_learning(
     )
     return bool(
         isinstance(energy_evidence, Mapping)
+        # Measurement changes reset comparable energy values, not observation
+        # maturity for unrelated circuit features. Older payloads retain their
+        # status-based behavior until the next usage sample publishes readiness.
+        and energy_evidence.get("learning_complete") is not True
         and str(energy_evidence.get("status") or "") in _ENERGY_LEARNING_STATUSES
     )
 

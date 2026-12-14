@@ -950,6 +950,11 @@ class FeatureStore:
             f"{STORAGE_KEY}.{entry_id}",
             **store_options,
         )
+        # Stage summaries have a separate hourly checkpoint. They must not
+        # inflate every ordinary two-minute feature store write.
+        self.watch_store = HAStore(
+            hass, 1, f"{STORAGE_KEY}.watch.{entry_id}", **store_options
+        )
         self.data = FeatureStoreData()
 
     async def async_load(self: Self) -> FeatureStoreData:

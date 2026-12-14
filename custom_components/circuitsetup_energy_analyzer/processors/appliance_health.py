@@ -26,6 +26,7 @@ from ..models import (
 )
 from ..normalize import NormalizedCircuitSample
 from ..state import circuit_is_learning
+from ..usage import comparable_energy_days
 from .base import AlertPolicy, FeatureResult, ProcessingContext, StateUpdate
 
 type HealthAlertPolicyProvider = Callable[[str], AlertPolicy]
@@ -87,7 +88,7 @@ class ApplianceHealthProcessor:
         merge_gap_seconds = self._merge_gap_seconds_for_config(circuit_config)
         energy_history = context.store_data.energy_usage_by_circuit.get(circuit_id, {})
         energy_days = (
-            energy_history.get("days", ())
+            comparable_energy_days(energy_history)
             if isinstance(energy_history, Mapping)
             else ()
         )

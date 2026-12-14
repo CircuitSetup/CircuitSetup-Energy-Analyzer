@@ -849,6 +849,7 @@ export function createApplianceViewMethods({
         <h2>${this._escape(this._setupHealthText("checklist_heading"))}</h2>
         ${this._renderSetupHealthChecklist(payload.checklist)}
       </section>
+      ${this._renderMeasurementCoverage(payload.measurement_coverage)}
       <section class="panel" data-needs-attention>
         <h2>${this._escape(this._panelText("headers.needs_attention"))}</h2>
         ${this._renderNeedsAttention(payload.needs_attention, payload.issues)}
@@ -1117,11 +1118,70 @@ export function createApplianceViewMethods({
         .detail-summary summary { cursor:pointer; min-height:32px; }
       </style>
       ${this._renderDetailSummary(detail, issue)}
+      ${this._renderApplianceWatch(detail.appliance_watch)}
       ${section("history", "History", this._renderApplianceDetailHistory(payload.history) + this._renderSumpDriverHistory(detail.sump_driver_context))}
       ${section("comparisons", "Energy and comparisons", this._renderApplianceDailyCost(payload, detail) + ("<h2>" + this._escape(this._panelText("appliance_detail.today_vs_normal")) + "</h2>") + this._renderApplianceComparisons(detail.today_vs_normal, detail.learning_readiness))}
       ${section("behavior", "Behavior and learning", this._renderApplianceBehaviorHealth(detail))}
       ${section("diagnostics", "Specialist diagnostics", (alerts.length ? this._renderApplianceAlerts(alerts) : "") + this._renderWaterFlowContext(detail.water_flow_context) + this._renderPumpIncidents(detail.pump_incidents) + this._renderHvacEfficiency(detail.hvac_efficiency))}
     `;
+  }
+
+  _renderMeasurementCoverage(rows) {
+    if (!Array.isArray(rows) || !rows.length) return "";
+    const e = value => this._escape(String(value ?? ""));
+    const t = key => e(this._panelText("appliance_watch." + key));
+    const units = {w:"W", a:"A", v:"V", va:"VA", var:"VAR", pf:"PF"};
+    return `<details class="panel">
+      <summary>${t("coverage")}</summary>
+      <p class="muted">${t("alignment")}</p>
+      ${rows.map(row => {
+        const configured = (row.configured || []).map(name => e(this._friendlyFeature(name)));
+        const aligned = (row.metrics_available || []).map(key => Object.hasOwn(units, key) ? units[key] : t(key)).filter(Boolean);
+        return `<div class="detail-change"><strong>${e(row.name)}</strong>
+          <p>${t("configured")} · ${configured.join(", ") || "—"}</p>
+          <p>${t("aligned")} · ${aligned.join(", ") || t("none")}</p>
+          <p class="muted">${t("cadence")} · ${Number.isFinite(row.cadence_s) ? e(row.cadence_s) + " s" : "—"} · ${e(row.samples_today)} ${t("samples")}
+            ${row.observed_at ? " · " + e(this._formatDateTime(row.observed_at)) : ""}</p></div>`;
+      }).join("")}
+    </details>`;
+  }
+
+  _renderApplianceWatch(watch) {
+    if (!watch) return "";
+    const e = value => this._escape(String(value ?? ""));
+    const t = key => e(this._panelText("appliance_watch." + key));
+    const n = (value, digits = 2) => Number.isFinite(value) ? String(Number(value.toFixed(digits))) : "—";
+    const hours = value => Number.isFinite(value) ? n(value / 3600) + " h" : "—";
+    const status = watch.paused ? "paused" : watch.stale ? "stale" : watch.status;
+    const changed = ["watch", "possible_issue"].includes(status);
+    const units = {w:" W", var:" VAR", va:" VA", a:" A", v:" V", phase_deg:"°", harmonic_w:" W",
+      resistance_ohm:" Ω", temperature_c:" °C", pressure_kpa:" kPa", wh_per_l:" Wh/L", humidity_pct:"%"};
+    const fmt = (key, value) => key === "seconds" ? hours(value) : n(value, 3) + (Object.hasOwn(units, key) ? units[key] : "");
+    const comparisons = watch.paused || watch.stale ? [] : watch.comparisons || [];
+    return `<details class="panel detail-summary" ${changed ? "open" : ""}>
+      <summary><strong>${t("heading")} · ${t(status)}</strong></summary>
+      <p>${e(this._panelTextFormat("appliance_watch.summary", {days: n(watch.eligible_days), samples: n(watch.samples_today)}))}</p>
+      ${status === "learning" ? `<p class="muted">${t("requirement")}</p>` : ""}
+      ${watch.scope === "circuit" ? `<p>${t("circuit")}</p>` : ""}
+      ${watch.storage_available === false ? `<p>${t("unsaved")}</p>` : ""}
+      ${changed ? `<p class="muted">${t("passive")}</p>` : ""}
+      ${comparisons.map(row => `<div class="detail-change">
+        <strong>${t("stage")} ${e(row.stage)} · ${e(row.last_day)}</strong>
+        <dl class="detail-facts">
+          <div><dt>${t("typical")}</dt><dd>${n(row.typical_w)} W · ${hours(row.typical_seconds)}</dd></div>
+          <div><dt>${t("recent")}</dt><dd>${n(row.recent_w)} W · ${hours(row.recent_seconds)}</dd></div>
+        </dl>
+        ${(row.metrics || []).map(m => `<p><strong>${t(m.metric)}</strong> · ${fmt(m.metric, m.typical)} → ${fmt(m.metric, m.recent)}
+          ${Number.isFinite(m.low) && Number.isFinite(m.high) ? `(${t("range")} ${fmt(m.metric, m.low)}–${fmt(m.metric, m.high)})` : ""}
+          · ${t(m.trend)} ${m.days ? `· ${n(m.days)}/3 ${t("evidence")}` : ""}</p>`).join("")}
+        <p class="muted">${t("power_delta")} ${n(row.power_delta_kwh, 4)} kWh · ${t("time_delta")} ${n(row.time_delta_kwh, 4)} kWh</p>
+      </div>`).join("")}
+      ${watch.observed_at ? `<div class="detail-change"><strong>${t("today")}</strong>
+        <p class="muted">${t("observed")} · ${e(this._formatDateTime(watch.observed_at))} · ${hours(watch.unknown_s)} ${t("unknown")}</p>
+        ${Object.entries(watch.stages_today || {}).map(([key, row]) => `<p>${t("stage")} ${e(key)} · ${hours(row.seconds)} · ${n(row.visits)} ${t("visits")} ·
+          ${["w", "var", "va", "pf", "a", "crest", "phase_deg", "harmonic_w"].filter(k => Number.isFinite(row[k])).map(k => t(k) + " " + fmt(k, row[k])).join(" · ")}</p>`).join("")}
+      </div>` : ""}
+    </details>`;
   }
 
   _detailSummaryText(key, fallback) {
