@@ -1165,6 +1165,10 @@ export function createApplianceViewMethods({
       ${watch.scope === "circuit" ? `<p>${t("circuit")}</p>` : ""}
       ${watch.storage_available === false ? `<p>${t("unsaved")}</p>` : ""}
       ${changed ? `<p class="muted">${t("passive")}</p>` : ""}
+      ${changed && watch.stage_change ? `<p>${e(this._panelTextFormat("appliance_watch.stage_change", {
+        previous: watch.stage_change.previous_stage, next: watch.stage_change.new_stage,
+        typical: n(watch.stage_change.typical_w), recent: n(watch.stage_change.recent_w),
+      }))}</p>` : ""}
       ${comparisons.map(row => `<div class="detail-change">
         <strong>${t("stage")} ${e(row.stage)} · ${e(row.last_day)}</strong>
         <dl class="detail-facts">

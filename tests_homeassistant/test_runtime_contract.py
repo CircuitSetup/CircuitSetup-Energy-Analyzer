@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
@@ -22,7 +23,10 @@ from custom_components.circuitsetup_energy_analyzer.const import (
     ENTITY_DETAIL_EXPERT,
     ENTITY_DETAIL_STANDARD,
 )
-from custom_components.circuitsetup_energy_analyzer.coordinator import AnalyzerState
+from custom_components.circuitsetup_energy_analyzer.coordinator import (
+    AnalyzerState,
+    EnergyAnalyzerCoordinator,
+)
 from custom_components.circuitsetup_energy_analyzer.models import (
     ApplianceProfile,
     CircuitConfig,
@@ -36,6 +40,47 @@ from tests_homeassistant.test_lifecycle_gate import (
     _point_custom_components_at_worktree,
     _uses_hierarchical_entity_ids,
 )
+
+
+@pytest.mark.asyncio
+async def test_watch_accepts_only_fresh_unchanged_reports_and_unsubscribes(hass):
+    entity = "sensor.idle_fridge_watts"
+    attrs = {"unit_of_measurement": "W"}
+    hass.states.async_set(entity, "0", attrs)
+    updated = hass.states.get(entity).last_updated
+    coordinator = EnergyAnalyzerCoordinator(
+        hass,
+        entry_data={
+            CONF_CIRCUITS: [
+                {
+                    "circuit_id": "fridge",
+                    "name": "Fridge",
+                    "appliance_profile": "refrigerator",
+                    "mode": "single_phase",
+                    "sensors": [{"entity_id": entity, "role": "real_power"}],
+                }
+            ]
+        },
+    )
+    await coordinator.async_start([entity])
+    tracker = coordinator.watch.trackers["fridge"]
+    try:
+        assert tracker.today["samples"] == 1
+        coordinator.refresh_source_values()
+        assert tracker.today["samples"] == 1
+        hass.states.async_set(entity, "0", attrs)
+        await asyncio.sleep(0.7)
+        assert hass.states.get(entity).last_updated == updated
+        assert tracker.today["samples"] == 2
+        assert tracker.today["covered_s"] > 0
+        assert tracker.last == hass.states.get(entity).last_reported
+        coordinator.refresh_source_values()
+        assert tracker.today["samples"] == 2
+    finally:
+        await coordinator.async_stop()
+    hass.states.async_set(entity, "0", attrs)
+    await asyncio.sleep(0.7)
+    assert tracker.today["samples"] == 2
 
 
 class _NilmRuntimeCoordinator:

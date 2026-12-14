@@ -18,8 +18,11 @@ from ..normalize import (
 class SourceSampleBuilder:
     """Read HA source states and build normalized circuit samples."""
 
-    def __init__(self, hass: Any) -> None:
+    def __init__(
+        self, hass: Any, *, confirmed_watt_reports: dict[str, datetime] | None = None
+    ) -> None:
         self._hass = hass
+        self._confirmed_watt_reports = confirmed_watt_reports
 
     def sample_for_config(
         self,
@@ -151,8 +154,17 @@ class SourceSampleBuilder:
             if raw_state is None:
                 continue
             attributes = getattr(raw_state, "attributes", {}) or {}
-            # Reports can repeat cached values and must not advance electrical evidence.
+            # Ordinary analysis and secondary alignment always use last_updated.
             last_updated = getattr(raw_state, "last_updated", now) or now
+            if (
+                self._confirmed_watt_reports is not None
+                and sensor.role is SensorRole.REAL_POWER
+                and (report := self._confirmed_watt_reports.get(sensor.entity_id))
+                and report == getattr(raw_state, "last_reported", None)
+                and report > last_updated
+            ):
+                # Only Watch receives explicitly witnessed unchanged watt writes.
+                last_updated = report
             states[sensor.entity_id] = SourceState(
                 entity_id=sensor.entity_id,
                 state=str(getattr(raw_state, "state", "")),

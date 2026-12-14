@@ -12,6 +12,9 @@ from datetime import UTC, date, datetime, timedelta
 from math import isfinite
 from typing import Any
 
+from homeassistant.core import callback
+from homeassistant.helpers.event import async_track_state_report_event
+
 from .appliance_watch import (
     MAX_STAGES,
     PUMPS,
@@ -20,6 +23,7 @@ from .appliance_watch import (
 )
 from .const import CONF_ADVANCED_SETTINGS
 from .local_time import local_date
+from .managers.source_samples import SourceSampleBuilder
 from .models import CircuitConfig, SensorRole
 from .normalize import NormalizedCircuitSample
 from .storage import RETENTION_WINDOWS
@@ -134,6 +138,8 @@ def _restore(tracker: StageTracker, raw: dict, now: datetime, zone: str | None) 
     if not isinstance(reference, dict) or not reference.keys() <= anchors.keys():
         raise ValueError("invalid reference")
     for learned in reference.values():
+        if "replaced_by" in learned and learned["replaced_by"] not in anchors:
+            raise ValueError("unknown replacement stage")
         if date.fromisoformat(learned["through"]) >= today:
             raise ValueError("invalid reference date")
         stats = learned["stats"]
@@ -170,6 +176,72 @@ class WatchRuntime:
         self._save_allowed = True
         self._save_lock = asyncio.Lock()
         self._last_save: datetime | None = None
+        self._unsub_reports = None
+        self._reports: dict[str, datetime] = {}
+        self._report_samples = SourceSampleBuilder(
+            coordinator.hass, confirmed_watt_reports=self._reports
+        )
+        self._report_timer: asyncio.TimerHandle | None = None
+        self._pending_reports: set[str] = set()
+
+    def start_reports(self, debounce_s: float) -> None:
+        """Listen only for actual, unchanged meter writes outside state_changed."""
+        self.stop_reports()
+        hass = self.owner.hass
+        circuits: dict[str, set[str]] = {}
+        for key, tracker in self.trackers.items():
+            for sensor in tracker.config.sensors:
+                if sensor.role is SensorRole.REAL_POWER:
+                    circuits.setdefault(sensor.entity_id, set()).add(key)
+        if not circuits or not hasattr(getattr(hass, "bus", None), "async_listen"):
+            return
+
+        @callback
+        def reported(event):
+            entity = event.data["entity_id"]
+            report = getattr(event.data.get("new_state"), "last_reported", None)
+            if not isinstance(report, datetime) or report.tzinfo is None:
+                return
+            if entity in self._reports and report <= self._reports[entity]:
+                return
+            self._reports[entity] = report
+            self._pending_reports.update(circuits[entity])
+            if self._report_timer is None:
+                self._report_timer = asyncio.get_running_loop().call_later(
+                    debounce_s, self._ingest_reports
+                )
+
+        self._unsub_reports = async_track_state_report_event(
+            hass, list(circuits), reported
+        )
+
+    def stop_reports(self) -> None:
+        if self._unsub_reports is not None:
+            self._unsub_reports()
+            self._unsub_reports = None
+        if self._report_timer is not None:
+            self._report_timer.cancel()
+            self._report_timer = None
+        self._pending_reports.clear()
+        self._reports.clear()
+
+    def _ingest_reports(self) -> None:
+        """Coalesce split legs and leave regular analytics and alerts untouched."""
+        self._report_timer = None
+        now = self.owner.current_time()
+        rollover = False
+        for key in self._pending_reports:
+            if tracker := self.trackers.get(key):
+                config = tracker.config
+                self.observe(
+                    config, self._report_samples.sample_for_config(config, now)
+                )
+                rollover |= tracker.pending
+        self._pending_reports.clear()
+        if (
+            rollover or self._last_save is None or now - self._last_save >= _CHECKPOINT
+        ) and not self._save_lock.locked():
+            self.owner.hass.async_create_task(self.async_flush(now))
 
     def _settings(self, key: str) -> Mapping:
         raw = self.owner.options.get(
@@ -219,6 +291,17 @@ class WatchRuntime:
             return
         if stamp is not None and tracker.last and stamp <= tracker.last:
             return
+        if stamp is None and tracker.last is not None and self._reports:
+            # A cached read can expire in the ordinary pipeline while idle
+            # writes are still arriving. An unavailable source still breaks a block.
+            confirmed = self._report_samples.sample_for_config(config, sample.timestamp)
+            if (
+                confirmed.real_power is not None
+                and dict(confirmed.source_updated_at_by_role).get(SensorRole.REAL_POWER)
+                == tracker.last
+                and sample.timestamp - tracker.last <= timedelta(minutes=1)
+            ):
+                return
         settings = self._settings(key)
         hass = self.owner.hass
         auxiliary = read_watch_electrical(hass, settings, stamp) if stamp else {}
@@ -246,6 +329,7 @@ class WatchRuntime:
             or detail.get("last_day", yesterday.isoformat()) != yesterday.isoformat()
         ):
             detail.update(status="learning", metrics=[], comparisons=[])
+            detail.pop("stage_change", None)
         # Electrical evidence on a pump CT can include lighting and other loads.
         if tracker.config.appliance_profile in PUMPS:
             detail["scope"] = "circuit"
@@ -272,6 +356,7 @@ class WatchRuntime:
 
     def reset(self, key: str) -> None:
         if key in self.trackers:
+            self._pending_reports.discard(key)
             self.trackers[key] = StageTracker(self.trackers[key].config)
             self._dirty = True
 

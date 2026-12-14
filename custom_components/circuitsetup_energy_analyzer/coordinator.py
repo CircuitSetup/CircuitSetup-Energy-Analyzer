@@ -338,6 +338,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
                 entities.append(entity_id)
         entities.extend(self.watch.context_entities())
         await self.source_updates.async_start(tuple(dict.fromkeys(entities)))
+        self.watch.start_reports(SOURCE_STATE_UPDATE_DEBOUNCE_SECONDS)
         self._refresh_expected_schedule_interval_listener()
         self.refresh_source_values()
         listen = getattr(getattr(self.hass, "bus", None), "async_listen_once", None)
@@ -362,6 +363,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
         if self._unsub_expected_schedule_interval is not None:
             self._unsub_expected_schedule_interval()
             self._unsub_expected_schedule_interval = None
+        self.watch.stop_reports()
         await self.source_updates.async_stop()
         try:
             await self._async_save_store(self.current_time())

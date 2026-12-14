@@ -2200,6 +2200,13 @@ assert.ok(html.includes("Watch") && html.includes("Power factor"));
 assert.ok(html.includes("0.49") && html.includes("0.038"));
 assert.ok(html.includes("circuit") && !html.includes("<img>"));
 assert.ok(!html.includes("undefined") && !html.includes("NaN"));
+const altered = panel._renderApplianceWatch({
+  ...watch, comparisons: [], stage_change: {
+    previous_stage: "1", new_stage: "<img>", typical_w: 90, recent_w: 150,
+  },
+});
+assert.ok(altered.includes("90 W") && altered.includes("150 W"));
+assert.ok(altered.includes("operating mode") && !altered.includes("<img>"));
 const health = panel._renderMeasurementCoverage([
   {name:"<img>", cadence_s:10, metrics_available:["w","pf","var"], samples_today:12},
 ]);

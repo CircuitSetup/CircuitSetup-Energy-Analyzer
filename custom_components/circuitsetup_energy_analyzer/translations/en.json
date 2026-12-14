@@ -3132,6 +3132,7 @@
         "requirement": "Each stage needs 14 reference days and 3 later days with similar conditions. At least 80% of each day must be covered.",
         "circuit": "This measurement covers the whole circuit. Other loads may contribute.",
         "passive": "Shown here only. Check for changes in use or operating conditions before assuming a fault.",
+        "stage_change": "For three days, stage {next} ({recent} W) appeared while stage {previous} (usually {typical} W) was absent. Check whether the operating mode changed.",
         "unsaved": "Storage unavailable. Learning may be lost on restart.",
         "stage": "Stage",
         "typical": "Typical",

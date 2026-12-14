@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from math import isfinite
 from statistics import median
 from typing import Any
@@ -64,7 +65,7 @@ def _learn(series: list[tuple[str, dict]], learned: dict) -> dict:
             round(x, 5) for x in (base.median, base.mad, base.p10, base.p90)
         ]
         cutoffs[metric] = observations[-1][0]
-    return {"through": cutoffs["w"], "stats": stats, "cutoffs": cutoffs}
+    return {**learned, "through": cutoffs["w"], "stats": stats, "cutoffs": cutoffs}
 
 
 def _comparable(stats: dict, recent: list[dict]) -> bool:
@@ -130,9 +131,64 @@ def _compare(metric: str, base: list, rows: list[dict]) -> dict | None:
     }
 
 
+def _stage_change(days: list[dict], reference: dict) -> dict | None:
+    """Flag one clear change of operating mode without conflating two stages."""
+    recent = days[-RECENT_DAYS:]
+    if (
+        len(recent) < RECENT_DAYS
+        or (
+            date.fromisoformat(recent[-1]["date"])
+            - date.fromisoformat(recent[0]["date"])
+        ).days
+        != RECENT_DAYS - 1
+    ):
+        return None
+    present = [set(day["stages"]) for day in recent]
+    appeared = set.intersection(*present) - reference.keys()
+    disappeared = reference.keys() - set.union(*present)
+    candidates = []
+    for old in disappeared:
+        learned = reference[old]
+        stats = learned["stats"]
+        usual = stats["w"][0]
+        if usual < 10 or learned["through"] >= recent[0]["date"]:
+            continue
+        # Anchor the lookback at the old stage's last appearance. If coverage
+        # delays confirmation, earlier replacement days are not coexistence.
+        end = max(
+            (i for i, day in enumerate(days, 1) if old in day["stages"]), default=0
+        )
+        previous = days[max(0, end - 7) : end]
+        for new in appeared:
+            if learned.get("replaced_by") != new:
+                # Avoid pairing infrequent stages or stages that normally coexist.
+                if sum(old in d["stages"] for d in previous) < 5:
+                    continue
+                if any(new in d["stages"] for d in previous[:-1]):
+                    continue
+            rows = [day["stages"][new] for day in recent]
+            watts = median(row["w"] for row in rows)
+            duration = median(row["seconds"] for row in rows)
+            if (
+                watts >= 10
+                and abs(watts - usual) >= max(6, 0.1 * usual)
+                and 0.5 * stats["seconds"][0] <= duration <= 2 * stats["seconds"][0]
+                and _comparable(stats, rows)
+            ):
+                candidates.append(
+                    {
+                        "previous_stage": old,
+                        "new_stage": new,
+                        "typical_w": usual,
+                        "recent_w": watts,
+                    }
+                )
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def evaluate_watch(days: list[dict], reference: dict | None = None) -> dict:
     """One vote per local date. Keep trained statistics separate from recent data."""
-    reference = dict(reference or {})
+    reference = {stage: dict(base) for stage, base in (reference or {}).items()}
     latest = max((day["date"] for day in days), default=None)
     dates = {day["date"]: day for day in days if eligible_day(day)}
     days = [dates[k] for k in sorted(dates)]
@@ -149,11 +205,25 @@ def evaluate_watch(days: list[dict], reference: dict | None = None) -> dict:
         for stage, row in day["stages"].items():
             if row.get("seconds", 0) > 0:
                 by_stage.setdefault(stage, []).append((day["date"], row))
-    priority = 0
+    # Recovery clears the displayed change, but its days cannot retroactively
+    # become a normal reference. Relearn explicitly accepts a new operating mode.
+    held = {base.get("replaced_by") for base in reference.values()}
     for stage, series in by_stage.items():
-        if stage not in reference and len(series) < REFERENCE_DAYS:
+        if stage not in held and (stage in reference or len(series) >= REFERENCE_DAYS):
+            reference[stage] = _learn(series, reference.get(stage, {}))
+    priority = 0
+    if (
+        days
+        and days[-1]["date"] == latest
+        and (change := _stage_change(days, reference))
+    ):
+        reference[change["previous_stage"]]["replaced_by"] = change["new_stage"]
+        result.update(status="watch", stage_change=change, last_day=latest)
+        priority = 2
+    for stage, series in by_stage.items():
+        if stage not in reference:
             continue
-        learned = reference[stage] = _learn(series, reference.get(stage, {}))
+        learned = reference[stage]
         stats = learned["stats"]
         recent = [row for stamp, row in series if stamp > learned["through"]]
         if (

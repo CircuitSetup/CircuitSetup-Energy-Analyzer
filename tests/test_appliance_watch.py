@@ -276,3 +276,75 @@ def test_late_secondary_channel_needs_its_own_independent_reference():
     assert result["status"] == "watch"
     assert result["metrics"][0]["typical"] == -16
     assert "var" not in reference["1"]["stats"]
+
+
+def replacement_day(n, w=150):
+    row = day(n, w=w)
+    row["stages"]["2"] = row["stages"].pop("1")
+    return row
+
+
+@pytest.mark.parametrize("ramp", [[], [100, 110, 120]])
+def test_larger_stage_departure_remains_a_watch_across_retention(ramp):
+    rows = [day(n) for n in range(14)]
+    rows.extend(day(n + 14, w=w) for n, w in enumerate(ramp))
+    reference = evaluate_watch(rows)["reference"]
+    for n in range(25):
+        rows.append(replacement_day(len(rows)))
+        result = evaluate_watch(rows[-18:], reference)
+        reference = result["reference"]
+        if n < 2:
+            assert result["status"] == "learning"
+        else:
+            assert result["status"] == "watch"
+            assert result["stage_change"]["previous_stage"] == "1"
+            assert result["stage_change"]["new_stage"] == "2"
+            assert result["stage_change"]["typical_w"] == 90
+            assert result["stage_change"]["recent_w"] == 150
+            assert result["notifications_enabled"] is False
+            assert "2" not in reference
+    rows.extend(day(n) for n in range(len(rows), len(rows) + 3))
+    assert evaluate_watch(rows[-18:], reference)["status"] == "normal"
+
+
+def test_early_coverage_gaps_delay_stage_replacement_across_restarts():
+    rows = [day(n) for n in range(14)]
+    reference = evaluate_watch(rows)["reference"]
+    for n in range(14, 40):
+        latest = replacement_day(n)
+        if n in (15, 17):
+            latest["covered_s"] = 1000
+        rows.append(latest)
+        result = evaluate_watch(rows[-18:], reference)
+        reference = json.loads(json.dumps(result["reference"]))
+        assert result["status"] == ("learning" if n < 20 else "watch")
+        assert "2" not in reference
+
+
+def test_brief_recovery_does_not_train_on_days_already_under_watch():
+    rows = [day(n) for n in range(14)]
+    reference = evaluate_watch(rows)["reference"]
+    for n in range(14, 40):
+        rows.append(day(n) if n == 36 else replacement_day(n))
+        result = evaluate_watch(rows[-18:], reference)
+        reference = result["reference"]
+        if n in (35, 39):
+            assert result["status"] == "watch"
+        if 36 <= n < 39:
+            assert "stage_change" not in result
+        assert "2" not in reference
+
+
+def test_additional_stage_and_unreliable_days_are_not_replacements():
+    rows = [day(n) for n in range(14)]
+    new = [replacement_day(n) for n in range(14, 17)]
+    for n, row in enumerate(new):
+        row["stages"].update(day(n)["stages"])
+    assert evaluate_watch(rows + new)["status"] == "normal"
+    new = [replacement_day(n) for n in range(14, 17)]
+    new[1]["excluded"] = True
+    assert evaluate_watch(rows + new)["status"] == "learning"
+    assert (
+        evaluate_watch(rows + [replacement_day(n, 0) for n in range(14, 17)])["status"]
+        == "learning"
+    )
