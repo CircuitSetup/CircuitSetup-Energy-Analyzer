@@ -146,7 +146,9 @@ async def test_unsupported_feature_store_is_left_intact(
     original = {"learned_history": {"pump": [1, 2, 3]}}
     await Store(hass, version, key, minor_version=minor).async_save(original)
 
-    with pytest.raises(ConfigEntryError, match="unsupported storage schema"):
+    with pytest.raises(
+        ConfigEntryError, match=rf"unsupported storage schema {version}\b"
+    ):
         await FeatureStore(hass, entry_id).async_load()
 
     assert await Store(hass, version, key, minor_version=minor).async_load() == original

@@ -954,13 +954,22 @@ class FeatureStore:
 
     async def async_load(self: Self) -> FeatureStoreData:
         """Load stored data and return the in-memory payload."""
+        from homeassistant import exceptions as ha_exceptions
+
+        # Newer HA rejects future major versions before calling _async_migrate_func.
+        version_error = getattr(
+            ha_exceptions, "UnsupportedStorageVersionError", InvalidFeatureStoreData
+        )
         try:
             self.data = feature_store_data_from_dict(await self._store.async_load())
-        except InvalidFeatureStoreData as err:
-            from homeassistant.exceptions import ConfigEntryError
-
-            raise ConfigEntryError(
-                f"Cannot load {self._store.key}: {err}. The original was left "
+        except (InvalidFeatureStoreData, version_error) as err:
+            reason = (
+                str(err)
+                if isinstance(err, InvalidFeatureStoreData)
+                else f"unsupported storage schema {err.found_version}"
+            )
+            raise ha_exceptions.ConfigEntryError(
+                f"Cannot load {self._store.key}: {reason}. The original was left "
                 "unchanged. Use a compatible Analyzer version or restore a backup."
             ) from err
         return self.data
