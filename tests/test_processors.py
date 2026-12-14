@@ -17804,6 +17804,29 @@ def test_repeated_short_cycles_use_already_repeated_policy() -> None:
     assert unchanged.notifications == []
 
 
+def test_power_measurement_upgrade_does_not_integrate_a_legacy_reading() -> None:
+    from custom_components.circuitsetup_energy_analyzer.managers import (
+        processing_pipeline,
+    )
+
+    now = datetime(2026, 12, 1, 12, tzinfo=UTC)
+    config = CircuitConfig(
+        "fridge", "Fridge", ApplianceProfile.REFRIGERATOR, CircuitMode.SINGLE_PHASE
+    )
+    history = {
+        "energy_source": "derived_from_power",
+        "derived_energy_kwh": 3.0,
+        "derived_energy_last_sample_at": (now - timedelta(seconds=30)).isoformat(),
+        "derived_energy_last_power_w": 800.0,
+    }
+    sample = NormalizedCircuitSample(
+        circuit_id="fridge", timestamp=now, real_power=100.0
+    )
+    first = processing_pipeline._energy_sample(config, sample, history)
+    assert first.energy == 3.0
+    assert history["derived_energy_last_power_w"] == 100.0
+
+
 @pytest.mark.asyncio
 async def test_pipeline_applies_learning_transition_before_appliance_health() -> None:
     from custom_components.circuitsetup_energy_analyzer.managers import (
@@ -17823,6 +17846,11 @@ async def test_pipeline_applies_learning_transition_before_appliance_health() ->
 
     days, events = _appliance_health_history(17)
     context = _appliance_health_context(days=days, events=events, learning=True)
+    # This test exercises learning order with an already compatible derived series.
+    context.store_data.energy_usage_by_circuit["fridge"].update(
+        energy_source="derived_from_power",
+        energy_measurement_version="derived_from_power:2",
+    )
     state_reducer = StateReducer()
 
     class _Coordinator:
@@ -17901,3 +17929,65 @@ async def test_pipeline_applies_learning_transition_before_appliance_health() ->
         "possible_degradation"
     )
     assert [alert.feature for alert in alerts] == ["efficiency_degradation"]
+
+
+@pytest.mark.parametrize("versioned", [False, True])
+def test_appliance_health_ignores_incompatible_derived_energy_period(
+    versioned: bool,
+) -> None:
+    from custom_components.circuitsetup_energy_analyzer.processors import (
+        ApplianceHealthProcessor,
+    )
+
+    days, events = _appliance_health_history(19)
+    context = _appliance_health_context(days=days, events=events, learning=False)
+    history = context.store_data.energy_usage_by_circuit["fridge"]
+    history["energy_source"] = "derived_from_power"
+    if versioned:
+        history["energy_measurement_version"] = "derived_from_power:2"
+        history["energy_baseline_started_on"] = "2026-07-14"
+    policy = _CaptureAlertPolicy()
+    processor = ApplianceHealthProcessor(
+        alert_policy_for_circuit=lambda _circuit_id: policy,
+        merge_gap_seconds_for_config=lambda _config: 60.0,
+    )
+    config = CircuitConfig(
+        circuit_id="fridge",
+        name="Kitchen Fridge",
+        appliance_profile=ApplianceProfile.REFRIGERATOR,
+        mode=CircuitMode.SINGLE_PHASE,
+    )
+    result = processor.process(_energy_sample(120.5), config, context)
+    assert result.alerts == []
+    assert history["days"] == days
+
+
+def test_old_derived_to_native_transition_relearns_energy_baseline() -> None:
+    from custom_components.circuitsetup_energy_analyzer.managers import (
+        processing_pipeline,
+    )
+
+    history = {
+        "energy_source": "derived_from_power",
+        "derived_energy_kwh": 10.0,
+        "last_energy_kwh": 10.0,
+        "last_sample_at": "2026-06-11T11:30:00+00:00",
+        "days": [{"date": "2026-06-10", "usage_kwh": 0.5, "complete": True}],
+    }
+    config = CircuitConfig(
+        circuit_id="fridge",
+        name="Fridge",
+        mode=CircuitMode.SINGLE_PHASE,
+        appliance_profile=ApplianceProfile.REFRIGERATOR,
+        sensors=(SensorRef("sensor.fridge_energy", SensorRole.ENERGY),),
+    )
+    sample = processing_pipeline._energy_sample(config, _energy_sample(100.0), history)
+    result = record_energy_usage(
+        history,
+        circuit_id="fridge",
+        timestamp=sample.timestamp,
+        energy_kwh=sample.energy,
+        settings=EnergyUsageSettings(window_days=1),
+    )
+    assert result.baseline_day_count == 0
+    assert result.daily_usage_kwh == 0.0

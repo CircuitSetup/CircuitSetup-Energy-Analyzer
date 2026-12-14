@@ -30,6 +30,8 @@ _UNIT_SCALE_BY_ROLE = {
     },
     SensorRole.CURRENT: {"ka": 1_000.0, "ma": 0.001, "Ma": 1_000_000.0},
     SensorRole.PEAK_CURRENT: {"ka": 1_000.0, "ma": 0.001, "Ma": 1_000_000.0},
+    SensorRole.HARMONIC_ACTIVE_POWER: {"kw": 1_000.0, "mw": 0.001, "Mw": 1_000_000.0},
+    SensorRole.PHASE_ANGLE: {"rad": 180.0 / math.pi},
     SensorRole.POWER_FACTOR: {"%": 0.01},
     SensorRole.VOLTAGE: {"kv": 1_000.0, "mv": 0.001, "Mv": 1_000_000.0},
 }
@@ -72,6 +74,8 @@ class NormalizedCircuitSample(CircuitSample):
     leg_a_real_power: float | None = None
     leg_b_real_power: float | None = None
     peak_current: float | None = None
+    phase_angle: float | None = None
+    harmonic_active_power: float | None = None
     max_leg_current: float | None = None
     leg_a_current: float | None = None
     leg_b_current: float | None = None
@@ -83,6 +87,8 @@ class NormalizedCircuitSample(CircuitSample):
     # Aggregate freshness uses the oldest leg, while a new observation can
     # arrive on any contributing real-power sensor.
     real_power_source_timestamps: tuple[datetime, ...] = ()
+    # Keep both contributing timestamps for synchronized split-phase features.
+    dual_source_times: tuple[tuple[SensorRole, datetime, datetime], ...] = ()
 
     @property
     def real_power_w(self) -> float | None:
@@ -213,6 +219,8 @@ def build_circuit_sample(
         real_power=real_power,
         current=values.get(SensorRole.CURRENT),
         peak_current=values.get(SensorRole.PEAK_CURRENT),
+        phase_angle=values.get(SensorRole.PHASE_ANGLE),
+        harmonic_active_power=values.get(SensorRole.HARMONIC_ACTIVE_POWER),
         max_leg_current=max_leg_current,
         voltage=values.get(SensorRole.VOLTAGE),
         reactive_power=values.get(SensorRole.REACTIVE_POWER),

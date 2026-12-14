@@ -233,6 +233,7 @@ def test_record_energy_usage_marks_first_sample_waiting_for_delta() -> None:
     assert result.daily_usage_kwh == 0.0
     assert result.tracking_status == "waiting_for_delta"
     assert result.status_reason == "first_cumulative_sample"
+    assert result.learning_complete is False
 
 
 def test_record_energy_usage_uses_ha_local_date_for_daily_bucket() -> None:
@@ -287,6 +288,7 @@ def test_record_energy_usage_keeps_waiting_until_positive_delta() -> None:
     assert result.daily_usage_kwh == 0.0
     assert result.tracking_status == "waiting_for_delta"
     assert result.status_reason == "no_positive_delta_observed"
+    assert result.learning_complete is False
     assert history["days"] == []
 
 
@@ -502,3 +504,85 @@ def test_wide_cross_midnight_gap_is_not_complete() -> None:
         (1.0, False),
         (3.0, False),
     ]
+
+
+def test_derived_upgrade_relearns_without_changing_retained_daily_totals() -> None:
+    history = {
+        "energy_source": "derived_from_power",
+        "last_energy_kwh": 10.0,
+        "last_sample_at": "2026-06-03T11:00:00+00:00",
+        "days": [
+            {"date": "2026-06-02", "usage_kwh": 0.5, "complete": True},
+            {"date": "2026-06-03", "usage_kwh": 1.0},
+        ],
+    }
+    result = record_energy_usage(
+        history,
+        circuit_id="fridge",
+        timestamp=datetime(2026, 6, 3, 12, tzinfo=UTC),
+        energy_kwh=11.0,
+        settings=EnergyUsageSettings(window_days=1),
+    )
+    assert result.daily_usage_kwh == 2.0
+    assert result.baseline_day_count == 0
+    assert result.spike is None
+    assert history["days"][0] == {
+        "date": "2026-06-02",
+        "usage_kwh": 0.5,
+        "complete": True,
+    }
+    # A persisted restart must retain the original boundary and learn new days.
+    import json
+
+    history = json.loads(json.dumps(history))
+    history["days"].append({"date": "2026-06-04", "usage_kwh": 2.5, "complete": True})
+    result = record_energy_usage(
+        history,
+        circuit_id="fridge",
+        timestamp=datetime(2026, 6, 5, 12, tzinfo=UTC),
+        energy_kwh=11.0,
+        settings=EnergyUsageSettings(window_days=1),
+    )
+    assert result.baseline_day_count == 1
+    assert result.baseline_total_kwh == 2.5
+    assert result.average_kwh_per_day == 2.5
+
+
+def test_energy_source_change_starts_new_comparable_period() -> None:
+    history = {
+        "energy_source": "native",
+        "energy_measurement_version": "derived_from_power:2",
+        "last_energy_kwh": 10.0,
+        "last_sample_at": "2026-06-03T11:00:00+00:00",
+        "days": [{"date": "2026-06-02", "usage_kwh": 0.5, "complete": True}],
+    }
+    result = record_energy_usage(
+        history,
+        circuit_id="fridge",
+        timestamp=datetime(2026, 6, 3, 12, tzinfo=UTC),
+        energy_kwh=10.1,
+        settings=EnergyUsageSettings(window_days=1),
+    )
+    assert result.baseline_day_count == 0
+
+
+def test_energy_comparability_reset_preserves_observed_learning_maturity() -> None:
+    history = {
+        "energy_source": "derived_from_power",
+        "last_energy_kwh": 10.0,
+        "last_sample_at": "2026-06-11T11:00:00+00:00",
+        "days": [
+            {"date": f"2026-06-{day:02d}", "usage_kwh": 0.5, "complete": True}
+            for day in range(4, 11)
+        ],
+    }
+    result = record_energy_usage(
+        history,
+        circuit_id="fridge",
+        timestamp=datetime(2026, 6, 11, 12, tzinfo=UTC),
+        energy_kwh=10.0,
+        settings=EnergyUsageSettings(),
+    )
+    assert result.baseline_day_count == 0
+    assert result.spike is None
+    assert result.learning_complete is True

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -9,6 +9,7 @@ from .local_time import TimeZone, as_ha_local, local_date, local_day_time
 
 DEFAULT_USAGE_WINDOW_DAYS = 7
 DEFAULT_DAILY_USAGE_SPIKE_RATIO = 0.25
+DERIVED_ENERGY_VERSION = "derived_from_power:2"
 _MAX_DERIVED_ENERGY_INTERVAL = timedelta(minutes=10)
 _MAX_RELIABLE_CROSS_DAY_INTERVAL = timedelta(hours=2)
 
@@ -53,6 +54,7 @@ class EnergyUsageResult:
     daily_usage_share: float
     tracking_status: str
     status_reason: str
+    learning_complete: bool = False
     spike: EnergyUsageSpike | None = None
 
 
@@ -104,6 +106,7 @@ def record_energy_usage(
     window_days = max(int(settings.window_days), 1)
     threshold_ratio = max(float(settings.daily_spike_ratio), 0.0)
     today = _calendar_date(timestamp, time_zone).isoformat()
+    _update_energy_measurement_period(history, today)
     days = _coerce_days(history.get("days"))
     _update_day_coverage(
         history,
@@ -150,8 +153,9 @@ def record_energy_usage(
         time_zone=time_zone,
     )
 
-    prior_days = _prior_days(days, today, window_days)
-    average_days = _prior_days(days, today, DEFAULT_USAGE_WINDOW_DAYS)
+    comparable_days = comparable_energy_days(history)
+    prior_days = _prior_days(comparable_days, today, window_days)
+    average_days = _prior_days(comparable_days, today, DEFAULT_USAGE_WINDOW_DAYS)
     today_usage = _round_kwh(_usage_for_date(days, today))
     average_kwh_per_day = (
         _round_kwh(sum(day["usage_kwh"] for day in average_days) / len(average_days))
@@ -196,6 +200,11 @@ def record_energy_usage(
         daily_usage_share=daily_usage_share,
         tracking_status=tracking_status,
         status_reason=status_reason,
+        learning_complete=(
+            not initial_sample
+            and has_observed_positive_delta
+            and len(_prior_days(days, today, window_days)) >= window_days
+        ),
     )
     if (
         baseline_day_count < window_days
@@ -231,6 +240,36 @@ def record_energy_usage(
         status_reason="daily_usage_above_threshold",
         spike=spike,
     )
+
+
+def _update_energy_measurement_period(history: dict[str, Any], today: str) -> None:
+    """Keep historical totals while separating incompatible measurement periods."""
+    source = str(history.get("energy_source") or "native")
+    version = (
+        DERIVED_ENERGY_VERSION if source == "derived_from_power" else f"{source}:1"
+    )
+    previous = history.get("energy_measurement_version")
+    if previous != version:
+        if previous is not None or source == "derived_from_power":
+            # The transition day can contain both semantics, so learning starts
+            # with the next complete local day. Do not reset today's accounting.
+            history["energy_baseline_started_on"] = today
+        history["energy_measurement_version"] = version
+
+
+def comparable_energy_days(history: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Return retained daily totals belonging to the current measurement period."""
+    if (
+        history.get("energy_source") == "derived_from_power"
+        and history.get("energy_measurement_version") != DERIVED_ENERGY_VERSION
+    ):
+        return []
+    cutoff = str(history.get("energy_baseline_started_on") or "")
+    return [
+        day
+        for day in history.get("days", ())
+        if isinstance(day, dict) and str(day.get("date", "")) > cutoff
+    ]
 
 
 def _coerce_days(raw_days: Any) -> list[dict[str, float | str | bool]]:

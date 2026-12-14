@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
 from .state import circuit_is_learning
+from .usage import comparable_energy_days
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,7 +192,7 @@ def digest_items_for_coordinator(
             if isinstance(energy_history, Mapping)
             else {}
         )
-        days = history.get("days", ()) if isinstance(history, Mapping) else ()
+        days = comparable_energy_days(history) if isinstance(history, Mapping) else ()
         week_values = _complete_daily_values_between(days, week_start, week_end)
         prior_values = _complete_daily_values_between(days, prior_start, prior_end)
         week_dates = {day.isoformat() for day in week_values}

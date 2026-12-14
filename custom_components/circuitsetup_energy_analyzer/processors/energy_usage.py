@@ -26,7 +26,12 @@ from ..contextual_baseline import (
 from ..local_time import TimeZone, as_ha_local, local_date
 from ..models import CircuitConfig, SensorRole
 from ..normalize import NormalizedCircuitSample
-from ..usage import EnergyUsageSettings, EnergyUsageSpike, record_energy_usage
+from ..usage import (
+    EnergyUsageSettings,
+    EnergyUsageSpike,
+    comparable_energy_days,
+    record_energy_usage,
+)
 from .base import AlertPolicy, FeatureResult, ProcessingContext, StateUpdate
 
 type EnergyUsageSettingsProvider = Callable[
@@ -252,6 +257,7 @@ def energy_usage_evidence_payload(
         "baseline_total_kwh": result.baseline_total_kwh,
         "baseline_window_days": result.window_days,
         "baseline_day_count": result.baseline_day_count,
+        "learning_complete": result.learning_complete,
         "threshold_ratio": result.threshold_ratio,
         "threshold_kwh": result.threshold_kwh,
         "daily_usage_share_percent": round(result.daily_usage_share * 100, 1),
@@ -293,6 +299,8 @@ def _contextual_daily_energy_comparison(
         [],
     )
     current_local_date = local_date(context.now, context.time_zone)
+    history = context.store_data.energy_usage_by_circuit.get(circuit_id, {})
+    cutoff = str(history.get("energy_baseline_started_on") or "")
     historical_samples = [
         item
         for item in stored_contextual_samples(
@@ -301,6 +309,7 @@ def _contextual_daily_energy_comparison(
             cache=context.contextual_samples_cache,
         )
         if local_date(item.timestamp, context.time_zone) < current_local_date
+        and local_date(item.timestamp, context.time_zone).isoformat() > cutoff
     ]
     selected = select_contextual_baseline(
         circuit_id=circuit_id,
@@ -309,7 +318,11 @@ def _contextual_daily_energy_comparison(
         fallback_contexts=daily_energy_fallback_contexts(context_key),
     )
 
-    if result.daily_usage_kwh > 0.0 and baseline_eligible:
+    if (
+        result.daily_usage_kwh > 0.0
+        and baseline_eligible
+        and current_local_date.isoformat() > cutoff
+    ):
         samples = context.store_data.contextual_baseline_samples_by_circuit.setdefault(
             circuit_id,
             [],
@@ -455,7 +468,7 @@ def _daily_energy_projection(
     context: ProcessingContext,
 ) -> dict[str, Any]:
     history = context.store_data.energy_usage_by_circuit.get(result.circuit_id, {})
-    raw_days = history.get("days") if isinstance(history, dict) else None
+    raw_days = comparable_energy_days(history) if isinstance(history, dict) else None
     if not isinstance(raw_days, list) or selected.median <= 0.0:
         return {}
     today = local_date(context.now, context.time_zone).isoformat()

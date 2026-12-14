@@ -184,6 +184,18 @@ Expand the sections below for:
 
 Direct measurements and **Estimated by NILM** values are labeled separately. Low-confidence NILM asks for review; it does not establish an appliance fault.
 
+### Operating patterns and Watch
+
+Open **Appliance Detail → Operating patterns** on a supported direct meter. Two refrigerator stages can draw nearly identical watts while using very different reactive power (VAR) and apparent power (VA). The Analyzer uses those differences and power factor to separate up to five recurring operating stages. Each comparison shows the usual range, the recent value and how much of the daily energy difference came from runtime or running watts.
+
+**Setup Health → Appliance measurements** shows configured roles, the last aligned measurements and observed update interval. Watch uses six distinct, stable watt readings per block. A fresh report of the same wattage counts, including zero while idle. Rereading a cached state adds no coverage. At ten-second reporting, this can capture sustained operation but can miss brief pump starts and transients. Electrical readings must be within two seconds of watts. Where measured power factor is absent, the Analyzer can calculate it from W/VA. Missing or inconsistent readings can leave a stage in **Learning**.
+
+Each stage needs 14 reference days and three later comparable days. Days with maintenance, under 80% coverage or too much unclassified time are excluded. **Watch** opens quietly for repeated changes or sustained drift. **Possible issue** requires an electrical change and independent timing or performance evidence together on at least two of the three recent days. Linked electrical quantities count as one source of evidence. Pump results refer to the whole circuit and require pressure or energy-per-litre evidence for that stronger label. Mixed circuits and NILM estimates are excluded. These comparisons stay in the panel during field evaluation and send no new notifications.
+
+If a familiar active stage disappears and a different one takes its place for three consecutive comparable days, Watch shows both wattages. A different operating mode may explain the change. Returning to the original stage clears that notice. The Analyzer keeps the original reference so it can recognize a repeat. Choose **Relearn** to accept a permanent change.
+
+Under **Advanced Circuit Settings**, optional mappings vary by appliance. They include cabinet temperature and door state, pump pressure and cumulative delivered volume, humidity and cycle completion. Single-phase loads can also use peak current, phase angle and harmonic active power. Use sensors measuring the same appliance. Changing mappings or choosing **Relearn** starts a new reference.
+
 ![Refrigerator detail with 24 hours of measured watts and amps](docs/images/readme/appliance-detail.png)
 
 ## Features
@@ -376,6 +388,10 @@ The analyzer retains compact local evidence separately from Home Assistant Recor
 | Lightweight | 18 days |
 | Standard | 45 days |
 | Diagnostic | 180 days |
+
+Watch checkpoints compact stage summaries separately about once an hour and at shutdown. It adds no Recorder entities or continuous raw trace. Older assignments that saved VA or VAR as watts are resolved before duplicate removal. Previously recorded energy totals are preserved. Power-derived energy comparisons rebuild from complete days after the measurement change.
+
+To compare sampling intervals offline, run `python -m scripts.benchmark_appliance_watch --seconds 1200 --repeats 2` in the development environment. It replays a synthetic pump trace at 1, 5, 10 and 30 seconds, checks quiet and drifting examples, and measures Watch processing and summary storage for 14, 24 and 48 channels. The replay leaves meter settings unchanged.
 
 Additional caps bound alert history, feedback, suggestions, context samples, and NILM inventories. Recorder history still determines what is available to history graphs and reference imports. Retention does not replace Home Assistant backups or the Energy Dashboard.
 

@@ -21,6 +21,7 @@ from homeassistant.helpers.selector import selector as ha_selector
 from .balance import DEFAULT_BALANCE_NEGATIVE_TOLERANCE_W
 from .config_parsing import (
     explicit_sensor_role_from_entity_id,
+    sensor_ref_from_raw,
     sensor_role_from_entity_id,
     source_circuit_ids_from_entity_ids,
     source_entity_leg_hint,
@@ -93,6 +94,7 @@ from .discovery import (
     async_discover_energy_source_entities_for_devices,
     async_discover_utility_energy_entities,
     async_discover_utility_statistic_ids,
+    discovered_sensor_roles,
     friendly_source_name,
     infer_sensor_role,
 )
@@ -160,6 +162,7 @@ from .ux import (
     normalize_nilm_detection_sensitivity,
     normalize_sensitivity,
 )
+from .watch_context import WATCH_CONTEXT_FIELDS, WATCH_ELECTRICAL_FIELDS
 
 TITLE = "CircuitSetup Energy Analyzer"
 ERROR_NO_SOURCE_ENTITIES = "no_source_entities"
@@ -292,7 +295,9 @@ SECTION_MAINS_BALANCE_SETTINGS = "mains_balance_settings"
 SECTION_SOLAR_FLOW_SETTINGS = "solar_flow_settings"
 SECTION_WATER_CONTEXT_SETTINGS = "water_context_settings"
 SECTION_HVAC_EFFICIENCY_SETTINGS = "hvac_efficiency_settings"
+SECTION_WATCH_SETTINGS = "watch_settings"
 _ADVANCED_SECTION_RESET_FIELDS = {
+    SECTION_WATCH_SETTINGS: "reset_watch_settings_to_defaults",
     SECTION_OPERATING_DETECTION_SETTINGS: (
         "reset_operating_detection_settings_to_defaults"
     ),
@@ -309,6 +314,10 @@ _ADVANCED_SECTION_RESET_FIELDS = {
     SECTION_SOLAR_FLOW_SETTINGS: "reset_solar_flow_settings_to_defaults",
 }
 _ADVANCED_RESET_SETTING_KEYS = {
+    "reset_watch_settings_to_defaults": (
+        *WATCH_CONTEXT_FIELDS,
+        *WATCH_ELECTRICAL_FIELDS,
+    ),
     "reset_analysis_settings_to_defaults": (FIELD_PRESET,),
     "reset_operating_detection_settings_to_defaults": (
         OPERATING_ON_THRESHOLD_W,
@@ -384,6 +393,7 @@ _ADVANCED_RESET_SETTING_KEYS = {
     ),
 }
 _ADVANCED_SECTION_KEYS = {
+    SECTION_WATCH_SETTINGS,
     SECTION_ANALYSIS_SETTINGS,
     SECTION_OPERATING_DETECTION_SETTINGS,
     SECTION_ENERGY_SETTINGS,
@@ -1748,6 +1758,52 @@ def _recommendations_schema(
     )
 
 
+def _watch_context_fields(
+    settings: Mapping[str, Any], context: Mapping[str, str]
+) -> dict[Any, Any]:
+    from .appliance_watch import SUPPORTED
+
+    profile = context.get("profile", "")
+    if context.get("mode") in {"mixed", "mains_nilm"}:
+        return {}
+    fields = []
+    if (
+        context.get("mode") == "single_phase"
+        and profile in SUPPORTED
+        and context.get("power_flow", "load") == "load"
+    ):
+        fields.extend(WATCH_ELECTRICAL_FIELDS)
+    if profile in {"refrigerator", "freezer"}:
+        fields.extend(["watch_temperature_entity", "watch_door_entity"])
+    if profile in {"water_pump", "well_pump", "sump_pump", "pool_pump"}:
+        fields.extend(["watch_pressure_entity", "watch_volume_entity"])
+    if profile in {
+        "dryer",
+        "hvac",
+        "hvac_compressor",
+        "heat_pump",
+        "mini_split",
+        "hvac_blower",
+        "electric_heat",
+    }:
+        fields.append("watch_humidity_entity")
+    if profile == "dryer":
+        fields.append("watch_cycle_complete_entity")
+    return {
+        _optional_entity_marker(key, str(settings.get(key) or "")): _selector(
+            {
+                "entity": {
+                    "domain": "binary_sensor"
+                    if key in {"watch_door_entity", "watch_cycle_complete_entity"}
+                    else "sensor"
+                }
+            },
+            str,
+        )
+        for key in fields
+    }
+
+
 def _advanced_settings_schema(
     current_settings: Mapping[str, Any] | None = None,
     context: Mapping[str, Any] | None = None,
@@ -1838,6 +1894,9 @@ def _advanced_settings_schema(
             _solar_flow_fields(settings),
         )
 
+    _add_advanced_section(
+        schema, SECTION_WATCH_SETTINGS, _watch_context_fields(settings, circuit_context)
+    )
     return vol.Schema(schema)
 
 
@@ -2597,18 +2656,21 @@ def assignment_groups_from_sources(
     source_entities: Iterable[str],
     *,
     source_names: Mapping[str, str] | None = None,
+    metadata_roles: Mapping[str, SensorRole | None] | None = None,
     mains_source_entities: Iterable[str] = (),
     existing_circuits: Iterable[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     """Build guided assignment groups with automatic or saved classification."""
     source_entity_list = list(dict.fromkeys(source_entities))
     source_name_by_entity = source_names or {}
+    metadata_roles = metadata_roles or {}
     source_role_by_entity = {
         entity_id: role.value
         for entity_id in source_entity_list
         if (
             role := (
-                explicit_sensor_role_from_entity_id(entity_id)
+                metadata_roles.get(entity_id)
+                or explicit_sensor_role_from_entity_id(entity_id)
                 or infer_sensor_role(
                     entity_id,
                     source_name_by_entity.get(entity_id),
@@ -2747,11 +2809,17 @@ def assignment_groups_from_sources(
                 ),
                 "sensor_roles": dict(source_role_by_entity)
                 | {
-                    str(sensor["entity_id"]): str(sensor["role"])
+                    ref.entity_id: ref.role.value
                     for sensor in saved_circuit.get("sensors", ())
                     if isinstance(sensor, Mapping)
                     and sensor.get("entity_id")
                     and sensor.get("role")
+                    and (
+                        ref := sensor_ref_from_raw(
+                            sensor, metadata_roles.get(sensor["entity_id"])
+                        )
+                    )
+                    is not None
                 },
                 "sensor_legs": saved_sensor_legs,
                 "power_flow": _normalize_power_flow(
@@ -3001,6 +3069,9 @@ def _start_assignment_review(
     groups = assignment_groups_from_sources(
         source_entities,
         source_names=source_names,
+        metadata_roles=discovered_sensor_roles(
+            getattr(flow, "hass", None), source_entities, metadata_only=True
+        ),
         mains_source_entities=pending_config.get(CONF_MAINS_SOURCE_ENTITIES, []),
         existing_circuits=existing_circuit_list,
     )
@@ -3926,9 +3997,13 @@ class CircuitSetupEnergyAnalyzerConfigFlow(config_entries.ConfigFlow, domain=DOM
             if (
                 circuit.get("mode") in {"dual_phase", "dedicated_dual_phase"}
                 and len(
-                    {sensor.get("leg") for sensor in sensors
-                     if sensor.get("role") == "real_power" and sensor.get("leg")}
-                ) < 2
+                    {
+                        sensor.get("leg")
+                        for sensor in sensors
+                        if sensor.get("role") == "real_power" and sensor.get("leg")
+                    }
+                )
+                < 2
             ):
                 warnings.append(
                     f"{name}: check phase assignment; a second leg may be missing."
@@ -4600,6 +4675,13 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
                 CONF_ADVANCED_SETTINGS,
             )
             previous = current_settings.get(circuit_id, {})
+            if not (
+                flattened_input.get(FIELD_RESET_ADVANCED_SETTINGS_TO_DEFAULTS)
+                or flattened_input.get("reset_watch_settings_to_defaults")
+            ):
+                for key in (*WATCH_CONTEXT_FIELDS, *WATCH_ELECTRICAL_FIELDS):
+                    if key not in flattened_input and key in previous:
+                        settings[key] = previous[key]
             if (
                 not reset_temperature_map
                 and CONF_THERMOSTAT_TEMPERATURE_SENSOR_MAP not in settings
@@ -6415,7 +6497,9 @@ def _advanced_settings_from_input(
         invalid_error_key="invalid_water_flow_sensor_entities",
     )
     _set_optional_string_list(
-        settings, user_input, CONF_LINKED_LEAK_CONTACTS,
+        settings,
+        user_input,
+        CONF_LINKED_LEAK_CONTACTS,
         invalid_error_key="invalid_leak_contacts",
     )
     _set_optional_string_list(
@@ -6431,6 +6515,21 @@ def _advanced_settings_from_input(
     )
     _set_hvac_efficiency_change_threshold(settings, user_input)
     _set_optional_bool(settings, user_input, CONF_BLOWER_REPRESENTS_GAS_HEAT)
+
+    for key in (*WATCH_CONTEXT_FIELDS, *WATCH_ELECTRICAL_FIELDS):
+        entity = user_input.get(key)
+        if entity in (None, ""):
+            continue
+        domain = (
+            "binary_sensor"
+            if key in {"watch_door_entity", "watch_cycle_complete_entity"}
+            else "sensor"
+        )
+        if not isinstance(entity, str) or not re.fullmatch(
+            rf"{domain}\.[a-z0-9_]+", entity
+        ):
+            raise SetupValidationError("invalid_advanced_settings")
+        settings[key] = entity
     _reset_advanced_setting_sections(settings, user_input)
     return settings
 

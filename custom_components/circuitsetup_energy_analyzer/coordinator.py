@@ -25,6 +25,7 @@ from .config_parsing import (
     circuit_configs_from_entry_data as _circuit_configs_from_entry_data,
 )
 from .config_parsing import (
+    configured_sensor_ids,
     mains_context_config_from_sources,
 )
 from .const import (
@@ -72,6 +73,7 @@ from .storage import (
 from .ux import (
     canonicalize_sensitivity_config,
 )
+from .watch_runtime import WatchRuntime
 
 _LOGGER = logging.getLogger(__name__)
 SOURCE_STATE_UPDATE_DEBOUNCE_SECONDS = 0.5
@@ -183,9 +185,15 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
         # ponytail: one lock serializes resets with ordinary processing;
         # use per-circuit locks only if update throughput needs it.
         self._processing_lock = asyncio.Lock()
+        sensor_roles = discovered_sensor_roles(
+            hass,
+            configured_sensor_ids(self.entry_data, self.options),
+            metadata_only=True,
+        )
         candidate_configs = _circuit_configs_from_entry_data(
             self.entry_data,
             self.options,
+            sensor_roles=sensor_roles,
         )
         mains_entity_ids = {
             sensor.entity_id
@@ -208,6 +216,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             self.entry_data,
             self.options,
             mains_sensor_roles=mains_sensor_roles,
+            sensor_roles=sensor_roles,
         )
         self._mains_context_config = mains_context_config_from_sources(
             self.entry_data,
@@ -241,6 +250,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             max_batch_seconds=SOURCE_STATE_UPDATE_MAX_BATCH_SECONDS,
             analysis_interval_seconds=SOURCE_ANALYSIS_INTERVAL_SECONDS,
         )
+        self.watch = WatchRuntime(self, getattr(store, "watch_store", None))
         self._startup_store_dirty = False
         self._startup_alert_notification_ids: set[str] = set()
         self._startup_store_dirty |= (
@@ -297,6 +307,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
 
     async def async_start(self: Self, source_entities: Iterable[str]) -> None:
         """Start listening to configured source entity state changes."""
+        await self.watch.async_load(self.current_time())
         await self.nilm_controller.async_hydrate_state_from_store()
         await self.evidence_actions.async_expire_maintenance_if_due(self.current_time())
         if self._startup_alert_notification_ids:
@@ -325,7 +336,9 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             entity_id = str(raw.get("schedule_entity_id") or "").strip()
             if entity_id.startswith("schedule."):
                 entities.append(entity_id)
+        entities.extend(self.watch.context_entities())
         await self.source_updates.async_start(tuple(dict.fromkeys(entities)))
+        self.watch.start_reports(SOURCE_STATE_UPDATE_DEBOUNCE_SECONDS)
         self._refresh_expected_schedule_interval_listener()
         self.refresh_source_values()
         listen = getattr(getattr(self.hass, "bus", None), "async_listen_once", None)
@@ -350,9 +363,11 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
         if self._unsub_expected_schedule_interval is not None:
             self._unsub_expected_schedule_interval()
             self._unsub_expected_schedule_interval = None
+        self.watch.stop_reports()
         await self.source_updates.async_stop()
         try:
             await self._async_save_store(self.current_time())
+            await self.watch.async_flush(self.current_time(), force=True)
         finally:
             self.store_persistence.cancel_delayed_save()
 
@@ -712,6 +727,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
                 config,
                 sample,
             )
+            self.watch.observe(config, sample)
         self.source_updates.schedule_power_expiry()
         self.async_set_updated_data(self.state)
 
@@ -788,6 +804,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             )
             if config.circuit_id not in processing_circuit_ids:
                 continue
+            self.watch.observe(config, sample)
             await self._sync_data_quality_repairs(config.circuit_id, sample)
 
             new_events, new_alerts = await self.pipeline.async_process_circuit(
@@ -938,6 +955,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
         )
         await self.notification_controller.async_dispatch_due(now)
         await self.notification_controller.async_refresh_weekly_digest(now)
+        await self.watch.async_flush(now)
         self.source_updates.schedule_power_expiry()
         self.async_set_updated_data(self.state)
         await self._async_save_store(now, force=False)
@@ -987,6 +1005,8 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
                 [],
             ).append(marker)
         self._run_cycle_processor.reset_cold_storage_state(circuit_id)
+        self.watch.reset(circuit_id)
+        await self.watch.async_flush(now, force=True)
         self.settings_controller.clear_cycle_alert_policies(circuit_id)
         self.state_reducer.reset_learning_state(self.state, circuit_id)
         self._clear_nilm_topology_state(circuit_id)
@@ -1056,6 +1076,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
                 {CONF_CIRCUITS: circuits}
             )
 
+        self.watch.discard(circuit_id)
         cleanup_error: BaseException | None = None
         try:
             await (
@@ -1101,6 +1122,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             circuit_id,
             settings,
         )
+        self.watch.settings_changed(circuit_id)
 
     async def async_set_energy_usage_settings(
         self: Self,
@@ -1955,13 +1977,20 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             if (leg := normalized_leg(sensor.leg)) is not None
         }
         shared_voltage = mains_sample.voltage
+        source_times = sample.source_updated_at_by_role
         if config.mode is not CircuitMode.DUAL_PHASE and len(circuit_legs) == 1:
             leg = next(iter(circuit_legs))
             leg_voltage = getattr(mains_sample, f"leg_{leg}_voltage", None)
             if leg_voltage is not None:
                 shared_voltage = leg_voltage
+                voltage_stamp = dict(mains_sample.source_updated_at_by_role).get(
+                    SensorRole.VOLTAGE
+                )
+                if sample.voltage is None and voltage_stamp is not None:
+                    source_times = (*source_times, (SensorRole.VOLTAGE, voltage_stamp))
         return replace(
             sample,
+            source_updated_at_by_role=source_times,
             voltage=sample.voltage if sample.voltage is not None else shared_voltage,
             leg_a_voltage=(
                 sample.leg_a_voltage

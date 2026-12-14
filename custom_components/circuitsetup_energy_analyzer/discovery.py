@@ -166,6 +166,11 @@ def sensor_role_from_metadata(
     # HA uses the same device class and units for peak and RMS current.
     if role is SensorRole.CURRENT and configured_role == SensorRole.PEAK_CURRENT:
         return SensorRole.PEAK_CURRENT
+    if (
+        role is SensorRole.REAL_POWER
+        and configured_role == SensorRole.HARMONIC_ACTIVE_POWER
+    ):
+        return SensorRole.HARMONIC_ACTIVE_POWER
     return role
 
 
@@ -256,6 +261,8 @@ def _sensor_role_known_unsupported(sensor: DiscoveredSensor) -> bool:
 def discovered_sensor_roles(
     hass: Any,
     entity_ids: Iterable[str] | None = None,
+    *,
+    metadata_only: bool = False,
 ) -> dict[str, SensorRole | None]:
     """Return resolved roles for current Home Assistant sensor metadata."""
     if entity_ids is not None:
@@ -274,6 +281,20 @@ def discovered_sensor_roles(
                 state,
                 entry,
             )
+            if metadata_only:
+                if sensor_metadata_is_unsupported(
+                    device_class=sensor.device_class, unit=sensor.unit
+                ) or sensor_metadata_role_conflict(
+                    device_class=sensor.device_class, unit=sensor.unit
+                ):
+                    roles[entity_id] = None
+                elif (
+                    role := sensor_role_from_metadata(
+                        device_class=sensor.device_class, unit=sensor.unit
+                    )
+                ) is not None:
+                    roles[entity_id] = role
+                continue
             if sensor.role is not None or _sensor_role_known_unsupported(sensor):
                 roles[entity_id] = sensor.role
         return roles

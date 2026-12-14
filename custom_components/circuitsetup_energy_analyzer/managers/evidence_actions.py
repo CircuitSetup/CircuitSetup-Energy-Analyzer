@@ -96,6 +96,8 @@ class EvidenceActionController:
         if source != "maintenance":
             payload["source"] = source
         coordinator.store_data.maintenance_by_circuit[circuit_id] = payload
+        if watch := getattr(coordinator, "watch", None):
+            watch.exclude_date(circuit_id, now)
         coordinator.paused_circuits.add(circuit_id)
         coordinator.store_persistence.mark_dirty()
         refresh_expiry = getattr(
@@ -124,6 +126,8 @@ class EvidenceActionController:
         should_relearn = bool(relearn or (was_active and current.get("relearn_on_end")))
         current.update({"active": False, "ended_at": now.isoformat()})
         coordinator.store_data.maintenance_by_circuit[circuit_id] = current
+        if was_active and (watch := getattr(coordinator, "watch", None)):
+            watch.exclude_date(circuit_id, now)
         coordinator.paused_circuits.discard(circuit_id)
         coordinator.store_persistence.mark_dirty()
         if not should_relearn:

@@ -14,7 +14,7 @@ from ..models import (
     SensorRole,
 )
 from ..normalize import NormalizedCircuitSample
-from ..usage import derive_cumulative_energy_from_power
+from ..usage import DERIVED_ENERGY_VERSION, derive_cumulative_energy_from_power
 from .source_samples import normalized_leg
 
 
@@ -350,6 +350,8 @@ def _energy_sample(
         if sample.energy is None:
             return sample
         if history.get("energy_source") == "derived_from_power":
+            # Preserve legacy provenance before switching to measured kWh.
+            history.setdefault("energy_measurement_version", "derived_from_power:1")
             # Anchor the first measured value to the previously published counter.
             del history["energy_source"]
             if history.get("derived_energy_kwh") is not None:
@@ -367,6 +369,9 @@ def _energy_sample(
             history["derived_energy_kwh"] = history["last_energy_kwh"]
         history.pop("derived_energy_last_power_w", None)
         history.pop("previous_meter_kwh", None)
+    elif history.get("energy_measurement_version") != DERIVED_ENERGY_VERSION:
+        # Keep the accumulated kWh, but never average an old VA/VAR value with W.
+        history.pop("derived_energy_last_power_w", None)
     history["energy_source"] = "derived_from_power"
     energy = derive_cumulative_energy_from_power(
         history,

@@ -577,6 +577,16 @@ EXPECTED_ADVANCED_TOP_LEVEL_LABELS = {
 }
 
 EXPECTED_ADVANCED_SETTINGS_LABELS = {
+    "reset_watch_settings_to_defaults": "Reset Operating Pattern Sensors",
+    "watch_temperature_entity": "Compartment temperature sensor (optional)",
+    "watch_door_entity": "Door open sensor (optional)",
+    "watch_pressure_entity": "Delivered pressure sensor (optional)",
+    "watch_volume_entity": "Cumulative delivered water volume sensor (optional)",
+    "watch_humidity_entity": "Humidity sensor (optional)",
+    "watch_cycle_complete_entity": "Cycle complete binary sensor (optional)",
+    "watch_peak_current_entity": "Peak current sensor (optional)",
+    "watch_phase_angle_entity": "Phase angle sensor (optional)",
+    "watch_harmonic_power_entity": "Harmonic active power sensor (optional)",
     "preset": "Sensitivity",
     "reset_operating_detection_settings_to_defaults": (
         "Reset Operating Detection To Defaults"
@@ -648,6 +658,7 @@ EXPECTED_ADVANCED_SETTINGS_LABELS = {
 }
 
 EXPECTED_ADVANCED_SECTION_LABELS = {
+    "watch_settings": "Operating Patterns",
     "analysis_settings": "Sensitivity",
     "operating_detection_settings": "Operating Detection",
     "energy_settings": "Energy Usage And Goals",
@@ -2167,6 +2178,41 @@ def test_dynamic_alert_evidence_panel_asset_is_user_facing() -> None:
     assert "border-radius: 999px" not in asset
     assert all(
         int(radius) <= 8 for radius in re.findall(r"border-radius:\s*(\d+)px", asset)
+    )
+
+
+def test_watch_detail_uses_evidence_and_escapes_untrusted_fields() -> None:
+    _run_panel_node_script(
+        """
+const panel = new context.Panel();
+assert.equal(panel._renderApplianceWatch(null), "");
+const watch = {
+  status: "watch", scope: "circuit", eligible_days: 19,
+  comparisons: [{
+    stage: "<img>", typical_w: 90, recent_w: 109,
+    typical_seconds: 7200, recent_seconds: 7200,
+    time_delta_kwh: 0, power_delta_kwh: 0.038, last_day: "2026-12-10",
+    metrics: [{metric: "pf", typical: 0.56, recent: 0.49, trend: "gradual"}],
+  }],
+};
+const html = panel._renderApplianceWatch(watch);
+assert.ok(html.includes("Watch") && html.includes("Power factor"));
+assert.ok(html.includes("0.49") && html.includes("0.038"));
+assert.ok(html.includes("circuit") && !html.includes("<img>"));
+assert.ok(!html.includes("undefined") && !html.includes("NaN"));
+const altered = panel._renderApplianceWatch({
+  ...watch, comparisons: [], stage_change: {
+    previous_stage: "1", new_stage: "<img>", typical_w: 90, recent_w: 150,
+  },
+});
+assert.ok(altered.includes("90 W") && altered.includes("150 W"));
+assert.ok(altered.includes("operating mode") && !altered.includes("<img>"));
+const health = panel._renderMeasurementCoverage([
+  {name:"<img>", cadence_s:10, metrics_available:["w","pf","var"], samples_today:12},
+]);
+assert.ok(health.includes("VAR") && health.includes("10 s"));
+assert.ok(!health.includes("<img>"));
+"""
     )
 
 

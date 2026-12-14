@@ -1357,3 +1357,179 @@ def test_config_parser_distinguishes_dryer_topology(
 
     assert config.appliance_profile is ApplianceProfile.DRYER
     assert config.mode is expected_mode
+
+
+def test_legacy_power_roles_recover_independent_va_var_before_deduplication():
+    from datetime import UTC, datetime
+
+    from custom_components.circuitsetup_energy_analyzer.config_parsing import (
+        circuit_configs_from_entry_data,
+    )
+    from custom_components.circuitsetup_energy_analyzer.normalize import (
+        SourceState,
+        build_circuit_sample,
+    )
+
+    now = datetime.now(UTC)
+    ids = ["sensor.fridge_power", "sensor.fridge_va", "sensor.fridge_var"]
+    data = {
+        "circuits": [
+            {
+                "circuit_id": "fridge",
+                "name": "Fridge",
+                "appliance_profile": "refrigerator",
+                "sensors": [
+                    {"entity_id": entity_id, "role": "real_power"} for entity_id in ids
+                ],
+            }
+        ]
+    }
+    config = circuit_configs_from_entry_data(data)[0]
+    sample = build_circuit_sample(
+        config,
+        {
+            entity_id: SourceState(entity_id, str(value), None, now)
+            for entity_id, value in zip(ids, [100, 125, 75], strict=True)
+        },
+        now,
+    )
+    assert sample.real_power == 100
+    assert sample.apparent_power == 125
+    assert sample.reactive_power == 75
+    assert config.circuit_id == "fridge"
+
+
+def test_metadata_roles_apply_before_saved_ref_deduplication():
+    from custom_components.circuitsetup_energy_analyzer.config_parsing import (
+        circuit_configs_from_entry_data,
+    )
+
+    data = {
+        "circuits": [
+            {
+                "circuit_id": "fridge",
+                "sensors": [
+                    {"entity_id": "sensor.fridge_power", "role": "real_power"},
+                    {"entity_id": "sensor.fridge_active_power", "role": "real_power"},
+                ],
+            }
+        ]
+    }
+    configs = circuit_configs_from_entry_data(
+        data, sensor_roles={"sensor.fridge_active_power": SensorRole.APPARENT_POWER}
+    )
+    assert [(ref.entity_id, ref.role) for ref in configs[0].sensors] == [
+        ("sensor.fridge_power", SensorRole.REAL_POWER),
+        ("sensor.fridge_active_power", SensorRole.APPARENT_POWER),
+    ]
+    assert data["circuits"][0]["sensors"][1]["role"] == "real_power"
+
+
+def test_legacy_dual_phase_roles_recover_without_cross_leg_reassignment():
+    from datetime import UTC, datetime
+
+    from custom_components.circuitsetup_energy_analyzer.config_parsing import (
+        circuit_configs_from_entry_data,
+    )
+    from custom_components.circuitsetup_energy_analyzer.managers.source_samples import (
+        SourceSampleBuilder,
+    )
+
+    now = datetime.now(UTC)
+    states = {}
+    refs = []
+    for leg in ("a", "b"):
+        for metric, value in (("power", 100), ("va", 125), ("var", 75)):
+            entity_id = f"sensor.fridge_{metric}_{leg}"
+            refs.append({"entity_id": entity_id, "role": "real_power", "leg": leg})
+            states[entity_id] = SimpleNamespace(
+                state=str(value), attributes={}, last_updated=now
+            )
+    config = circuit_configs_from_entry_data(
+        {"circuits": [{"circuit_id": "fridge", "mode": "dual_phase", "sensors": refs}]}
+    )[0]
+    sample = SourceSampleBuilder(
+        SimpleNamespace(states=SimpleNamespace(get=states.get))
+    ).sample_for_config(config, now)
+    assert sample.real_power == 200
+    assert sample.apparent_power == 250
+    assert sample.reactive_power == 150
+    assert [(ref.entity_id, ref.leg) for ref in config.sensors] == [
+        (ref["entity_id"], ref["leg"]) for ref in refs
+    ]
+
+
+def test_metadata_watts_override_legacy_va_name_and_unsafe_metadata_excludes():
+    from custom_components.circuitsetup_energy_analyzer.config_parsing import (
+        circuit_configs_from_entry_data,
+    )
+
+    data = {
+        "circuits": [
+            {
+                "circuit_id": "fridge",
+                "sensors": [
+                    {"entity_id": "sensor.fridge_va", "role": "real_power"},
+                    {"entity_id": "sensor.fridge_var", "role": "real_power"},
+                ],
+            }
+        ]
+    }
+    config = circuit_configs_from_entry_data(
+        data,
+        sensor_roles={
+            "sensor.fridge_va": SensorRole.REAL_POWER,
+            "sensor.fridge_var": None,
+        },
+    )[0]
+    assert [(ref.entity_id, ref.role) for ref in config.sensors] == [
+        ("sensor.fridge_va", SensorRole.REAL_POWER)
+    ]
+
+
+def test_explicit_optional_metrics_remain_separate_from_real_power():
+    from datetime import UTC, datetime
+
+    from custom_components.circuitsetup_energy_analyzer.config_parsing import (
+        circuit_configs_from_entry_data,
+    )
+    from custom_components.circuitsetup_energy_analyzer.normalize import (
+        SourceState,
+        build_circuit_sample,
+    )
+
+    now = datetime.now(UTC)
+    refs = [
+        ("sensor.fridge_power", "real_power", "W", "100"),
+        ("sensor.fridge_harmonic_active_power", "harmonic_active_power", "W", "7"),
+        ("sensor.fridge_phase_angle", "phase_angle", "rad", "1"),
+        ("sensor.fridge_peak_current", "peak_current", "A", "2"),
+    ]
+    config = circuit_configs_from_entry_data(
+        {
+            "circuits": [
+                {
+                    "circuit_id": "fridge",
+                    "sensors": [
+                        {"entity_id": entity_id, "role": role}
+                        for entity_id, role, _, _ in refs
+                    ],
+                }
+            ]
+        }
+    )[0]
+    sample = build_circuit_sample(
+        config,
+        {
+            entity_id: SourceState(entity_id, value, unit, now)
+            for entity_id, _, unit, value in refs
+        },
+        now,
+    )
+    assert sample.real_power == 100
+    assert sample.harmonic_active_power == 7
+    assert sample.phase_angle == pytest.approx(57.2957795)
+    assert sample.peak_current == 2
+    assert (
+        dict(sample.source_updated_at_by_role)[SensorRole.HARMONIC_ACTIVE_POWER] == now
+    )

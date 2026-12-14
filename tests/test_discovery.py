@@ -37,6 +37,30 @@ class FakeHass:
         self.recorder_statistic_ids: list[str] = []
 
 
+def test_metadata_only_roles_preserve_unknowns_and_reject_conflicts():
+    from custom_components.circuitsetup_energy_analyzer.discovery import (
+        discovered_sensor_roles,
+    )
+
+    states = [
+        FakeState("sensor.fridge_power", {}),
+        FakeState(
+            "sensor.fridge_va", {"device_class": "power", "unit_of_measurement": "W"}
+        ),
+        FakeState(
+            "sensor.fridge_var", {"device_class": "power", "unit_of_measurement": "var"}
+        ),
+        FakeState("sensor.fridge_energy", {"unit_of_measurement": "varh"}),
+    ]
+    assert discovered_sensor_roles(
+        FakeHass(states), [state.entity_id for state in states], metadata_only=True
+    ) == {
+        "sensor.fridge_va": SensorRole.REAL_POWER,
+        "sensor.fridge_var": None,
+        "sensor.fridge_energy": None,
+    }
+
+
 def test_infer_sensor_role_from_entity_id_and_friendly_name() -> None:
     cases = [
         ("sensor.energy_meter_voltage_a", "Voltage A", SensorRole.VOLTAGE),
