@@ -1,5 +1,24 @@
 {
   "title": "CircuitSetup Energy Analyzer",
+  "triggers": {
+    "_": {
+      "name": "Analyzer alert",
+      "description": "Triggers when a monitored circuit matches a rule. Use the Analyzer automation library to choose sensors and limits.",
+      "fields": {
+        "kind": {
+          "name": "Automation"
+        },
+        "settings": {
+          "name": "Detection settings",
+          "description": "Sensors and limits selected in the Analyzer automation library."
+        },
+        "phones": {
+          "name": "Companion App notification actions",
+          "description": "Mobile app action names without the notify. prefix."
+        }
+      }
+    }
+  },
   "services": {
     "save_nilm_interval_changes": {
       "name": "Save NILM interval changes",
@@ -2216,6 +2235,22 @@
     }
   },
   "selector": {
+    "automation_kind": {
+      "options": {
+        "pressure_pump": "Pressure or well pump",
+        "sump_pump": "Sump pump",
+        "finished": "Appliance finished",
+        "refrigeration": "Refrigerator or freezer",
+        "hvac": "HVAC operation",
+        "water_heater": "Water heater",
+        "ev_charging": "EV charging",
+        "left_on": "Appliance left on",
+        "power_quality": "Power quality",
+        "energy_budget": "Energy budget",
+        "standby": "Overnight standby",
+        "recovery": "Equipment recovery"
+      }
+    },
     "circuit_composition": {
       "options": {
         "dedicated": "One appliance",

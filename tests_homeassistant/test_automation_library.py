@@ -1,5 +1,6 @@
 """Run the bundled blueprints through Home Assistant's own trigger engine."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -45,6 +46,27 @@ def resolve(kind, **settings):
     )
     inputs.validate()
     return inputs.async_substitute()
+
+
+def test_trigger_metadata_covers_the_bundled_automation_inputs():
+    from homeassistant.helpers.selector import validate_selector
+
+    component = (
+        Path(__file__).parents[1] / "custom_components/circuitsetup_energy_analyzer"
+    )
+    fields = load_yaml_dict(component / "triggers.yaml")["_"]["fields"]
+    translations = json.loads(
+        (component / "translations/en.json").read_text(encoding="utf-8")
+    )
+    assert fields.keys() == translations["triggers"]["_"]["fields"].keys()
+    for field in fields.values():
+        validate_selector(field["selector"])
+    kinds = fields["kind"]["selector"]["select"]
+    assert set(kinds["options"]) == set(TITLES)
+    assert translations["selector"][kinds["translation_key"]]["options"] == TITLES
+    for kind in TITLES:
+        trigger = resolve(kind)["triggers"][0]
+        assert trigger.keys() - {"trigger"} == fields.keys()
 
 
 async def test_bundled_triggers_and_delivery(hass, enable_custom_integrations):
