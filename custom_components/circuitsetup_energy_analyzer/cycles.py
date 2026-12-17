@@ -364,6 +364,24 @@ def cycle_summary_payload(summary: CircuitCycleSummary) -> dict[str, Any]:
     }
 
 
+def pump_cycles_for_learning(
+    events: Iterable[CircuitEvent],
+    circuit_id: str,
+    now: datetime,
+    learning_started_at: datetime | None,
+) -> Iterable[CircuitEvent]:
+    """Replay completed pump signatures since the last learning reset."""
+    end = _timeline_instant(now)
+    start = _timeline_instant(learning_started_at) if learning_started_at else None
+    for event in _circuit_cycle_events(events, circuit_id):
+        if event.event_type is EventType.STOP and (
+            "pump_running_w" in event.features or "pump_idle_w" in event.features
+        ):
+            at = _timeline_instant(event.timestamp)
+            if at <= end and (start is None or at >= start):
+                yield event
+
+
 def resume_retained_run(
     events: list[CircuitEvent],
     *,

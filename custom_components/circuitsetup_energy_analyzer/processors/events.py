@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from ..alert_feedback import mapping_datetime
-from ..cycles import resume_retained_run
+from ..cycles import pump_cycles_for_learning, resume_retained_run
 from ..events import CircuitEventDetector
 from ..models import (
     ApplianceProfile,
@@ -19,10 +19,11 @@ from ..models import (
 )
 from ..normalize import NormalizedCircuitSample
 from ..operating_detection import (
+    PumpWater,
     operating_snapshot_to_dict,
     resolve_operating_detection_from_settings,
 )
-from ..profiles import supports_direct_appliance_analysis
+from ..profiles import WATER_PUMP_PROFILES, supports_direct_appliance_analysis
 from .base import FeatureResult, ProcessingContext, StateUpdate
 
 
@@ -34,8 +35,11 @@ class CircuitEventProcessor:
     def __init__(
         self,
         detectors: MutableMapping[str, CircuitEventDetector] | None = None,
+        *,
+        pump_water: Callable[[CircuitConfig, datetime], PumpWater] | None = None,
     ) -> None:
         self.detectors = detectors if detectors is not None else {}
+        self._pump_water = pump_water
         self._resolved_by_circuit: dict[str, tuple[Any, ...]] = {}
 
     def process(
@@ -81,16 +85,17 @@ class CircuitEventProcessor:
             detector is None
             or self._resolved_by_circuit.get(circuit_config.circuit_id) != key
         ):
+            learning_started_at = mapping_datetime(
+                context.store_data.learning_started_at_by_circuit.get(
+                    circuit_config.circuit_id
+                )
+            )
             retained_run_start, store_dirty = (
                 resume_retained_run(
                     context.store_data.events,
                     circuit_id=circuit_config.circuit_id,
                     now=sample.timestamp,
-                    learning_started_at=mapping_datetime(
-                        context.store_data.learning_started_at_by_circuit.get(
-                            circuit_config.circuit_id
-                        )
-                    ),
+                    learning_started_at=learning_started_at,
                 )
                 if supports_direct_appliance_analysis(circuit_config)
                 else (None, False)
@@ -108,11 +113,26 @@ class CircuitEventProcessor:
                 circuit_mode=resolved.circuit_mode,
                 retained_run_start=retained_run_start,
             )
+            if circuit_config.appliance_profile in WATER_PUMP_PROFILES:
+                for event in pump_cycles_for_learning(
+                    context.store_data.events,
+                    circuit_config.circuit_id,
+                    sample.timestamp,
+                    learning_started_at,
+                ):
+                    detector.learn_pump_cycle(event)
             self.detectors[circuit_config.circuit_id] = detector
             self._resolved_by_circuit[circuit_config.circuit_id] = key
         maintenance = context.store_data.maintenance_by_circuit.get(
             circuit_config.circuit_id,
             {},
+        )
+        water = (
+            self._pump_water(circuit_config, sample.timestamp)
+            if self._pump_water
+            and circuit_config.appliance_profile in WATER_PUMP_PROFILES
+            and supports_direct_appliance_analysis(circuit_config)
+            else None
         )
         events = [
             replace(
@@ -122,9 +142,12 @@ class CircuitEventProcessor:
                     "baseline_eligible": _baseline_eligible(event, maintenance),
                 },
             )
-            for event in detector.process(sample)
+            for event in detector.process(sample, pump_water=water)
             if not _suppress_legacy_mains_power_quality_event(circuit_config, event)
         ]
+        if circuit_config.appliance_profile in WATER_PUMP_PROFILES:
+            for event in events:
+                detector.learn_pump_cycle(event)
         snapshot = detector.last_snapshot
         state_updates: list[StateUpdate] = []
         if snapshot is not None:

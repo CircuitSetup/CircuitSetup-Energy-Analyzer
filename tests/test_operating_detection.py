@@ -97,6 +97,257 @@ def _machine(
     )
 
 
+@pytest.mark.parametrize("off_w", [40, 75])
+@pytest.mark.parametrize("channels", ["both", "pf", "var"])
+def test_pump_stops_at_electrical_change_above_on_threshold(off_w, channels):
+    from custom_components.circuitsetup_energy_analyzer.nilm import (
+        NilmEdge,
+        attribute_known_loads,
+    )
+
+    machine = _machine(
+        appliance_profile=ApplianceProfile.WATER_PUMP,
+        on_threshold_w=100,
+        off_threshold_w=off_w,
+        off_dwell_seconds=30,
+    )
+    events = []
+
+    def feed(seconds, watts, pf, var):
+        result = machine.process(
+            replace(
+                _sample(seconds, watts),
+                power_factor=None if channels == "var" else pf,
+                reactive_power=None if channels == "pf" else var,
+            )
+        )
+        events.extend(result.events)
+        return result.snapshot
+
+    for second in range(0, 40, 10):
+        feed(second, 50, 0.75, 16)
+    feed(40, 426, 0.99, -5)
+    feed(50, 275, 0.99, -3)
+    for second in range(60, 140, 10):
+        feed(second, 410, 0.81, 279)
+    # A short dip must not split a real run.
+    assert feed(140, 177, 0.50, 296).state == "pending_off"
+    assert feed(150, 409, 0.82, 278).state == "running"
+    for second in range(160, 230, 10):
+        feed(second, 410, 0.81, 279)
+    for second in range(230, 600, 10):
+        snapshot = feed(second, 177, 0.50, 296)
+    assert snapshot.stable_state == "off"
+    assert snapshot.pump_evidence == "background"
+    assert [
+        e.event_type for e in events if e.event_type != EventType.POWER_TRANSITION
+    ] == [
+        EventType.START,
+        EventType.STOP,
+    ]
+    stop = events[-1]
+    assert stop.features["run_duration_s"] == 190
+    assert stop.features["operating_running_lower_w"] > 400
+    assert stop.features["pump_running_w"] == 410
+    assert stop.features["post_power_median_w"] == 177
+    assert stop.features["stop_power_w"] == 410
+    # The mains lose only the pump, not the residual load on the same circuit.
+    edge = NilmEdge(stop.timestamp, -233, direction="off")
+    match = attribute_known_loads([edge], [stop]).matched_edges[0]
+    assert match.explained_delta_w == -233
+    feed(600, 405, 0.82, 278)
+    assert feed(610, 410, 0.81, 279).state == "running"
+
+
+@pytest.mark.parametrize("source", ["flow", "pressure", "both"])
+def test_water_supported_pump_pattern_remains_electrical_when_flow_stops(source):
+    from custom_components.circuitsetup_energy_analyzer.operating_detection import (
+        PumpWater,
+    )
+
+    def machine():
+        return _machine(
+            appliance_profile=ApplianceProfile.WELL_PUMP,
+            on_threshold_w=100,
+            off_threshold_w=40,
+        )
+
+    def feed(detector, second, on, water):
+        return detector.process(
+            replace(
+                _sample(second, 410 if on else 177),
+                power_factor=0.81 if on else 0.5,
+                reactive_power=279 if on else 296,
+            ),
+            pump_water=water,
+        )
+
+    detector = machine()
+    detector.process(_sample(0, 0))
+    stops = []
+    for start in (10, 150):
+        for second in range(start, start + 100, 10):
+            on = second < start + 70
+            water = PumpWater(
+                flow=on if source != "pressure" else None,
+                pressure_kpa=(360 if on else 395) if source != "flow" else None,
+            )
+            result = feed(detector, second, on, water)
+            for event in result.events:
+                if event.event_type is EventType.STOP:
+                    stops.append(event)
+                    detector.pump.learn(event)
+    assert [event.features["pump_water_support"] for event in stops] == [source] * 2
+    restored = machine()
+    for event in stops:
+        restored.pump.learn(event)
+    # Water alone cannot start the pump or veto a genuine dry run.
+    assert feed(restored, 270, False, PumpWater(flow=True)).snapshot.state == "off"
+    for second in range(280, 1000, 10):
+        result = feed(restored, second, True, PumpWater(flow=False))
+    assert result.snapshot.state == "running"
+    assert result.snapshot.pump_evidence == "water_pattern"
+
+
+@pytest.mark.parametrize("flow_ends,pressure_recovers", [(40, 40), (120, 80)])
+def test_pump_stop_rejects_unrelated_water_changes_despite_old_match(
+    flow_ends, pressure_recovers
+):
+    from custom_components.circuitsetup_energy_analyzer.models import CircuitEvent
+    from custom_components.circuitsetup_energy_analyzer.operating_detection import (
+        PumpWater,
+    )
+
+    machine = _machine(appliance_profile=ApplianceProfile.WATER_PUMP)
+    for second in (-200, -100):
+        machine.pump.learn(
+            CircuitEvent(
+                _sample(second, 0).timestamp,
+                "washer",
+                EventType.STOP,
+                features={
+                    "pump_running_w": 177,
+                    "pump_running_pf": 0.5,
+                    "pump_water_support": "flow",
+                },
+            )
+        )
+    machine.process(_sample(0, 0))
+    for second in range(10, 110, 10):
+        on = second < 80
+        result = machine.process(
+            replace(
+                _sample(second, 410 if on else 177), power_factor=0.81 if on else 0.5
+            ),
+            pump_water=PumpWater(
+                flow=second < flow_ends,
+                pressure_kpa=360 if second < pressure_recovers else 395,
+            ),
+        )
+    assert result.snapshot.state == "off"
+    stop = next(event for event in result.events if event.event_type is EventType.STOP)
+    assert "pump_water_support" not in stop.features
+
+
+@pytest.mark.parametrize("standby", [0, 18, 90])
+def test_single_electrical_stop_cannot_veto_a_new_low_speed_pump_start(standby):
+    machine = _machine(appliance_profile=ApplianceProfile.WELL_PUMP)
+    machine.process(_sample(0, 0))
+    for second in range(10, 110, 10):
+        high = second < 80
+        result = machine.process(
+            replace(
+                _sample(second, 410 if high else 177),
+                power_factor=0.81 if high else 0.5,
+            )
+        )
+    stop = next(event for event in result.events if event.event_type is EventType.STOP)
+    machine.pump.learn(stop)
+    residual = replace(_sample(110, 177), power_factor=0.5)
+    assert machine.process(residual).snapshot.pump_evidence == "background"
+    # The original residual ends, but the circuit may still have other loads.
+    for second in range(120, 180, 10):
+        machine.process(_sample(second, standby))
+    for second in range(180, 280, 10):
+        result = machine.process(replace(_sample(second, 177), power_factor=0.5))
+    assert result.snapshot.state == "running"
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_water_learning_rejects_reused_reports_and_changes_late_in_dwell(late):
+    from custom_components.circuitsetup_energy_analyzer.operating_detection import (
+        PumpWater,
+    )
+
+    machine = _machine(
+        appliance_profile=ApplianceProfile.WELL_PUMP, off_dwell_seconds=60
+    )
+    machine.process(_sample(0, 0))
+    for second in range(10, 150, 10):
+        running = second < 80
+        using_water = second < (130 if late else 80)
+        stamp = _sample(second if late or not running else 10, 0).timestamp
+        result = machine.process(
+            _sample(second, 410 if running else 0),
+            pump_water=PumpWater(
+                flow=using_water,
+                pressure_kpa=360 if using_water else 395,
+                pressure_at=stamp,
+                flow_at=stamp,
+            ),
+        )
+    stop = next(event for event in result.events if event.event_type is EventType.STOP)
+    assert "pump_water_support" not in stop.features
+
+
+def test_pump_keeps_running_when_watts_and_var_fall_proportionally():
+    machine = _machine(
+        appliance_profile=ApplianceProfile.POOL_PUMP,
+        on_threshold_w=100,
+        off_threshold_w=40,
+    )
+    machine.process(_sample(0, 0))
+    for second in range(10, 200, 10):
+        watts = 1000 if second < 100 else 300
+        result = machine.process(
+            replace(
+                _sample(second, watts), power_factor=0.8, reactive_power=0.75 * watts
+            )
+        )
+        if second >= 100:
+            assert result.snapshot.state == "running"
+
+
+def test_pump_watt_only_or_misaligned_evidence_keeps_hysteresis():
+    machine = _machine(
+        appliance_profile=ApplianceProfile.WELL_PUMP,
+        on_threshold_w=100,
+        off_threshold_w=40,
+    )
+    for second in range(0, 100, 10):
+        sample = _sample(second, 0 if second == 0 else 410)
+        machine.process(replace(sample, power_factor=0.81, reactive_power=279))
+    for second in range(100, 200, 10):
+        now = _sample(second, 0).timestamp
+        stale = now - timedelta(seconds=90)
+        result = machine.process(
+            NormalizedCircuitSample(
+                timestamp=now,
+                circuit_id="washer",
+                real_power=177,
+                power_factor=0.50,
+                reactive_power=296,
+                source_updated_at_by_role=(
+                    (SensorRole.REAL_POWER, now),
+                    (SensorRole.POWER_FACTOR, stale),
+                    (SensorRole.REACTIVE_POWER, stale),
+                ),
+            )
+        )
+        assert result.snapshot.state == "running"
+    assert result.snapshot.pump_evidence == "power_only"
+
+
 def test_resolve_operating_detection_profiles_are_valid() -> None:
     from custom_components.circuitsetup_energy_analyzer.operating_detection import (
         resolve_operating_detection,

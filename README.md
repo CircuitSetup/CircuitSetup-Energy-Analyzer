@@ -154,7 +154,7 @@ Start with these entities; `<circuit>` is your configured circuit ID. Availabili
 |---|---|---|
 | Setup Health / Next Step | `sensor.circuitsetup_energy_analyzer_setup_health` | The next setup or data-quality action. |
 | Health Summary | `sensor.<circuit>_health_summary` | Ready, learning, missing data, maintenance, or possible issue. |
-| Activity Summary | `sensor.<circuit>_activity_summary` | Running, idle, standby, or off; includes `is_running` for automations. |
+| Activity Summary | `sensor.<circuit>_activity_summary` | Running, idle, standby, off, or circuit active. Includes `is_running` for automations. |
 | Energy Summary | `sensor.<circuit>_energy_summary` | Usage, goals, billing, cost, and high-usage evidence. |
 | Energy Usage Today | `sensor.<circuit>_daily_energy_usage` | Today's kWh from native energy or the automatic watt-to-kWh helper. |
 | Cost Today | `sensor.<circuit>_cost_today` | Recorded or estimated daily cost, when available. |
@@ -302,6 +302,12 @@ Interval edits remain unsaved until **Save** or **Save Changes**; **Cancel** dis
 **Review evidence** opens the warning for that appliance. **Open sensor** opens the affected entity in Home Assistant, and **Open Setup Health** helps investigate missing or multiple inputs. **Verify appliance match** opens the estimated appliance assignment. A meter that is only learning normal use shows its learning status without asking for a setup change.
 
 **Activity Summary** describes current operation. An observation records unusual evidence; **Possible issue** means repeated evidence crossed an alert threshold. Learning, source quality, and NILM confidence remain separate.
+
+On a shared water, well, sump, or pool pump circuit, **Circuit active** means the meter still sees a load after the pump's electrical pattern disappears. The Analyzer compares watts with power factor or reactive power during a run and remembers the load left after confirmed stops. Once the stop dwell passes, `is_running` is false and the remaining draw no longer extends pump runtime. The meter still reports total circuit energy.
+
+To help the Analyzer learn which load is the pump, link one flow meter to the circuit or set **Delivered pressure sensor** to a sensor on the pump's discharge line. You can use both. The Analyzer compares three distinct water reports during a run with readings near the electrical stop. It looks for flow changing from active to inactive or pressure rising at least 14 kPa (about 2 psi) above all three readings. It ignores pressure changes while linked flow continues. Missing or stale readings provide no evidence. Household flow can still inform incident alerts without training a specific pump.
+
+After two supported runs with similar electrical readings, the `pump_evidence` attribute can show `water_pattern`. The Analyzer also learns recurring loads left behind after these stops. Other values are `matched` for an electrical match, `background` for a likely other load, and `power_only` for a wattage estimate. Live detection still uses electrical readings, so a pump running without flow can trigger a warning. Loads with similar electrical patterns can be difficult to distinguish.
 
 When an alert appears:
 

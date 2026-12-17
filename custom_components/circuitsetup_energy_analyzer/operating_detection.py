@@ -19,7 +19,7 @@ from .models import (
     SensorRole,
 )
 from .normalize import NormalizedCircuitSample
-from .profiles import supports_direct_appliance_analysis
+from .profiles import WATER_PUMP_PROFILES, supports_direct_appliance_analysis
 
 OPERATING_ON_THRESHOLD_W = "operating_on_threshold_w"
 DEFAULT_BLOWER_ON_THRESHOLD_W = 80.0
@@ -52,6 +52,15 @@ _TRANSITION_ELECTRICAL_ALIGNMENT_SECONDS = 15.0
 _TRANSITION_ELECTRICAL_EVIDENCE_VERSION = 1
 _TRANSITION_VAR_CONVENTION = "signed_var_v1"
 _TRANSITION_LEG_W_CONVENTION = "signed_real_power_w_v1"
+
+PUMP_EVIDENCE_MESSAGES = {
+    "background": "Power is present on the circuit. Pump operation is uncertain.",
+    "matched": "The electrical readings match the pump's running pattern.",
+    "water_pattern": (
+        "The electrical readings match past pump runs supported by pressure or flow."
+    ),
+    "power_only": "Wattage suggests pump activity. Other loads may contribute.",
+}
 
 _GENERIC_PROFILE = {
     "on_threshold_w": 80.0,
@@ -319,6 +328,7 @@ class OperatingStateSnapshot:
     off_threshold_w: float
     threshold_source: OperatingThresholdSource
     transition_reason: str
+    pump_evidence: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -574,6 +584,223 @@ def _sample_source_updated_at(
     return None
 
 
+def _pump_reading(sample: NormalizedCircuitSample, watts: float) -> dict[str, float]:
+    """Use only electrical readings taken with this power measurement."""
+    times = dict(getattr(sample, "source_updated_at_by_role", ()))
+    real_at = times.get(SensorRole.REAL_POWER)
+    point = {"w": watts}
+    for role, key, value in (
+        (SensorRole.POWER_FACTOR, "pf", sample.power_factor),
+        (SensorRole.REACTIVE_POWER, "var", sample.reactive_power),
+    ):
+        if value is None or not math.isfinite(value):
+            continue
+        if times:
+            stamp = times.get(role)
+            if stamp is None or real_at is None:
+                continue
+            try:
+                if any(
+                    not 0
+                    <= (sample.timestamp - at).total_seconds()
+                    <= _TRANSITION_ELECTRICAL_ALIGNMENT_SECONDS
+                    for at in (stamp, real_at)
+                ):
+                    continue
+            except TypeError:
+                continue
+        if role is SensorRole.POWER_FACTOR:
+            if abs(value) > 1:
+                continue
+            value = abs(value)
+        point[key] = value
+    return point
+
+
+def _pump_medians(points: deque[dict[str, float]], minimum: int) -> dict[str, float]:
+    result = {}
+    for key in ("w", "pf", "var"):
+        values = [point[key] for point in points if key in point]
+        if len(values) >= minimum:
+            result[key] = median(values)
+    return result
+
+
+@dataclass(frozen=True, slots=True)
+class PumpWater:
+    """Optional observations used to learn from completed runs only."""
+
+    flow: bool | None = None
+    pressure_kpa: float | None = None
+    flow_at: datetime | None = None
+    pressure_at: datetime | None = None
+
+
+def _same_pump_load(point: dict[str, float], known: dict[str, float]) -> bool:
+    if abs(point["w"] - known["w"]) > known["w"] * 0.075:
+        return False
+    shared = (point.keys() & known.keys()) - {"w"}
+    return bool(shared) and all(
+        abs(point[key] - known[key])
+        <= (0.05 if key == "pf" else max(6, 0.12 * known["w"]))
+        for key in shared
+    )
+
+
+class _PumpSignature:
+    """Compare with the current run and recent eligible stops on this circuit."""
+
+    def __init__(self) -> None:
+        self.run: deque[dict[str, float]] = deque(maxlen=12)
+        self.cycles: deque[dict[str, float]] = deque(maxlen=9)
+        self.residual: dict[str, float] = {}
+        self.stop_water: PumpWater | None = None
+        self.water_runs: deque[dict[str, float]] = deque(maxlen=48)
+        self.water_backgrounds: deque[dict[str, float]] = deque(maxlen=48)
+        self.point: dict[str, float] = {}
+        self.last_at: datetime | None = None
+
+    def classify(self, sample: NormalizedCircuitSample, watts: float) -> str:
+        point = self.point = _pump_reading(sample, watts)
+        if len(point) == 1:
+            self.residual = {}
+            return "power_only"
+        # A repeated post-stop load is stronger evidence than incidental overlap.
+        if sum(_same_pump_load(point, idle) for idle in self.water_backgrounds) >= 2:
+            return "background"
+        supported = sum(_same_pump_load(point, run) for run in self.water_runs) >= 2
+        ref = _pump_medians(self.run, _OPERATING_LEARNING_MIN_SAMPLES)
+        if not ref and supported:
+            return "water_pattern"
+        # Follow a continuous residual through additional loads switching off.
+        # A changed load breaks continuity even if the circuit never reaches zero.
+        previous = self.residual
+        if previous:
+            if _same_pump_load(point, previous):
+                return "background"
+            self.residual = {}
+            ref = previous
+        can_stop = bool(ref)
+        if not ref:
+            ref = _pump_medians(self.cycles, 1)
+        shared = (point.keys() & ref.keys()) - {"w"}
+        if not shared:
+            return "power_only"
+        expected = ref["w"]
+        changed = "pf" in shared and abs(point["pf"] - ref["pf"]) >= 0.1
+        if "var" in shared:
+            # A speed change can reduce watts and VAR in the same proportion.
+            ratio_change = abs(point["var"] / watts - ref["var"] / expected)
+            changed |= ratio_change >= 0.25 or (
+                ratio_change >= 0.1
+                and abs(point["var"] - ref["var"]) >= 0.45 * expected
+            )
+        if can_stop and watts <= 0.7 * expected and changed:
+            if previous:
+                self.residual = point
+            return "background"
+        if supported:
+            return "water_pattern"
+        if changed or not 0.7 * expected <= watts <= 1.3 * expected:
+            return "power_only"
+        return "matched"
+
+    def record_running(
+        self, sample: NormalizedCircuitSample, water: PumpWater | None
+    ) -> None:
+        at = (
+            _sample_source_updated_at(sample, SensorRole.REAL_POWER) or sample.timestamp
+        )
+        if len(self.point) > 1 and at != self.last_at:
+            if water:
+                if water.flow is True:
+                    self.point["flow"] = 1.0
+                    self.point["flow_at"] = (water.flow_at or at).timestamp()
+                if water.pressure_kpa is not None:
+                    self.point["pressure"] = water.pressure_kpa
+                    self.point["pressure_at"] = (water.pressure_at or at).timestamp()
+            self.run.append(self.point)
+            self.last_at = at
+
+    def _before_stop(self, key: str) -> list[float]:
+        """Require distinct water reports, even when power updates more often."""
+        readings = {}
+        for point in reversed(self.run):
+            if key not in point:
+                break
+            readings[point[f"{key}_at"]] = point[key]
+            if len(readings) == _OPERATING_LEARNING_MIN_SAMPLES:
+                return list(readings.values())
+        return []
+
+    def stop_features(
+        self, background: bool, water: PumpWater | None
+    ) -> dict[str, Any]:
+        running = _pump_medians(self.run, _OPERATING_LEARNING_MIN_SAMPLES)
+        features: dict[str, Any] = {
+            f"pump_running_{key}": value for key, value in running.items()
+        }
+        if background:
+            features.update({f"pump_idle_{k}": v for k, v in self.point.items()})
+        # Pressure can fluctuate during continuing water use on a shared supply.
+        edge = self.stop_water
+        if (
+            water
+            and edge
+            and water.flow is not True
+            and edge.flow is not True
+            and len(running) > 1
+        ):
+            flow = (
+                water.flow is False
+                and edge.flow is False
+                and bool(self._before_stop("flow"))
+            )
+            before = self._before_stop("pressure")
+            recovery = (
+                bool(before)
+                and edge.pressure_kpa is not None
+                and edge.pressure_kpa - max(before) >= 14
+            )
+            if flow or recovery:
+                features["pump_water_support"] = (
+                    "both" if flow and recovery else "flow" if flow else "pressure"
+                )
+        return features
+
+    def learn(self, event: CircuitEvent) -> None:
+        if event.event_type is not EventType.STOP:
+            return
+        self.run.clear()
+        self.residual = {}
+        if not event.features.get("baseline_eligible", True):
+            return
+        supported = event.features.get("pump_water_support") in (
+            "flow",
+            "pressure",
+            "both",
+        )
+        for stage, history, water_history in (
+            ("running", self.cycles, self.water_runs),
+            ("idle", None, self.water_backgrounds),
+        ):
+            point = {
+                key: value
+                for key in ("w", "pf", "var")
+                if isinstance(
+                    value := event.features.get(f"pump_{stage}_{key}"), (int, float)
+                )
+                and math.isfinite(value)
+            }
+            if point.get("w", 0) > 0 and len(point) > 1:
+                if history is not None:
+                    history.append(point)
+                elif self.last_at is not None or supported:
+                    self.residual = point
+                if supported:
+                    water_history.append(point)
+
+
 def resolve_operating_detection(
     config: CircuitConfig,
     overrides: dict[str, Any] | None = None,
@@ -665,6 +892,7 @@ def resolve_operating_detection_from_settings(
 
 def operating_snapshot_to_dict(snapshot: OperatingStateSnapshot) -> dict[str, Any]:
     return {
+        **({"pump_evidence": snapshot.pump_evidence} if snapshot.pump_evidence else {}),
         "state": snapshot.state.value,
         "stable_state": snapshot.stable_state.value,
         "state_since": _isoformat_or_none(snapshot.state_since),
@@ -720,6 +948,11 @@ class OperatingStateMachine:
         self._last_on_power_w: float | None = None
         self._run_started_at: datetime | None = None
         self._retained_run_start = retained_run_start
+        self.pump = (
+            _PumpSignature() if resolved.appliance_profile in WATER_PUMP_PROFILES
+            else None
+        )
+        self._pump_evidence: str | None = None
         self._stable_off_power_w: deque[float] = deque(
             maxlen=_OPERATING_LEARNING_SAMPLE_LIMIT
         )
@@ -750,7 +983,9 @@ class OperatingStateMachine:
         self._sag_emitted_for_run = False
         self._transition_reason = "startup"
 
-    def process(self, sample: NormalizedCircuitSample) -> OperatingDetectionResult:
+    def process(
+        self, sample: NormalizedCircuitSample, *, pump_water: PumpWater | None = None
+    ) -> OperatingDetectionResult:
         if self._last_sample_at is not None:
             if sample.timestamp < self._last_sample_at:
                 return self._result("out_of_order_sample_ignored")
@@ -769,6 +1004,7 @@ class OperatingStateMachine:
         self._last_sample_at = sample.timestamp
         watts = _finite_or_none(sample.real_power)
         self._last_power_w = watts
+        self._pump_evidence = None
 
         if watts is None:
             return self._handle_invalid_or_missing_power(sample)
@@ -779,7 +1015,13 @@ class OperatingStateMachine:
             self._state = self._stable_state = OperatingState.RUNNING
 
         self._last_valid_power_at = sample.timestamp
-        self._record_stable_learning_sample(sample, watts)
+        if self.pump and watts > self._profile.off_threshold_w:
+            self._pump_evidence = self.pump.classify(sample, watts)
+        elif self.pump and self._stable_state is not OperatingState.RUNNING:
+            self.pump.residual = {}
+            self.pump.run.clear()
+        if self._pump_evidence != "background":
+            self._record_stable_learning_sample(sample, watts)
 
         if self._state is OperatingState.UNKNOWN:
             return self._initialize_from_first_valid_sample(sample, watts)
@@ -792,12 +1034,14 @@ class OperatingStateMachine:
         elif self._stable_state is OperatingState.OFF:
             result = self._process_from_off(sample, watts)
         else:
-            result = self._process_from_running(sample, watts)
+            result = self._process_from_running(sample, watts, pump_water)
 
         if (
             self._state is OperatingState.RUNNING
             and self._stable_state is OperatingState.RUNNING
         ):
+            if self.pump:
+                self.pump.record_running(sample, pump_water)
             step_event = self._detect_running_power_step(sample, watts)
             if step_event is not None:
                 result = OperatingDetectionResult(
@@ -822,12 +1066,18 @@ class OperatingStateMachine:
 
         return result
 
+    def _can_start(self, watts: float) -> bool:
+        return (
+            watts >= self._profile.on_threshold_w
+            and self._pump_evidence != "background"
+        )
+
     def _initialize_from_first_valid_sample(
         self,
         sample: NormalizedCircuitSample,
         watts: float,
     ) -> OperatingDetectionResult:
-        if watts >= self._profile.on_threshold_w:
+        if self._can_start(watts):
             if self._profile.on_dwell_seconds <= 0.0:
                 self._set_running(sample.timestamp, emit_event=False, start_known=False)
                 return self._result("initial_running_without_event")
@@ -852,7 +1102,7 @@ class OperatingStateMachine:
         sample: NormalizedCircuitSample,
         watts: float,
     ) -> OperatingDetectionResult:
-        if watts >= self._profile.on_threshold_w:
+        if self._can_start(watts):
             if self._state is not OperatingState.PENDING_ON:
                 self._state = OperatingState.PENDING_ON
                 self._candidate_since = sample.timestamp
@@ -899,9 +1149,15 @@ class OperatingStateMachine:
         self,
         sample: NormalizedCircuitSample,
         watts: float,
+        pump_water: PumpWater | None,
     ) -> OperatingDetectionResult:
-        if watts <= self._profile.off_threshold_w:
+        if (
+            watts <= self._profile.off_threshold_w
+            or self._pump_evidence == "background"
+        ):
             if self._state is not OperatingState.PENDING_OFF:
+                if self.pump:
+                    self.pump.stop_water = pump_water
                 self._clear_pending_running_step()
                 self._state = OperatingState.PENDING_OFF
                 self._candidate_since = sample.timestamp
@@ -911,6 +1167,15 @@ class OperatingStateMachine:
                 self._transition_reason = "pending_off"
                 return self._result(self._transition_reason)
             self._append_pending_transition_sample(sample, watts)
+            # Only accept a delayed meter report near the electrical edge.
+            # An unrelated change late in the stop dwell cannot label the run.
+            if (
+                self.pump
+                and self._candidate_since is not None
+                and (sample.timestamp - self._candidate_since).total_seconds()
+                <= _TRANSITION_ELECTRICAL_ALIGNMENT_SECONDS
+            ):
+                self.pump.stop_water = pump_water
             if self._candidate_since is not None and (
                 sample.timestamp - self._candidate_since
             ).total_seconds() >= self._profile.off_dwell_seconds:
@@ -922,6 +1187,12 @@ class OperatingStateMachine:
                     self._last_on_power_w or watts,
                 )
                 features.update(self._pending_transition_features(event_timestamp))
+                if self.pump:
+                    features.update(
+                        self.pump.stop_features(
+                            self._pump_evidence == "background", pump_water
+                        )
+                    )
                 if run_started_at is not None and event_timestamp is not None:
                     features["run_duration_s"] = (
                         event_timestamp - run_started_at
@@ -985,7 +1256,7 @@ class OperatingStateMachine:
         sample: NormalizedCircuitSample,
         watts: float,
     ) -> OperatingDetectionResult:
-        if watts >= self._profile.on_threshold_w:
+        if self._can_start(watts):
             if self._candidate_since is not None and (
                 sample.timestamp - self._candidate_since
             ).total_seconds() >= self._profile.on_dwell_seconds:
@@ -1033,6 +1304,9 @@ class OperatingStateMachine:
             self._run_idle_sample_count = 0
         self._stable_off_power_w.clear()
         self._stable_running_power_w.clear()
+        if self.pump:
+            self.pump.run.clear()
+            self.pump.residual = {}
         self._sag_emitted_for_run = False
         self._clear_transition_context()
 
@@ -1260,6 +1534,9 @@ class OperatingStateMachine:
         self._pending_running_step_first_post_at = None
 
     def _clear_learning_state(self) -> None:
+        if self.pump:
+            self.pump.run.clear()
+            self.pump.residual = {}
         self._stable_off_power_w.clear()
         self._stable_running_power_w.clear()
         self._run_idle_upper_w = None
@@ -1396,6 +1673,7 @@ class OperatingStateMachine:
             off_threshold_w=self._profile.off_threshold_w,
             threshold_source=self._resolved.source,
             transition_reason=reason,
+            pump_evidence=self._pump_evidence,
         )
 
 

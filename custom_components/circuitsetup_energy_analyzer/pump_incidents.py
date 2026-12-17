@@ -7,6 +7,7 @@ from typing import Any
 
 from .models import BaselineStats
 from .normalize import STALE_AFTER
+from .operating_detection import PUMP_EVIDENCE_MESSAGES
 
 START_WINDOW = 15 * 60
 SHORT_STARTS = 4
@@ -105,6 +106,7 @@ def observe(
     power_at: float | None,
     watts: float | None,
     running: bool | None,
+    pump_evidence: str | None = None,
     flow: bool | None,
     flow_readings: dict,
     contacts: dict,
@@ -239,6 +241,8 @@ def observe(
                 f"{int(elapsed // 60)} minutes" if elapsed >= 60 else _minutes(elapsed)
             )
             description = f"Pump circuit draw has persisted for {duration}."
+            if pump_evidence in PUMP_EVIDENCE_MESSAGES:
+                description += f" {PUMP_EVIDENCE_MESSAGES[pump_evidence]}"
         elif fast_cycle:
             kind = "short_cycling"
             since = completed[0][0]
@@ -263,7 +267,8 @@ def observe(
                     f" (lower reference {lower_w:.0f} W)."
                 )
             message += _flow_duration_message(coverage)
-            message += " Check whether another load shares this circuit."
+            if pump_evidence not in {"matched", "water_pattern"}:
+                message += " Check whether another load shares this circuit."
         if incident:
             history = state.setdefault("history", [])
             history.append(incident)

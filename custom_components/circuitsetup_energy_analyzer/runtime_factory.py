@@ -146,7 +146,9 @@ def initialize_runtime(
         config.circuit_id: CircuitEventDetector() for config in self.circuit_configs
     }
     self._baseline_values: defaultdict[str, list[float]] = defaultdict(list)
-    self._event_processor = CircuitEventProcessor(self._detectors)
+    self._event_processor = CircuitEventProcessor(
+        self._detectors, pump_water=self.environment_context.pump_water
+    )
     self._mains_power_quality_processor = MainsPowerQualityProcessor(
         learning_mature=self.processor_runtime.mains_power_quality_learning_mature,
     )

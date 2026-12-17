@@ -33,7 +33,12 @@ from ..cycles import PUMP_RUN_DURATION, PUMP_START_INTERVAL
 from ..local_time import local_date
 from ..models import AlertEvidence, ApplianceProfile, CircuitConfig, SensorRole
 from ..normalize import STALE_AFTER, NormalizedCircuitSample
-from ..operating_detection import OPERATING_RUNNING_LOWER_W, operating_state_is_running
+from ..operating_detection import (
+    OPERATING_RUNNING_LOWER_W,
+    PUMP_EVIDENCE_MESSAGES,
+    PumpWater,
+    operating_state_is_running,
+)
 from ..profiles import (
     WATER_PUMP_PROFILES,
     get_profile_definition,
@@ -41,6 +46,7 @@ from ..profiles import (
 )
 from ..pump_incidents import learned_pattern
 from ..pump_incidents import observe as observe_pump_incident
+from ..watch_context import read_watch_context
 from ..water_correlations import (
     FlowCorrelationInput,
     RainPumpCorrelationInput,
@@ -332,6 +338,83 @@ class EnvironmentalContextManager:
         )
         return result.alerts[0] if result.alerts else None
 
+    def pump_water(self, config: CircuitConfig, now: datetime) -> PumpWater:
+        """Read only the water sources mapped to this pump."""
+        coordinator = self._coordinator
+        settings = coordinator.settings_controller.advanced_settings_for_circuit(
+            config.circuit_id
+        )
+        entity = settings.get("watch_pressure_entity")
+        pressure = read_watch_context(
+            coordinator.hass,
+            {"watch_pressure_entity": entity},
+            now,
+        ).get("pressure_kpa")
+        # Household or aggregated flow can inform incidents, but cannot
+        # independently identify a particular pump.
+        linked = strings_from_any(settings.get(CONF_LINKED_FLOW_SENSOR_ENTITIES))
+        flow = None
+        if len(linked) == 1:
+            flow, _ = self._pump_flow(config, settings, now)
+
+        def reported_at(entity_id: str) -> datetime | None:
+            state = coordinator.hass.states.get(entity_id)
+            return getattr(state, "last_reported", None) or getattr(
+                state, "last_updated", None
+            )
+
+        return PumpWater(
+            flow=flow,
+            pressure_kpa=pressure,
+            flow_at=reported_at(linked[0]) if flow is not None else None,
+            pressure_at=reported_at(entity) if pressure is not None else None,
+        )
+
+    def _pump_flow(
+        self, config: CircuitConfig, settings: Mapping[str, Any], now: datetime
+    ) -> tuple[bool | None, dict[str, dict]]:
+        coordinator = self._coordinator
+        context = coordinator.context_builder
+        flow_readings = {}
+        if settings.get(
+            CONF_WATER_FLOW_CORRELATION_ENABLED, DEFAULT_WATER_FLOW_CORRELATION_ENABLED
+        ):
+            if config.appliance_profile in FLOW_WATER_CONTEXT_PROFILES:
+                flow_entities = flow_entities_for_settings(
+                    coordinator.entry_data, coordinator.options, settings
+                )
+            else:
+                flow_entities = strings_from_any(
+                    settings.get(CONF_LINKED_FLOW_SENSOR_ENTITIES)
+                )
+            for entity_id in flow_entities:
+                raw = context.raw_state_for_entity(entity_id)
+                active = context.flow_entity_active(entity_id)
+                value = context.numeric_entity_value(entity_id)
+                reported = getattr(raw, "last_reported", None) or getattr(
+                    raw, "last_updated", None
+                )
+                try:
+                    fresh = isinstance(reported, datetime) and (
+                        timedelta(0) <= now - reported <= STALE_AFTER
+                    )
+                except TypeError:
+                    fresh = False
+                if not fresh or (
+                    value is not None and (not isfinite(value) or value < 0)
+                ):
+                    value = active = None
+                flow_readings[entity_id] = {
+                    "active": active,
+                    "value": value,
+                    "unit": context.entity_unit_of_measurement(entity_id),
+                }
+        states = [reading["active"] for reading in flow_readings.values()]
+        flow = (
+            True if True in states else False if states and None not in states else None
+        )
+        return flow, flow_readings
+
     async def async_observe_pump_incident(
         self, config: CircuitConfig, sample: NormalizedCircuitSample, now: datetime
     ) -> None:
@@ -360,39 +443,7 @@ class EnvironmentalContextManager:
                 or entity_id,
                 "wet": context.binary_entity_active(entity_id),
             }
-        flow_readings = {}
-        if settings.get(
-            CONF_WATER_FLOW_CORRELATION_ENABLED, DEFAULT_WATER_FLOW_CORRELATION_ENABLED
-        ):
-            if config.appliance_profile in FLOW_WATER_CONTEXT_PROFILES:
-                flow_entities = flow_entities_for_settings(
-                    coordinator.entry_data, coordinator.options, settings
-                )
-            else:
-                flow_entities = strings_from_any(
-                    settings.get(CONF_LINKED_FLOW_SENSOR_ENTITIES)
-                )
-            for entity_id in flow_entities:
-                raw = context.raw_state_for_entity(entity_id)
-                active = context.flow_entity_active(entity_id)
-                value = context.numeric_entity_value(entity_id)
-                reported = getattr(raw, "last_reported", None) or getattr(
-                    raw, "last_updated", None
-                )
-                if (
-                    reported is not None
-                    and not timedelta(0) <= now - reported <= STALE_AFTER
-                ) or (value is not None and (not isfinite(value) or value < 0)):
-                    value = active = None
-                flow_readings[entity_id] = {
-                    "active": active,
-                    "value": value,
-                    "unit": context.entity_unit_of_measurement(entity_id),
-                }
-        states = [reading["active"] for reading in flow_readings.values()]
-        flow = (
-            True if True in states else False if states and None not in states else None
-        )
+        flow, flow_readings = self._pump_flow(config, settings, now)
         stamp = dict(sample.source_updated_at_by_role).get(SensorRole.REAL_POWER)
         snapshot = coordinator.state.operating_state_snapshot_by_circuit.get(circuit_id)
         transition_at = None
@@ -426,6 +477,7 @@ class EnvironmentalContextManager:
             power_at=stamp.timestamp() if stamp else None,
             watts=sample.real_power,
             running=operating_state_is_running(snapshot),
+            pump_evidence=(snapshot or {}).get("pump_evidence"),
             flow=flow,
             flow_readings=flow_readings,
             contacts=contacts,
@@ -743,6 +795,13 @@ class EnvironmentalContextManager:
             ):
                 evidence.pop(field, None)
         evidence["flow_mismatch_threshold_minutes"] = threshold_minutes
+        if evidence["status"] == "possible_load_without_flow":
+            snapshot = coordinator.state.operating_state_snapshot_by_circuit.get(
+                config.circuit_id, {}
+            )
+            explanation = PUMP_EVIDENCE_MESSAGES.get(snapshot.get("pump_evidence"))
+            if explanation:
+                evidence["friendly_summary"] += f" {explanation}"
         return evidence
 
     def runtime_minutes_for_circuit(self, circuit_id: str) -> float:
@@ -756,6 +815,11 @@ class EnvironmentalContextManager:
         )
 
     def active_runtime_minutes_for_circuit(self, circuit_id: str) -> float:
+        snapshot = self._coordinator.state.operating_state_snapshot_by_circuit.get(
+            circuit_id, {}
+        )
+        if snapshot.get("pump_evidence") == "background":
+            return 0.0
         evidence = self._coordinator.state.run_cycle_evidence_by_circuit.get(
             circuit_id,
             {},
