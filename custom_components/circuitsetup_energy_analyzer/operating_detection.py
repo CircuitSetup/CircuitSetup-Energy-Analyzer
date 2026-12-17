@@ -56,6 +56,9 @@ _TRANSITION_LEG_W_CONVENTION = "signed_real_power_w_v1"
 PUMP_EVIDENCE_MESSAGES = {
     "background": "Power is present on the circuit. Pump operation is uncertain.",
     "matched": "The electrical readings match the pump's running pattern.",
+    "water_pattern": (
+        "The electrical readings match past pump runs supported by pressure or flow."
+    ),
     "power_only": "Wattage suggests pump activity. Other loads may contribute.",
 }
 
@@ -623,6 +626,25 @@ def _pump_medians(points: deque[dict[str, float]], minimum: int) -> dict[str, fl
     return result
 
 
+@dataclass(frozen=True, slots=True)
+class PumpWater:
+    """Optional observations used to learn from completed runs only."""
+
+    flow: bool | None = None
+    pressure_kpa: float | None = None
+
+
+def _same_pump_load(point: dict[str, float], known: dict[str, float]) -> bool:
+    if abs(point["w"] - known["w"]) > known["w"] * 0.075:
+        return False
+    shared = (point.keys() & known.keys()) - {"w"}
+    return bool(shared) and all(
+        abs(point[key] - known[key])
+        <= (0.05 if key == "pf" else max(6, 0.12 * known["w"]))
+        for key in shared
+    )
+
+
 class _PumpSignature:
     """Compare with the current run and recent eligible stops on this circuit."""
 
@@ -630,6 +652,8 @@ class _PumpSignature:
         self.run: deque[dict[str, float]] = deque(maxlen=12)
         self.cycles: deque[dict[str, float]] = deque(maxlen=9)
         self.backgrounds: deque[dict[str, float]] = deque(maxlen=12)
+        self.water_runs: deque[dict[str, float]] = deque(maxlen=48)
+        self.water_backgrounds: deque[dict[str, float]] = deque(maxlen=48)
         self.point: dict[str, float] = {}
         self.last_at: datetime | None = None
 
@@ -637,19 +661,18 @@ class _PumpSignature:
         point = self.point = _pump_reading(sample, watts)
         if len(point) == 1:
             return "power_only"
-        # The same residual load can recur after very different pump cycles.
-        for idle in self.backgrounds:
-            if abs(watts - idle["w"]) > idle["w"] * 0.075:
-                continue
-            shared = (point.keys() & idle.keys()) - {"w"}
-            if shared and all(
-                abs(point[key] - idle[key])
-                <= (0.05 if key == "pf" else max(6, 0.12 * idle["w"]))
-                for key in shared
-            ):
-                return "background"
+        # A repeated post-stop load is stronger evidence than incidental overlap.
+        if sum(_same_pump_load(point, idle) for idle in self.water_backgrounds) >= 2:
+            return "background"
+        supported = sum(_same_pump_load(point, run) for run in self.water_runs) >= 2
+        if not supported and any(
+            _same_pump_load(point, idle) for idle in self.backgrounds
+        ):
+            return "background"
 
         ref = _pump_medians(self.run, _OPERATING_LEARNING_MIN_SAMPLES)
+        if not ref and supported:
+            return "water_pattern"
         if not ref:
             ref = _pump_medians(self.cycles, 1)
         shared = (point.keys() & ref.keys()) - {"w"}
@@ -666,23 +689,48 @@ class _PumpSignature:
             )
         if watts <= 0.7 * expected and changed:
             return "background"
+        if supported:
+            return "water_pattern"
         if changed or not 0.7 * expected <= watts <= 1.3 * expected:
             return "power_only"
         return "matched"
 
-    def record_running(self, sample: NormalizedCircuitSample) -> None:
+    def record_running(
+        self, sample: NormalizedCircuitSample, water: PumpWater | None
+    ) -> None:
         at = (
             _sample_source_updated_at(sample, SensorRole.REAL_POWER) or sample.timestamp
         )
         if len(self.point) > 1 and at != self.last_at:
+            if water:
+                if water.flow is True:
+                    self.point["flow"] = 1.0
+                if water.pressure_kpa is not None:
+                    self.point["pressure"] = water.pressure_kpa
             self.run.append(self.point)
             self.last_at = at
 
-    def stop_features(self, background: bool) -> dict[str, float]:
+    def stop_features(
+        self, background: bool, water: PumpWater | None
+    ) -> dict[str, Any]:
         running = _pump_medians(self.run, _OPERATING_LEARNING_MIN_SAMPLES)
-        features = {f"pump_running_{key}": value for key, value in running.items()}
+        features: dict[str, Any] = {
+            f"pump_running_{key}": value for key, value in running.items()
+        }
         if background:
             features.update({f"pump_idle_{k}": v for k, v in self.point.items()})
+        # Pressure can fluctuate during continuing water use on a shared supply.
+        if water and water.flow is not True and len(running) > 1:
+            before = list(self.run)[-_OPERATING_LEARNING_MIN_SAMPLES:]
+            flow = water.flow is False and all("flow" in point for point in before)
+            recovery = water.pressure_kpa is not None and all(
+                "pressure" in point and water.pressure_kpa - point["pressure"] >= 14
+                for point in before
+            )
+            if flow or recovery:
+                features["pump_water_support"] = (
+                    "both" if flow and recovery else "flow" if flow else "pressure"
+                )
         return features
 
     def learn(self, event: CircuitEvent) -> None:
@@ -691,7 +739,15 @@ class _PumpSignature:
         self.run.clear()
         if not event.features.get("baseline_eligible", True):
             return
-        for stage, history in (("running", self.cycles), ("idle", self.backgrounds)):
+        supported = event.features.get("pump_water_support") in (
+            "flow",
+            "pressure",
+            "both",
+        )
+        for stage, history, water_history in (
+            ("running", self.cycles, self.water_runs),
+            ("idle", self.backgrounds, self.water_backgrounds),
+        ):
             point = {
                 key: value
                 for key in ("w", "pf", "var")
@@ -702,6 +758,8 @@ class _PumpSignature:
             }
             if point.get("w", 0) > 0 and len(point) > 1:
                 history.append(point)
+                if supported:
+                    water_history.append(point)
 
 
 def resolve_operating_detection(
@@ -886,7 +944,9 @@ class OperatingStateMachine:
         self._sag_emitted_for_run = False
         self._transition_reason = "startup"
 
-    def process(self, sample: NormalizedCircuitSample) -> OperatingDetectionResult:
+    def process(
+        self, sample: NormalizedCircuitSample, *, pump_water: PumpWater | None = None
+    ) -> OperatingDetectionResult:
         if self._last_sample_at is not None:
             if sample.timestamp < self._last_sample_at:
                 return self._result("out_of_order_sample_ignored")
@@ -932,14 +992,14 @@ class OperatingStateMachine:
         elif self._stable_state is OperatingState.OFF:
             result = self._process_from_off(sample, watts)
         else:
-            result = self._process_from_running(sample, watts)
+            result = self._process_from_running(sample, watts, pump_water)
 
         if (
             self._state is OperatingState.RUNNING
             and self._stable_state is OperatingState.RUNNING
         ):
             if self.pump:
-                self.pump.record_running(sample)
+                self.pump.record_running(sample, pump_water)
             step_event = self._detect_running_power_step(sample, watts)
             if step_event is not None:
                 result = OperatingDetectionResult(
@@ -1047,6 +1107,7 @@ class OperatingStateMachine:
         self,
         sample: NormalizedCircuitSample,
         watts: float,
+        pump_water: PumpWater | None,
     ) -> OperatingDetectionResult:
         if (
             watts <= self._profile.off_threshold_w
@@ -1075,7 +1136,9 @@ class OperatingStateMachine:
                 features.update(self._pending_transition_features(event_timestamp))
                 if self.pump:
                     features.update(
-                        self.pump.stop_features(self._pump_evidence == "background")
+                        self.pump.stop_features(
+                            self._pump_evidence == "background", pump_water
+                        )
                     )
                 if run_started_at is not None and event_timestamp is not None:
                     features["run_duration_s"] = (

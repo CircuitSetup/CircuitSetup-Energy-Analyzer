@@ -9,6 +9,7 @@ from .operating_detection import (
     OperatingStateMachine,
     OperatingStateSnapshot,
     OperatingThresholdSource,
+    PumpWater,
     ResolvedOperatingDetection,
 )
 
@@ -54,8 +55,10 @@ class CircuitEventDetector:
         )
         self._last_result: OperatingDetectionResult | None = None
 
-    def process(self, sample: CircuitSample) -> list[CircuitEvent]:
-        self._last_result = self._machine.process(sample)
+    def process(
+        self, sample: CircuitSample, *, pump_water: PumpWater | None = None
+    ) -> list[CircuitEvent]:
+        self._last_result = self._machine.process(sample, pump_water=pump_water)
         return list(self._last_result.events)
 
     def learn_pump_cycle(self, event: CircuitEvent) -> None:

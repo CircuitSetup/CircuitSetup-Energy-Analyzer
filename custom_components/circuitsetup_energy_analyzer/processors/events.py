@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from ..alert_feedback import mapping_datetime
@@ -19,6 +19,7 @@ from ..models import (
 )
 from ..normalize import NormalizedCircuitSample
 from ..operating_detection import (
+    PumpWater,
     operating_snapshot_to_dict,
     resolve_operating_detection_from_settings,
 )
@@ -34,8 +35,11 @@ class CircuitEventProcessor:
     def __init__(
         self,
         detectors: MutableMapping[str, CircuitEventDetector] | None = None,
+        *,
+        pump_water: Callable[[CircuitConfig, datetime], PumpWater] | None = None,
     ) -> None:
         self.detectors = detectors if detectors is not None else {}
+        self._pump_water = pump_water
         self._resolved_by_circuit: dict[str, tuple[Any, ...]] = {}
 
     def process(
@@ -123,6 +127,13 @@ class CircuitEventProcessor:
             circuit_config.circuit_id,
             {},
         )
+        water = (
+            self._pump_water(circuit_config, sample.timestamp)
+            if self._pump_water
+            and circuit_config.appliance_profile in WATER_PUMP_PROFILES
+            and supports_direct_appliance_analysis(circuit_config)
+            else None
+        )
         events = [
             replace(
                 event,
@@ -131,7 +142,7 @@ class CircuitEventProcessor:
                     "baseline_eligible": _baseline_eligible(event, maintenance),
                 },
             )
-            for event in detector.process(sample)
+            for event in detector.process(sample, pump_water=water)
             if not _suppress_legacy_mains_power_quality_event(circuit_config, event)
         ]
         if circuit_config.appliance_profile in WATER_PUMP_PROFILES:

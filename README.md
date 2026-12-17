@@ -305,7 +305,9 @@ Interval edits remain unsaved until **Save** or **Save Changes**; **Cancel** dis
 
 On a shared water, well, sump, or pool pump circuit, **Circuit active** means the meter still sees a load after the pump's electrical pattern disappears. The Analyzer compares watts with power factor or reactive power during a run and remembers the load left after confirmed stops. Once the stop dwell passes, `is_running` is false and the remaining draw no longer extends pump runtime. The meter still reports total circuit energy.
 
-The `pump_evidence` attribute distinguishes a pattern match (`matched`), likely other loads (`background`), and a wattage estimate (`power_only`). The configured wattage thresholds still apply while learning or when additional readings are unavailable. Flow is checked independently so a pump running without flow can still trigger a warning. Loads with similar electrical patterns can be difficult to distinguish.
+To help the Analyzer learn which load is the pump, link a flow meter or set **Delivered pressure sensor** to a sensor on the pump's discharge line. You can use both. The Analyzer compares the final three running readings with the confirmed stop. It looks for flow changing from active to inactive or pressure rising at least 14 kPa (about 2 psi) above all three readings. It ignores pressure changes while flow continues. Missing or stale readings provide no evidence.
+
+After two supported runs with similar electrical readings, the `pump_evidence` attribute can show `water_pattern`. The Analyzer also learns recurring loads left behind after these stops. Other values are `matched` for an electrical match, `background` for a likely other load, and `power_only` for a wattage estimate. Live detection still uses electrical readings, so a pump running without flow can trigger a warning. Loads with similar electrical patterns can be difficult to distinguish.
 
 When an alert appears:
 

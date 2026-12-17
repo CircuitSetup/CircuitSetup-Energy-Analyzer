@@ -1235,8 +1235,10 @@ def _completed_learning_events(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cycles", [1, 2])
 async def test_shared_pump_background_survives_restart_and_no_flow_still_warns(
     monkeypatch,
+    cycles,
 ):
     from custom_components.circuitsetup_energy_analyzer.coordinator import (
         EnergyAnalyzerCoordinator,
@@ -1268,6 +1270,7 @@ async def test_shared_pump_background_survives_restart_and_no_flow_still_warns(
         CONF_ADVANCED_SETTINGS: {
             "pump": {
                 CONF_WATER_FLOW_CORRELATION_ENABLED: True,
+                "watch_pressure_entity": "sensor.pressure",
                 CONF_FLOW_MISMATCH_THRESHOLD_MINUTES: 5,
             }
         },
@@ -1326,17 +1329,31 @@ async def test_shared_pump_background_survives_restart_and_no_flow_still_warns(
                 "sensor.power_factor": pf,
                 "sensor.reactive_power": var,
                 "sensor.flow": (flow, (now - changed).total_seconds() / 60),
+                "sensor.pressure": (
+                    52 if flow else 60,
+                    0,
+                    {"unit_of_measurement": "psi"},
+                ),
             }
             coordinator.hass.states = _hass_with_states(states, now=now).states
             await coordinator.async_process_update()
 
     coordinator = build(store)
     await feed(50, 0.75, 16, 0, 2)
-    await feed(410, 0.81, 279, 5, 6)
-    await feed(177, 0.50, 296, 0, 8)
-    assert coordinator.state.run_cycle_runtime_seconds_by_circuit["pump"] == 360
-    assert coordinator.state.run_cycle_count_by_circuit["pump"] == 1
+    for _ in range(cycles):
+        await feed(410, 0.81, 279, 5, 6)
+        await feed(177, 0.50, 296, 0, 8)
+    assert (
+        coordinator.state.run_cycle_runtime_seconds_by_circuit["pump"] == 360 * cycles
+    )
+    assert coordinator.state.run_cycle_count_by_circuit["pump"] == cycles
     assert "incident" not in store.pump_incidents_by_circuit["pump"]
+    assert (
+        sum(
+            event.features.get("pump_water_support") == "both" for event in store.events
+        )
+        == cycles
+    )
 
     coordinator = build(feature_store_data_from_dict(feature_store_data_to_dict(store)))
     await feed(177, 0.50, 296, 0, 2)
@@ -1346,7 +1363,7 @@ async def test_shared_pump_background_survives_restart_and_no_flow_still_warns(
     assert activity_summary_value(state, "pump") == "Circuit active"
     assert not activity_summary_attributes(state, "pump")["is_running"]
     assert state.water_flow_context_by_circuit["pump"]["status"] == "normal"
-    assert state.run_cycle_count_by_circuit["pump"] == 1
+    assert state.run_cycle_count_by_circuit["pump"] == cycles
     assert not any(
         call.args[1].feature == "pump_incident_opened"
         for call in notify.await_args_list
@@ -1356,14 +1373,19 @@ async def test_shared_pump_background_survives_restart_and_no_flow_still_warns(
     assert activity_summary_value(state, "pump") == "Running"
     evidence = state.water_flow_context_by_circuit["pump"]
     assert evidence["status"] == "possible_load_without_flow", evidence
-    assert "match the pump's running pattern" in evidence["friendly_summary"]
+    expected = (
+        "match the pump's running pattern"
+        if cycles == 1
+        else "supported by pressure or flow"
+    )
+    assert expected in evidence["friendly_summary"]
     notices = [
         call.args[1]
         for call in notify.await_args_list
         if call.args[1].feature == "pump_incident_opened"
     ]
     assert len(notices) == 1
-    assert "match the pump's running pattern" in notices[0].message
+    assert expected in notices[0].message
     assert "flow reads zero" in notices[0].message
 
 

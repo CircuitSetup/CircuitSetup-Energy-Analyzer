@@ -267,7 +267,7 @@ def observe(
                     f" (lower reference {lower_w:.0f} W)."
                 )
             message += _flow_duration_message(coverage)
-            if pump_evidence != "matched":
+            if pump_evidence not in {"matched", "water_pattern"}:
                 message += " Check whether another load shares this circuit."
         if incident:
             history = state.setdefault("history", [])
