@@ -196,6 +196,39 @@ async def test_shared_furnace_labels_fan_separately_without_exposing_direct_watc
     assert not c.watch.trackers["cold"].anchors
 
 
+async def test_equipment_helper_fills_missing_furnace_action_without_overriding_it():
+    settings = {
+        "linked_thermostat_entities": ["climate.zone"],
+        "blower_represents_gas_heat": True,
+        "watch_status_entity": "binary_sensor.burner",
+    }
+    c, now = make_coordinator("mixed", profile="hvac_blower", settings=settings)
+    thermostat = SimpleNamespace(state="heat", attributes={})
+    c.hass.states.update(
+        {
+            "climate.zone": thermostat,
+            "binary_sensor.burner": SimpleNamespace(state="on", attributes={}),
+        }
+    )
+    for n in range(12):
+        await feed(c, now, n)
+    assert c.watch.trackers["cold"].today["stages"]["1"]["active_blocks"] == 2
+    observations = c.context_builder.build(now[0]).thermostat_observations
+    assert observations["cold|climate.zone"].action == "heating"
+    thermostat.attributes["hvac_action"] = "idle"
+    for n in range(12, 24):
+        await feed(c, now, n)
+    assert (
+        c.context_builder.build(now[0])
+        .thermostat_observations["cold|climate.zone"]
+        .action
+        == "idle"
+    )
+    # Conflicting readings abstain. Neither vote should increase.
+    row = c.watch.trackers["cold"].today["stages"]["1"]
+    assert row["active_blocks"] == 2 and "idle_blocks" not in row
+
+
 async def test_dishwasher_respects_disabled_flow_and_binary_meter():
     settings = {"linked_flow_sensor_entities": ["binary_sensor.flow"]}
     c, now = make_coordinator(profile="dishwasher", settings=settings)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import math
 from collections import deque
 from collections.abc import Mapping
@@ -23,6 +24,7 @@ from .profiles import WATER_PUMP_PROFILES, supports_direct_appliance_analysis
 
 OPERATING_ON_THRESHOLD_W = "operating_on_threshold_w"
 DEFAULT_BLOWER_ON_THRESHOLD_W = 80.0
+DEFAULT_PRESSURE_RECOVERY_KPA = 14.0
 OPERATING_OFF_THRESHOLD_W = "operating_off_threshold_w"
 OPERATING_ON_DWELL_SECONDS = "operating_on_dwell_seconds"
 OPERATING_OFF_DWELL_SECONDS = "operating_off_dwell_seconds"
@@ -633,6 +635,9 @@ class PumpWater:
 
     flow: bool | None = None
     pressure_kpa: float | None = None
+    recovery_kpa: float = DEFAULT_PRESSURE_RECOVERY_KPA
+    pressure_entity: str = ""
+    learning_enabled: bool = True
 
 
 def _same_pump_load(point: dict[str, float], known: dict[str, float]) -> bool:
@@ -655,17 +660,27 @@ class _PumpSignature:
         self.backgrounds: deque[dict[str, float]] = deque(maxlen=12)
         self.water_runs: deque[dict[str, float]] = deque(maxlen=48)
         self.water_backgrounds: deque[dict[str, float]] = deque(maxlen=48)
+        self.recoveries: deque[tuple[str, float, bool]] = deque(maxlen=16)
         self.point: dict[str, float] = {}
         self.last_at: datetime | None = None
 
-    def classify(self, sample: NormalizedCircuitSample, watts: float) -> str:
+    def classify(
+        self, sample: NormalizedCircuitSample, watts: float, *, use_water: bool = True
+    ) -> str:
         point = self.point = _pump_reading(sample, watts)
         if len(point) == 1:
             return "power_only"
         # A repeated post-stop load is stronger evidence than incidental overlap.
-        if sum(_same_pump_load(point, idle) for idle in self.water_backgrounds) >= 2:
+        if (
+            use_water
+            and sum(_same_pump_load(point, idle) for idle in self.water_backgrounds)
+            >= 2
+        ):
             return "background"
-        supported = sum(_same_pump_load(point, run) for run in self.water_runs) >= 2
+        supported = (
+            use_water
+            and sum(_same_pump_load(point, run) for run in self.water_runs) >= 2
+        )
         if not supported and any(
             _same_pump_load(point, idle) for idle in self.backgrounds
         ):
@@ -703,13 +718,30 @@ class _PumpSignature:
             _sample_source_updated_at(sample, SensorRole.REAL_POWER) or sample.timestamp
         )
         if len(self.point) > 1 and at != self.last_at:
-            if water:
+            if water and water.learning_enabled:
                 if water.flow is True:
                     self.point["flow"] = 1.0
                 if water.pressure_kpa is not None:
                     self.point["pressure"] = water.pressure_kpa
             self.run.append(self.point)
             self.last_at = at
+
+    def _recovery_threshold(self, source: str, fallback: float) -> float:
+        """Use only earlier stops from this meter, including weak recoveries."""
+        # Prefer stops independently confirmed by flow. Pressure-only installations
+        # can still learn, without selecting just rises that passed the old cutoff.
+        recent = [(v, flow) for key, v, flow in self.recoveries if key == source]
+        values = [v for v, flow in recent if flow]
+        if len(values) < 5:
+            values = [v for v, _ in recent]
+        if len(values) < 5:
+            return fallback
+        typical = median(values)
+        spread = median(abs(value - typical) for value in values)
+        if typical <= 3 * spread:
+            return fallback
+        # Keep a margin below a typical recovery and bound adaptation on noisy lines.
+        return min(4 * fallback, max(fallback / 4, typical / 2))
 
     def stop_features(
         self, background: bool, water: PumpWater | None
@@ -721,13 +753,25 @@ class _PumpSignature:
         if background:
             features.update({f"pump_idle_{k}": v for k, v in self.point.items()})
         # Pressure can fluctuate during continuing water use on a shared supply.
-        if water and water.flow is not True and len(running) > 1:
+        if (
+            water
+            and water.learning_enabled
+            and water.flow is not True
+            and len(running) > 1
+        ):
             before = list(self.run)[-_OPERATING_LEARNING_MIN_SAMPLES:]
             flow = water.flow is False and all("flow" in point for point in before)
-            recovery = water.pressure_kpa is not None and all(
-                "pressure" in point and water.pressure_kpa - point["pressure"] >= 14
-                for point in before
-            )
+            recovery = False
+            if water.pressure_kpa is not None and all("pressure" in p for p in before):
+                source = hashlib.sha256(water.pressure_entity.encode()).hexdigest()[:16]
+                threshold = self._recovery_threshold(source, water.recovery_kpa)
+                rise = water.pressure_kpa - max(p["pressure"] for p in before)
+                features.update(
+                    pump_pressure_source=source,
+                    pump_pressure_rise_kpa=rise,
+                    pump_pressure_threshold_kpa=threshold,
+                )
+                recovery = rise >= threshold
             if flow or recovery:
                 features["pump_water_support"] = (
                     "both" if flow and recovery else "flow" if flow else "pressure"
@@ -740,11 +784,16 @@ class _PumpSignature:
         self.run.clear()
         if not event.features.get("baseline_eligible", True):
             return
-        supported = event.features.get("pump_water_support") in (
-            "flow",
-            "pressure",
-            "both",
-        )
+        rise = event.features.get("pump_pressure_rise_kpa")
+        source = event.features.get("pump_pressure_source")
+        support = event.features.get("pump_water_support")
+        if (
+            isinstance(source, str)
+            and isinstance(rise, (int, float))
+            and math.isfinite(rise)
+        ):
+            self.recoveries.append((source, rise, support in ("flow", "both")))
+        supported = support in ("flow", "pressure", "both")
         for stage, history, water_history in (
             ("running", self.cycles, self.water_runs),
             ("idle", self.backgrounds, self.water_backgrounds),
@@ -986,7 +1035,11 @@ class OperatingStateMachine:
 
         self._last_valid_power_at = sample.timestamp
         if self.pump and watts > self._profile.off_threshold_w:
-            self._pump_evidence = self.pump.classify(sample, watts)
+            self._pump_evidence = self.pump.classify(
+                sample,
+                watts,
+                use_water=pump_water is None or pump_water.learning_enabled,
+            )
         if self._pump_evidence != "background":
             self._record_stable_learning_sample(sample, watts)
 

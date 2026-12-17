@@ -585,6 +585,10 @@ EXPECTED_ADVANCED_SETTINGS_LABELS = {
     "watch_humidity_entity": "Humidity sensor (optional)",
     "watch_cycle_complete_entity": "Cycle complete binary sensor (optional)",
     "watch_status_entity": "Appliance operating status (optional)",
+    "watch_running_states": "Running states (optional)",
+    "watch_idle_states": "Idle states (optional)",
+    "watch_learning_enabled": "Learn operating patterns from supporting sensors",
+    "watch_pressure_recovery_kpa": "Fallback pressure recovery (kPa)",
     "watch_charging_power_entity": "Charging power (optional)",
     "watch_peak_current_entity": "Peak current sensor (optional)",
     "watch_phase_angle_entity": "Phase angle sensor (optional)",
@@ -660,7 +664,7 @@ EXPECTED_ADVANCED_SETTINGS_LABELS = {
 }
 
 EXPECTED_ADVANCED_SECTION_LABELS = {
-    "watch_settings": "Operating Patterns",
+    "watch_settings": "Supporting Sensors",
     "analysis_settings": "Sensitivity",
     "operating_detection_settings": "Operating Detection",
     "energy_settings": "Energy Usage And Goals",

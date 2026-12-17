@@ -125,6 +125,7 @@ from .models import (
     SensorRole,
 )
 from .operating_detection import (
+    DEFAULT_PRESSURE_RECOVERY_KPA,
     OPERATING_DETECTION_OVERRIDE_FIELDS,
     OPERATING_MERGE_GAP_SECONDS,
     OPERATING_OFF_DWELL_SECONDS,
@@ -163,9 +164,13 @@ from .ux import (
     normalize_sensitivity,
 )
 from .watch_context import (
+    STATUS_OPTIONS,
     WATCH_ELECTRICAL_FIELDS,
     WATCH_SENSOR_FIELDS,
+    WATCH_SETTINGS,
+    WATCH_STATE_FIELDS,
     WATCH_STATUS_PROFILES,
+    status_value,
     watch_domains,
 )
 
@@ -319,7 +324,7 @@ _ADVANCED_SECTION_RESET_FIELDS = {
     SECTION_SOLAR_FLOW_SETTINGS: "reset_solar_flow_settings_to_defaults",
 }
 _ADVANCED_RESET_SETTING_KEYS = {
-    "reset_watch_settings_to_defaults": WATCH_SENSOR_FIELDS,
+    "reset_watch_settings_to_defaults": WATCH_SETTINGS,
     "reset_analysis_settings_to_defaults": (FIELD_PRESET,),
     "reset_operating_detection_settings_to_defaults": (
         OPERATING_ON_THRESHOLD_W,
@@ -945,7 +950,9 @@ def _select_selector(
     return _selector(config, vol.In(tuple(values)))
 
 
-def _multi_select_selector(options: Iterable[Mapping[str, str]]) -> Any:
+def _multi_select_selector(
+    options: Iterable[Mapping[str, str] | str], *, custom: bool = False
+) -> Any:
     config = {
         "select": {
             "multiple": True,
@@ -953,6 +960,8 @@ def _multi_select_selector(options: Iterable[Mapping[str, str]]) -> Any:
             "options": list(options),
         }
     }
+    if custom:
+        config["select"]["custom_value"] = True
     return _selector(
         config,
         _SerializableSelectorFallback(config, vol.Schema([str])),
@@ -1766,20 +1775,21 @@ def _watch_context_fields(
     from .appliance_watch import SUPPORTED
 
     profile = context.get("profile", "")
-    if context.get("mode") in {"mixed", "mains_nilm"}:
+    mixed = context.get("mode") == "mixed"
+    if (
+        context.get("mode") == "mains_nilm"
+        or context.get("power_flow", "load") != "load"
+        or (mixed and profile != ApplianceProfile.HVAC_BLOWER)
+    ):
         return {}
     fields = []
-    if (
-        context.get("mode") == "single_phase"
-        and profile in SUPPORTED
-        and context.get("power_flow", "load") == "load"
-    ):
+    if context.get("mode") == "single_phase" and profile in SUPPORTED:
         fields.extend(WATCH_ELECTRICAL_FIELDS)
     if profile in {"refrigerator", "freezer"}:
         fields.extend(["watch_temperature_entity", "watch_door_entity"])
     if profile in WATER_PUMP_PROFILES:
         fields.extend(["watch_pressure_entity", "watch_volume_entity"])
-    if profile == "dryer" or profile in HVAC_THERMOSTAT_PROFILES:
+    if not mixed and (profile == "dryer" or profile in HVAC_THERMOSTAT_PROFILES):
         fields.append("watch_humidity_entity")
     if profile == "dryer":
         fields.append("watch_cycle_complete_entity")
@@ -1787,13 +1797,35 @@ def _watch_context_fields(
         fields.append("watch_status_entity")
     if profile == "ev_charger":
         fields.append("watch_charging_power_entity")
-    return {
+    selectors = {
         _optional_entity_marker(key, str(settings.get(key) or "")): _selector(
             {"entity": {"domain": list(watch_domains(key))}},
             str,
         )
         for key in fields
     }
+    if profile in WATCH_STATUS_PROFILES:
+        selectors[
+            vol.Optional(
+                "watch_learning_enabled",
+                default=settings.get("watch_learning_enabled", True),
+            )
+        ] = bool
+        for key in WATCH_STATE_FIELDS:
+            chosen = list(settings.get(key, []))
+            selectors[vol.Optional(key, default=chosen)] = _multi_select_selector(
+                sorted(STATUS_OPTIONS.union(chosen)), custom=True
+            )
+    if profile in WATER_PUMP_PROFILES:
+        selectors[
+            vol.Optional(
+                "watch_pressure_recovery_kpa",
+                default=settings.get(
+                    "watch_pressure_recovery_kpa", DEFAULT_PRESSURE_RECOVERY_KPA
+                ),
+            )
+        ] = _number_selector(minimum=0.01)
+    return selectors
 
 
 def _advanced_settings_schema(
@@ -2392,14 +2424,7 @@ def _advanced_show_water_context_settings(context: Mapping[str, str]) -> bool:
 def _advanced_show_hvac_efficiency_settings(
     context: Mapping[str, str],
 ) -> bool:
-    return context.get("profile") in {
-        ApplianceProfile.HVAC.value,
-        ApplianceProfile.HVAC_COMPRESSOR.value,
-        ApplianceProfile.HEAT_PUMP.value,
-        ApplianceProfile.MINI_SPLIT.value,
-        ApplianceProfile.HVAC_BLOWER.value,
-        ApplianceProfile.ELECTRIC_HEAT.value,
-    }
+    return context.get("profile") in HVAC_THERMOSTAT_PROFILES
 
 
 def _advanced_show_dual_phase_settings(context: Mapping[str, str]) -> bool:
@@ -4671,9 +4696,13 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
                 flattened_input.get(FIELD_RESET_ADVANCED_SETTINGS_TO_DEFAULTS)
                 or flattened_input.get("reset_watch_settings_to_defaults")
             ):
-                for key in WATCH_SENSOR_FIELDS:
+                for key in WATCH_SETTINGS:
                     if key not in flattened_input and key in previous:
                         settings[key] = previous[key]
+                if _conflicting_status_states(settings):
+                    return await self._async_show_advanced_settings_form(
+                        circuit_id, {"base": "invalid_advanced_settings"}
+                    )
             if (
                 not reset_temperature_map
                 and CONF_THERMOSTAT_TEMPERATURE_SENSOR_MAP not in settings
@@ -6365,6 +6394,11 @@ def _should_show_setup_mains_nilm_controls(config: Mapping[str, Any]) -> bool:
     )
 
 
+def _conflicting_status_states(settings: Mapping[str, Any]) -> bool:
+    running, idle = (set(settings.get(key, ())) for key in WATCH_STATE_FIELDS)
+    return bool(running & idle)
+
+
 def _advanced_settings_from_input(
     user_input: Mapping[str, Any],
     *,
@@ -6459,6 +6493,23 @@ def _advanced_settings_from_input(
     _set_hvac_efficiency_change_threshold(settings, user_input)
     _set_optional_bool(settings, user_input, CONF_BLOWER_REPRESENTS_GAS_HEAT)
 
+    _set_optional_bool(settings, user_input, "watch_learning_enabled")
+    for key in WATCH_STATE_FIELDS:
+        raw = user_input.get(key, [])
+        if not isinstance(raw, list) or not all(isinstance(v, str) for v in raw):
+            raise SetupValidationError("invalid_advanced_settings")
+        values = {status_value(v) for v in raw}
+        if values & {"", "unknown", "unavailable"}:
+            raise SetupValidationError("invalid_advanced_settings")
+        if values:
+            settings[key] = sorted(values)
+    if _conflicting_status_states(settings):
+        raise SetupValidationError("invalid_advanced_settings")
+    if "watch_pressure_recovery_kpa" in user_input:
+        key = "watch_pressure_recovery_kpa"
+        _set_optional_float(settings, user_input, key)
+        if not math.isfinite(settings.get(key, 0)) or settings.get(key, 0) < 0.01:
+            raise SetupValidationError("invalid_advanced_settings")
     for key in WATCH_SENSOR_FIELDS:
         entity = user_input.get(key)
         if entity in (None, ""):

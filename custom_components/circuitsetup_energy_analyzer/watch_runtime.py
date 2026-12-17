@@ -39,6 +39,7 @@ from .normalize import NormalizedCircuitSample
 from .profiles import HVAC_THERMOSTAT_PROFILES, WATER_PUMP_PROFILES, is_shared_furnace
 from .storage import RETENTION_WINDOWS
 from .watch_context import (
+    WATCH_STATE_FIELDS,
     activity_context,
     read_watch_context,
     read_watch_electrical,
@@ -64,6 +65,10 @@ def _identity(config: CircuitConfig, settings: Mapping, zone: str | None) -> str
     # Moving the same entity between status and watts changes the label semantics.
     if settings.get("watch_charging_power_entity"):
         values += (settings["watch_charging_power_entity"],)
+    if any(settings.get(key) for key in WATCH_STATE_FIELDS):
+        values += tuple(tuple(settings.get(key, ())) for key in WATCH_STATE_FIELDS)
+    if not settings.get("watch_learning_enabled", True):
+        values += (False,)
     return hashlib.sha256(repr(values).encode()).hexdigest()
 
 
@@ -274,7 +279,7 @@ class WatchRuntime:
             )
             return {**settings, CONF_LINKED_THERMOSTAT_ENTITIES: tuple(thermostats)}
         if profile in {ApplianceProfile.DISHWASHER, ApplianceProfile.WASHER}:
-            enabled = settings.get(
+            enabled = settings.get("watch_learning_enabled", True) and settings.get(
                 CONF_WATER_FLOW_CORRELATION_ENABLED,
                 DEFAULT_WATER_FLOW_CORRELATION_ENABLED,
             )
@@ -364,7 +369,11 @@ class WatchRuntime:
 
     def operating_match(self, key: str, sample: NormalizedCircuitSample) -> str | None:
         tracker = self.trackers.get(key)
-        if tracker is None or self._paused(key):
+        if (
+            tracker is None
+            or self._paused(key)
+            or not self._advanced(key).get("watch_learning_enabled", True)
+        ):
             return None
         return tracker.operating_match(sample)
 
