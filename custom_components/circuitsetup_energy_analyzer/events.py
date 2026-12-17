@@ -58,6 +58,10 @@ class CircuitEventDetector:
         self._last_result = self._machine.process(sample)
         return list(self._last_result.events)
 
+    def learn_pump_cycle(self, event: CircuitEvent) -> None:
+        if self._machine.pump:
+            self._machine.pump.learn(event)
+
     @property
     def last_snapshot(self) -> OperatingStateSnapshot | None:
         return (

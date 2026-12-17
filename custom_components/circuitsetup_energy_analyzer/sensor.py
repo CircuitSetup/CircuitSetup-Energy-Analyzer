@@ -83,7 +83,7 @@ from .nilm_virtual import (
     published_nilm_virtual_appliance_states,
 )
 from .notifications import POWER_QUALITY_ALERT_FEATURES
-from .operating_detection import operating_state_is_running
+from .operating_detection import PUMP_EVIDENCE_MESSAGES, operating_state_is_running
 from .profiles import (
     supports_direct_appliance_analysis,
     supports_power_quality_analysis,
@@ -724,6 +724,11 @@ def activity_summary_value(state: Any, circuit_id: str) -> str:
     """Return a user-facing summary of what the circuit is doing."""
     operating_snapshot = _operating_state_snapshot(state, circuit_id)
     if operating_snapshot is not None:
+        if (
+            operating_snapshot.get("pump_evidence") == "background"
+            and operating_snapshot.get("stable_state") == "off"
+        ):
+            return "Circuit active"
         running = operating_state_is_running(operating_snapshot)
         if running is True:
             return "Running"
@@ -750,7 +755,12 @@ def activity_summary_attributes(state: Any, circuit_id: str) -> dict[str, Any]:
     summary_explanation = _activity_summary_explanation(run_status, standby_status)
     if isinstance(operating_snapshot, dict):
         running = operating_state_is_running(operating_snapshot)
-        if running is True:
+        pump_evidence = operating_snapshot.get("pump_evidence")
+        if pump_evidence == "background" or (
+            running is True and pump_evidence in PUMP_EVIDENCE_MESSAGES
+        ):
+            summary_explanation = PUMP_EVIDENCE_MESSAGES[pump_evidence]
+        elif running is True:
             summary_explanation = "The appliance is currently active."
         elif running is False:
             summary_explanation = (
@@ -771,6 +781,8 @@ def activity_summary_attributes(state: Any, circuit_id: str) -> dict[str, Any]:
         "summary_explanation": summary_explanation,
     }
     if isinstance(operating_snapshot, dict):
+        if operating_snapshot.get("pump_evidence"):
+            attributes["pump_evidence"] = operating_snapshot["pump_evidence"]
         attributes["operating_state"] = operating_snapshot.get("state", "unknown")
         attributes["operating_stable_state"] = operating_snapshot.get(
             "stable_state",

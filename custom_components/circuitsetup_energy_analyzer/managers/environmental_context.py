@@ -33,7 +33,11 @@ from ..cycles import PUMP_RUN_DURATION, PUMP_START_INTERVAL
 from ..local_time import local_date
 from ..models import AlertEvidence, ApplianceProfile, CircuitConfig, SensorRole
 from ..normalize import STALE_AFTER, NormalizedCircuitSample
-from ..operating_detection import OPERATING_RUNNING_LOWER_W, operating_state_is_running
+from ..operating_detection import (
+    OPERATING_RUNNING_LOWER_W,
+    PUMP_EVIDENCE_MESSAGES,
+    operating_state_is_running,
+)
 from ..profiles import (
     WATER_PUMP_PROFILES,
     get_profile_definition,
@@ -426,6 +430,7 @@ class EnvironmentalContextManager:
             power_at=stamp.timestamp() if stamp else None,
             watts=sample.real_power,
             running=operating_state_is_running(snapshot),
+            pump_evidence=(snapshot or {}).get("pump_evidence"),
             flow=flow,
             flow_readings=flow_readings,
             contacts=contacts,
@@ -743,6 +748,13 @@ class EnvironmentalContextManager:
             ):
                 evidence.pop(field, None)
         evidence["flow_mismatch_threshold_minutes"] = threshold_minutes
+        if evidence["status"] == "possible_load_without_flow":
+            snapshot = coordinator.state.operating_state_snapshot_by_circuit.get(
+                config.circuit_id, {}
+            )
+            explanation = PUMP_EVIDENCE_MESSAGES.get(snapshot.get("pump_evidence"))
+            if explanation:
+                evidence["friendly_summary"] += f" {explanation}"
         return evidence
 
     def runtime_minutes_for_circuit(self, circuit_id: str) -> float:
@@ -756,6 +768,11 @@ class EnvironmentalContextManager:
         )
 
     def active_runtime_minutes_for_circuit(self, circuit_id: str) -> float:
+        snapshot = self._coordinator.state.operating_state_snapshot_by_circuit.get(
+            circuit_id, {}
+        )
+        if snapshot.get("pump_evidence") == "background":
+            return 0.0
         evidence = self._coordinator.state.run_cycle_evidence_by_circuit.get(
             circuit_id,
             {},

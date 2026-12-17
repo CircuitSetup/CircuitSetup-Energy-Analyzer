@@ -1235,6 +1235,139 @@ def _completed_learning_events(
 
 
 @pytest.mark.asyncio
+async def test_shared_pump_background_survives_restart_and_no_flow_still_warns(
+    monkeypatch,
+):
+    from custom_components.circuitsetup_energy_analyzer.coordinator import (
+        EnergyAnalyzerCoordinator,
+    )
+    from custom_components.circuitsetup_energy_analyzer.sensor import (
+        activity_summary_attributes,
+        activity_summary_value,
+    )
+    from custom_components.circuitsetup_energy_analyzer.storage import (
+        feature_store_data_from_dict,
+        feature_store_data_to_dict,
+    )
+
+    now = datetime(2026, 11, 30, 12, tzinfo=UTC)
+    entry = {
+        CONF_CIRCUITS: [
+            {
+                "circuit_id": "pump",
+                "name": "Pressure pump",
+                "appliance_profile": "water_pump",
+                "mode": "single_phase",
+                "sensors": [
+                    {"entity_id": f"sensor.{role}", "role": role}
+                    for role in ("real_power", "power_factor", "reactive_power")
+                ],
+            }
+        ],
+        CONF_WATER_FLOW_SENSOR_ENTITIES: ["sensor.flow"],
+        CONF_ADVANCED_SETTINGS: {
+            "pump": {
+                CONF_WATER_FLOW_CORRELATION_ENABLED: True,
+                CONF_FLOW_MISMATCH_THRESHOLD_MINUTES: 5,
+            }
+        },
+    }
+    store = FeatureStoreData(
+        water_context_history_by_circuit={
+            "pump": [
+                {
+                    "timestamp": (now - timedelta(days=i)).isoformat(),
+                    "flow_status": "normal",
+                }
+                for i in range(1, 13)
+            ],
+        }
+    )
+    for index in range(16):
+        start = now - timedelta(days=2) + timedelta(minutes=index * 35)
+        store.events.extend(
+            [
+                CircuitEvent(start, "pump", EventType.START),
+                # Other runs resembled today's residual in watts and power factor.
+                CircuitEvent(
+                    start + timedelta(minutes=5),
+                    "pump",
+                    EventType.STOP,
+                    features={
+                        "pump_running_w": 190,
+                        "pump_running_pf": 0.52,
+                        "pump_running_var": 290,
+                    },
+                ),
+            ]
+        )
+    notify = AsyncMock()
+    monkeypatch.setattr(notifications_module, "async_create_alert_notification", notify)
+
+    def build(data):
+        return EnergyAnalyzerCoordinator(
+            _hass_with_states({}, now=now),
+            entry_data=entry,
+            store_data=data,
+            now_fn=lambda: now,
+        )
+
+    last_flow = None
+    changed = now
+
+    async def feed(watts, pf, var, flow, count):
+        nonlocal now, last_flow, changed
+        for _ in range(count):
+            now += timedelta(minutes=1)
+            if flow != last_flow:
+                last_flow, changed = flow, now
+            states = {
+                "sensor.real_power": watts,
+                "sensor.power_factor": pf,
+                "sensor.reactive_power": var,
+                "sensor.flow": (flow, (now - changed).total_seconds() / 60),
+            }
+            coordinator.hass.states = _hass_with_states(states, now=now).states
+            await coordinator.async_process_update()
+
+    coordinator = build(store)
+    await feed(50, 0.75, 16, 0, 2)
+    await feed(410, 0.81, 279, 5, 6)
+    await feed(177, 0.50, 296, 0, 8)
+    assert coordinator.state.run_cycle_runtime_seconds_by_circuit["pump"] == 360
+    assert coordinator.state.run_cycle_count_by_circuit["pump"] == 1
+    assert "incident" not in store.pump_incidents_by_circuit["pump"]
+
+    coordinator = build(feature_store_data_from_dict(feature_store_data_to_dict(store)))
+    await feed(177, 0.50, 296, 0, 2)
+    assert activity_summary_value(coordinator.state, "pump") == "Circuit active"
+    await feed(118, 0.84, 65, 0, 10)
+    state = coordinator.state
+    assert activity_summary_value(state, "pump") == "Circuit active"
+    assert not activity_summary_attributes(state, "pump")["is_running"]
+    assert state.water_flow_context_by_circuit["pump"]["status"] == "normal"
+    assert state.run_cycle_count_by_circuit["pump"] == 1
+    assert not any(
+        call.args[1].feature == "pump_incident_opened"
+        for call in notify.await_args_list
+    )
+
+    await feed(410, 0.81, 279, 0, 10)
+    assert activity_summary_value(state, "pump") == "Running"
+    evidence = state.water_flow_context_by_circuit["pump"]
+    assert evidence["status"] == "possible_load_without_flow", evidence
+    assert "match the pump's running pattern" in evidence["friendly_summary"]
+    notices = [
+        call.args[1]
+        for call in notify.await_args_list
+        if call.args[1].feature == "pump_incident_opened"
+    ]
+    assert len(notices) == 1
+    assert "match the pump's running pattern" in notices[0].message
+    assert "flow reads zero" in notices[0].message
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "profile", ["water_pump", "well_pump", "sump_pump", "pool_pump"]
 )
@@ -1334,6 +1467,7 @@ async def test_pump_circuit_incident_delivers_only_open_and_clear(monkeypatch, p
         profile != "pool_pump"
     )
     assert "typically runs for 10 min" in delivered[0].message
+    assert "Wattage suggests pump activity" in delivered[0].message
     assert "below this pump circuit's learned running range" in delivered[0].message
     assert "740 W" in delivered[0].message
     detail = appliance_detail_for_circuit(coordinator, "pump").as_dict()
