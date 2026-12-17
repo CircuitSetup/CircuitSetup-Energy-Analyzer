@@ -344,13 +344,31 @@ class EnvironmentalContextManager:
         settings = coordinator.settings_controller.advanced_settings_for_circuit(
             config.circuit_id
         )
+        entity = settings.get("watch_pressure_entity")
         pressure = read_watch_context(
             coordinator.hass,
-            {"watch_pressure_entity": settings.get("watch_pressure_entity")},
+            {"watch_pressure_entity": entity},
             now,
         ).get("pressure_kpa")
-        flow, _ = self._pump_flow(config, settings, now)
-        return PumpWater(flow=flow, pressure_kpa=pressure)
+        # Household or aggregated flow can inform incidents, but cannot
+        # independently identify a particular pump.
+        linked = strings_from_any(settings.get(CONF_LINKED_FLOW_SENSOR_ENTITIES))
+        flow = None
+        if len(linked) == 1:
+            flow, _ = self._pump_flow(config, settings, now)
+
+        def reported_at(entity_id: str) -> datetime | None:
+            state = coordinator.hass.states.get(entity_id)
+            return getattr(state, "last_reported", None) or getattr(
+                state, "last_updated", None
+            )
+
+        return PumpWater(
+            flow=flow,
+            pressure_kpa=pressure,
+            flow_at=reported_at(linked[0]) if flow is not None else None,
+            pressure_at=reported_at(entity) if pressure is not None else None,
+        )
 
     def _pump_flow(
         self, config: CircuitConfig, settings: Mapping[str, Any], now: datetime
