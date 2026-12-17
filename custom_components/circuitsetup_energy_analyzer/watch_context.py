@@ -7,9 +7,11 @@ from datetime import datetime, timedelta
 from math import degrees, isfinite
 from typing import Any
 
-from .const import CONF_LINKED_FLOW_SENSOR_ENTITIES
+from .const import CONF_LINKED_FLOW_SENSOR_ENTITIES, CONF_LINKED_THERMOSTAT_ENTITIES
 from .context_sources import strings_from_any
+from .models import ApplianceProfile, CircuitConfig, CircuitMode
 from .normalize import STALE_AFTER
+from .profiles import HVAC_THERMOSTAT_PROFILES
 
 WATCH_CONTEXT_FIELDS = {
     "watch_temperature_entity": "temperature_c",
@@ -27,19 +29,42 @@ WATCH_ELECTRICAL_FIELDS = {
     "watch_harmonic_power_entity": "harmonic_w",
 }
 
+WATCH_SENSOR_FIELDS = (
+    *WATCH_CONTEXT_FIELDS,
+    *WATCH_ELECTRICAL_FIELDS,
+    "watch_status_entity",
+    "watch_charging_power_entity",
+)
+
+WATCH_STATUS_PROFILES = {
+    ApplianceProfile.DRYER,
+    ApplianceProfile.EV_CHARGER,
+    ApplianceProfile.DISHWASHER,
+    ApplianceProfile.WASHER,
+}
+
+
+def watch_domains(field: str) -> tuple[str, ...]:
+    if field == "watch_status_entity":
+        return ("sensor", "binary_sensor")
+    if field in {"watch_door_entity", "watch_cycle_complete_entity"}:
+        return ("binary_sensor",)
+    return ("sensor",)
+
 
 def watch_context_entities(settings: Mapping[str, Any]) -> tuple[str, ...]:
     """Return only explicitly mapped entity IDs, including linked pump flow."""
     entities = [
         settings[key]
-        for key in (*WATCH_CONTEXT_FIELDS, *WATCH_ELECTRICAL_FIELDS)
+        for key in WATCH_SENSOR_FIELDS
         if isinstance(settings.get(key), str) and settings[key]
     ]
     entities.extend(strings_from_any(settings.get(CONF_LINKED_FLOW_SENSOR_ENTITIES)))
+    entities.extend(strings_from_any(settings.get(CONF_LINKED_THERMOSTAT_ENTITIES)))
     return tuple(dict.fromkeys(entities))
 
 
-def _fresh_state(hass: Any, entity: str, now: datetime) -> Any:
+def fresh_state(hass: Any, entity: str, now: datetime) -> Any:
     state = hass.states.get(entity)
     stamp = getattr(state, "last_reported", None) or getattr(
         state, "last_updated", None
@@ -121,14 +146,98 @@ def read_watch_context(
         entity = settings.get(field)
         if not isinstance(entity, str) or not entity:
             continue
-        if (value := _value(_fresh_state(hass, entity, now), key)) is not None:
+        if (value := _value(fresh_state(hass, entity, now), key)) is not None:
             result[key] = value
     # Several meters may describe the same pipe. Require one explicit flow source.
     flow = strings_from_any(settings.get(CONF_LINKED_FLOW_SENSOR_ENTITIES))
     if len(flow) == 1:
-        if (value := _value(_fresh_state(hass, flow[0], now), "flow_lpm")) is not None:
+        state = fresh_state(hass, flow[0], now)
+        if flow[0].startswith("binary_sensor."):
+            if state is not None and state.state in {"on", "off"}:
+                result["flow_active"] = float(state.state == "on")
+        elif (value := _value(state, "flow_lpm")) is not None:
             result["flow_lpm"] = value
     return result
+
+
+def activity_context(
+    hass: Any, settings: Mapping[str, Any], now: datetime, config: CircuitConfig
+) -> dict[str, float]:
+    """Label training samples only. Unknown and conflicting observations abstain."""
+    profile = config.appliance_profile
+    if profile in HVAC_THERMOSTAT_PROFILES:
+        actions = set()
+        for entity in strings_from_any(settings.get(CONF_LINKED_THERMOSTAT_ENTITIES)):
+            raw = fresh_state(hass, entity, now)
+            if raw is None or raw.state in {"unknown", "unavailable"}:
+                return {}
+            actions.add(raw.attributes.get("hvac_action"))
+        if not actions or not actions <= {"idle", "off", "fan", "heating", "cooling"}:
+            return {}
+        active = {"heating", "cooling"}
+        if profile is ApplianceProfile.HVAC_COMPRESSOR:
+            active = {"cooling"}
+        elif (
+            config.mode is CircuitMode.MIXED
+            or profile is ApplianceProfile.ELECTRIC_HEAT
+        ):
+            active = {"heating"}
+        elif profile is ApplianceProfile.HVAC_BLOWER:
+            active.add("fan")
+        return {"activity": float(bool(actions & active))}
+    if profile not in WATCH_STATUS_PROFILES:
+        return {}
+    votes = set()
+    for key in ("watch_status_entity", "watch_charging_power_entity"):
+        entity = settings.get(key)
+        if (
+            not isinstance(entity, str)
+            or not entity
+            or any(ref.entity_id == entity for ref in config.sensors)
+        ):
+            continue
+        raw = fresh_state(hass, entity, now)
+        if raw is None:
+            continue
+        value = str(raw.state).strip().lower().replace(" ", "_")
+        if key == "watch_charging_power_entity":
+            if profile is not ApplianceProfile.EV_CHARGER:
+                continue
+            unit = str(raw.attributes.get("unit_of_measurement", "")).lower()
+            try:
+                power = float(value)
+            except ValueError:
+                continue
+            if unit in {"w", "kw"} and isfinite(power) and power >= 0:
+                votes.add(power > 0)
+        elif value in {
+            "on",
+            "running",
+            "drying",
+            "cooling",
+            "charging",
+            "washing",
+            "rinsing",
+            "spinning",
+            "draining",
+            "prewash",
+        }:
+            votes.add(True)
+        elif value in {
+            "off",
+            "idle",
+            "power_off",
+            "end",
+            "done",
+            "ready",
+            "complete",
+            "disconnected",
+            "waiting_for_car_demand",
+            "pause",
+            "paused",
+        }:
+            votes.add(False)
+    return {"activity": float(votes.pop())} if len(votes) == 1 else {}
 
 
 def read_watch_electrical(

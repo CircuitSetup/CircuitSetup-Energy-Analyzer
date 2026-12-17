@@ -89,6 +89,7 @@ class NormalizedCircuitSample(CircuitSample):
     real_power_source_timestamps: tuple[datetime, ...] = ()
     # Keep both contributing timestamps for synchronized split-phase features.
     dual_source_times: tuple[tuple[SensorRole, datetime, datetime], ...] = ()
+    operating_match: str | None = None
 
     @property
     def real_power_w(self) -> float | None:

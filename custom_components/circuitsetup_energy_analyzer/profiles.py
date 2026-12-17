@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .const import (
+    CONF_BLOWER_REPRESENTS_GAS_HEAT,
     CONF_NILM_DETECTION_ENABLED,
     DEFAULT_NILM_DETECTION_ENABLED,
     MIN_LEARNING_DAYS,
@@ -26,6 +27,27 @@ WATER_PUMP_PROFILES = frozenset(
         ApplianceProfile.POOL_PUMP,
     }
 )
+
+
+HVAC_THERMOSTAT_PROFILES = frozenset(
+    {
+        ApplianceProfile.HVAC,
+        ApplianceProfile.HVAC_COMPRESSOR,
+        ApplianceProfile.HEAT_PUMP,
+        ApplianceProfile.MINI_SPLIT,
+        ApplianceProfile.HVAC_BLOWER,
+        ApplianceProfile.ELECTRIC_HEAT,
+    }
+)
+
+
+def is_shared_furnace(config: CircuitConfig, settings: Mapping[str, Any]) -> bool:
+    return (
+        config.appliance_profile == ApplianceProfile.HVAC_BLOWER
+        and config.mode == CircuitMode.MIXED
+        and config.power_flow == PowerFlowMode.LOAD
+        and bool(settings.get(CONF_BLOWER_REPRESENTS_GAS_HEAT))
+    )
 
 
 def nilm_source_kind(

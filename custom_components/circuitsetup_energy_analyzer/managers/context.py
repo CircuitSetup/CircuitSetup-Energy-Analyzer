@@ -17,21 +17,11 @@ from ..context_sources import (
     thermostat_mappings_for_settings,
 )
 from ..hvac_efficiency import ThermostatObservation
-from ..models import ApplianceProfile
 from ..processors import ProcessingContext
+from ..profiles import HVAC_THERMOSTAT_PROFILES
 
 _DEGREE_F = "\N{DEGREE SIGN}F"
 _DEGREE_C = "\N{DEGREE SIGN}C"
-_HVAC_THERMOSTAT_PROFILES = frozenset(
-    {
-        ApplianceProfile.HVAC,
-        ApplianceProfile.HVAC_COMPRESSOR,
-        ApplianceProfile.HEAT_PUMP,
-        ApplianceProfile.MINI_SPLIT,
-        ApplianceProfile.HVAC_BLOWER,
-        ApplianceProfile.ELECTRIC_HEAT,
-    }
-)
 
 
 class ProcessingContextBuilder:
@@ -119,7 +109,7 @@ class ProcessingContextBuilder:
         for config in getattr(coordinator, "circuit_configs", ()):
             if (
                 getattr(config, "appliance_profile", None)
-                not in _HVAC_THERMOSTAT_PROFILES
+                not in HVAC_THERMOSTAT_PROFILES
             ):
                 continue
             circuit_id = str(getattr(config, "circuit_id", "") or "")

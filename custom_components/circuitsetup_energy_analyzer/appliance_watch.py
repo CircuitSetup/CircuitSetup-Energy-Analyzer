@@ -12,7 +12,11 @@ from typing import Any
 from .local_time import TimeZone, local_date, local_day_time
 from .models import ApplianceProfile, CircuitConfig, CircuitMode, SensorRole
 from .normalize import NormalizedCircuitSample
-from .profiles import supports_direct_appliance_analysis
+from .profiles import (
+    HVAC_THERMOSTAT_PROFILES,
+    WATER_PUMP_PROFILES,
+    supports_direct_appliance_analysis,
+)
 from .storage import RETENTION_WINDOWS
 from .watch_baseline import evaluate_watch
 
@@ -20,30 +24,17 @@ MAX_STAGES = 5
 BLOCK_SIZE = 6
 MAX_SKEW_S = 2
 COLD = {ApplianceProfile.REFRIGERATOR, ApplianceProfile.FREEZER}
-PUMPS = {
-    ApplianceProfile.WATER_PUMP,
-    ApplianceProfile.WELL_PUMP,
-    ApplianceProfile.SUMP_PUMP,
-    ApplianceProfile.POOL_PUMP,
-}
 HEATERS = {
     ApplianceProfile.WATER_HEATER,
     ApplianceProfile.ELECTRIC_HEAT,
     ApplianceProfile.RESISTIVE_LOAD,
     ApplianceProfile.OVEN,
 }
-HVAC = {
-    ApplianceProfile.HVAC,
-    ApplianceProfile.HEAT_PUMP,
-    ApplianceProfile.MINI_SPLIT,
-    ApplianceProfile.HVAC_BLOWER,
-    ApplianceProfile.HVAC_COMPRESSOR,
-}
 SUPPORTED = (
     COLD
-    | PUMPS
+    | WATER_PUMP_PROFILES
     | HEATERS
-    | HVAC
+    | HVAC_THERMOSTAT_PROFILES
     | {
         ApplianceProfile.DRYER,
         ApplianceProfile.WASHER,
@@ -159,7 +150,7 @@ def _distance(point: dict, anchor: dict) -> float:
     return dist
 
 
-def _stage_key(anchors: dict, point: dict) -> str | None:
+def _stage_key(anchors: dict, point: dict, *, learn: bool = True) -> str | None:
     distances = sorted((_distance(point, a), k) for k, a in anchors.items())
     if distances and distances[0][0] <= 1:
         best, key = distances[0]
@@ -167,10 +158,10 @@ def _stage_key(anchors: dict, point: dict) -> str | None:
             return None
         # A meter may start reporting watts before its secondary channels.
         for metric in ("var", "pf"):
-            if metric in point:
+            if learn and metric in point:
                 anchors[key].setdefault(metric, point[metric])
         return key
-    if len(anchors) == MAX_STAGES:
+    if not learn or len(anchors) == MAX_STAGES:
         return None
     key = str(len(anchors) + 1)
     anchors[key] = {k: point[k] for k in ("w", "var", "pf") if k in point}
@@ -184,6 +175,47 @@ def _block_summary(frames: list[dict]) -> dict:
         if len(values) >= 4:
             summary[key] = median(values)
     return summary
+
+
+def _operating_patterns(days: list[dict]) -> dict[str, str]:
+    """Require agreement on separate days outside maintenance."""
+    counts: dict[str, list[str]] = {}
+    for day in days:
+        if day.get("excluded"):
+            continue
+        stages = day["stages"]
+        # Shared water use also occurs at standby. Compare only fresh readings.
+        standby = min(stages.values(), key=lambda r: r["w"], default=None)
+        for key, row in stages.items():
+            active = row.get("active_blocks", 0)
+            idle = row.get("idle_blocks", 0)
+            if active + idle >= 2:
+                ratio = active / (active + idle)
+                label = (
+                    "active" if ratio >= 0.8 else "idle" if ratio <= 0.2 else "mixed"
+                )
+            elif (
+                row.get("flow_blocks", 0) >= 2
+                and standby["seconds"] >= 3600
+                and standby.get("flow_blocks", 0) >= 10
+            ):
+                if row is standby:
+                    label = "standby"
+                else:
+                    fills = row.get("fill_blocks", 0)
+                    background = standby.get("fill_blocks", 0) / standby["flow_blocks"]
+                    rate = fills / row["flow_blocks"]
+                    label = (
+                        "water_cycle" if fills >= 2 and rate > background else "mixed"
+                    )
+            else:
+                continue
+            counts.setdefault(key, []).append(label)
+    return {
+        key: labels[-1]
+        for key, labels in counts.items()
+        if len(labels) >= 2 and labels[-1] == labels[-2] != "mixed"
+    }
 
 
 class StageTracker:
@@ -237,7 +269,38 @@ class StageTracker:
 
     def evaluate(self, reference: dict) -> dict:
         """Unpack on the worker only at rollover or hydration."""
-        return evaluate_watch([json.loads(v) for v in self.days.values()], reference)
+        days = [json.loads(self.days[k]) for k in sorted(self.days)]
+        result = evaluate_watch(days, reference)
+        patterns = _operating_patterns(days)
+        if self.config.mode is CircuitMode.MIXED and "active" not in patterns.values():
+            return result
+        if "water_cycle" not in patterns.values() or "standby" not in patterns.values():
+            patterns = {k: v for k, v in patterns.items() if v in {"active", "idle"}}
+        if patterns:
+            result["operating_patterns"] = patterns
+        return result
+
+    def operating_match(self, sample: NormalizedCircuitSample) -> str | None:
+        """Classify using electrical data and previous days only."""
+        patterns = self.result.get("operating_patterns")
+        if not patterns:
+            return None
+        _, point = aligned_reading(sample, self.config)
+        if not point:
+            return None
+        key = _stage_key(self.anchors, point, learn=False)
+        label = patterns.get(key)
+        if "water_cycle" in patterns.values():
+            floor = next(
+                self.anchors[k]["w"] for k, v in patterns.items() if v == "standby"
+            )
+            if point["w"] <= floor + max(2, floor):
+                return None
+            if label in {None, "standby"} and point["w"] < min(
+                self.anchors[k]["w"] for k, v in patterns.items() if v == "water_cycle"
+            ):
+                return "above_standby"
+        return label
 
     def _open_day(self, stamp: datetime, zone: TimeZone) -> None:
         day = local_date(stamp, zone)
@@ -357,6 +420,19 @@ class StageTracker:
 
     def _add_block(self, key: str, summary: dict, duration: float) -> None:
         row = self.today["stages"].setdefault(key, {"visits": 0, "seconds": 0})
+        activity = summary.pop("activity", None)
+        flow = summary.pop("flow_active", summary.get("flow_lpm"))
+        if activity in (0, 1):
+            counter = "active_blocks" if activity else "idle_blocks"
+            row[counter] = row.get(counter, 0) + 1
+        elif (
+            self.config.appliance_profile
+            in {ApplianceProfile.DISHWASHER, ApplianceProfile.WASHER}
+            and flow is not None
+        ):
+            row["flow_blocks"] = row.get("flow_blocks", 0) + 1
+            if flow > 0:
+                row["fill_blocks"] = row.get("fill_blocks", 0) + 1
         if key != self._previous:
             row["visits"] += 1
             if self._previous:

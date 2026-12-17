@@ -138,7 +138,7 @@ from .phase_balance import (
     DEFAULT_LEG_IMBALANCE_MIN_TOTAL_POWER_W,
     DEFAULT_LEG_IMBALANCE_WARNING_RATIO,
 )
-from .profiles import WATER_PUMP_PROFILES, nilm_source_kind
+from .profiles import HVAC_THERMOSTAT_PROFILES, WATER_PUMP_PROFILES, nilm_source_kind
 from .recommendation_guidance import (
     is_hidden_recommendation_evidence_key,
     recommendation_setting_default_value,
@@ -162,7 +162,12 @@ from .ux import (
     normalize_nilm_detection_sensitivity,
     normalize_sensitivity,
 )
-from .watch_context import WATCH_CONTEXT_FIELDS, WATCH_ELECTRICAL_FIELDS
+from .watch_context import (
+    WATCH_ELECTRICAL_FIELDS,
+    WATCH_SENSOR_FIELDS,
+    WATCH_STATUS_PROFILES,
+    watch_domains,
+)
 
 TITLE = "CircuitSetup Energy Analyzer"
 ERROR_NO_SOURCE_ENTITIES = "no_source_entities"
@@ -314,10 +319,7 @@ _ADVANCED_SECTION_RESET_FIELDS = {
     SECTION_SOLAR_FLOW_SETTINGS: "reset_solar_flow_settings_to_defaults",
 }
 _ADVANCED_RESET_SETTING_KEYS = {
-    "reset_watch_settings_to_defaults": (
-        *WATCH_CONTEXT_FIELDS,
-        *WATCH_ELECTRICAL_FIELDS,
-    ),
+    "reset_watch_settings_to_defaults": WATCH_SENSOR_FIELDS,
     "reset_analysis_settings_to_defaults": (FIELD_PRESET,),
     "reset_operating_detection_settings_to_defaults": (
         OPERATING_ON_THRESHOLD_W,
@@ -1775,29 +1777,19 @@ def _watch_context_fields(
         fields.extend(WATCH_ELECTRICAL_FIELDS)
     if profile in {"refrigerator", "freezer"}:
         fields.extend(["watch_temperature_entity", "watch_door_entity"])
-    if profile in {"water_pump", "well_pump", "sump_pump", "pool_pump"}:
+    if profile in WATER_PUMP_PROFILES:
         fields.extend(["watch_pressure_entity", "watch_volume_entity"])
-    if profile in {
-        "dryer",
-        "hvac",
-        "hvac_compressor",
-        "heat_pump",
-        "mini_split",
-        "hvac_blower",
-        "electric_heat",
-    }:
+    if profile == "dryer" or profile in HVAC_THERMOSTAT_PROFILES:
         fields.append("watch_humidity_entity")
     if profile == "dryer":
         fields.append("watch_cycle_complete_entity")
+    if profile in WATCH_STATUS_PROFILES:
+        fields.append("watch_status_entity")
+    if profile == "ev_charger":
+        fields.append("watch_charging_power_entity")
     return {
         _optional_entity_marker(key, str(settings.get(key) or "")): _selector(
-            {
-                "entity": {
-                    "domain": "binary_sensor"
-                    if key in {"watch_door_entity", "watch_cycle_complete_entity"}
-                    else "sensor"
-                }
-            },
+            {"entity": {"domain": list(watch_domains(key))}},
             str,
         )
         for key in fields
@@ -4679,7 +4671,7 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
                 flattened_input.get(FIELD_RESET_ADVANCED_SETTINGS_TO_DEFAULTS)
                 or flattened_input.get("reset_watch_settings_to_defaults")
             ):
-                for key in (*WATCH_CONTEXT_FIELDS, *WATCH_ELECTRICAL_FIELDS):
+                for key in WATCH_SENSOR_FIELDS:
                     if key not in flattened_input and key in previous:
                         settings[key] = previous[key]
             if (
@@ -6467,17 +6459,13 @@ def _advanced_settings_from_input(
     _set_hvac_efficiency_change_threshold(settings, user_input)
     _set_optional_bool(settings, user_input, CONF_BLOWER_REPRESENTS_GAS_HEAT)
 
-    for key in (*WATCH_CONTEXT_FIELDS, *WATCH_ELECTRICAL_FIELDS):
+    for key in WATCH_SENSOR_FIELDS:
         entity = user_input.get(key)
         if entity in (None, ""):
             continue
-        domain = (
-            "binary_sensor"
-            if key in {"watch_door_entity", "watch_cycle_complete_entity"}
-            else "sensor"
-        )
-        if not isinstance(entity, str) or not re.fullmatch(
-            rf"{domain}\.[a-z0-9_]+", entity
+        if not isinstance(entity, str) or not any(
+            re.fullmatch(rf"{domain}\.[a-z0-9_]+", entity)
+            for domain in watch_domains(key)
         ):
             raise SetupValidationError("invalid_advanced_settings")
         settings[key] = entity

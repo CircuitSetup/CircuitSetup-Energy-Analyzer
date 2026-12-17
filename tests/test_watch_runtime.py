@@ -16,7 +16,9 @@ from custom_components.circuitsetup_energy_analyzer.panel import (
 START = datetime(2026, 12, 1, 10, tzinfo=UTC)
 
 
-def make_coordinator(mode="single_phase", suffix=""):
+def make_coordinator(
+    mode="single_phase", suffix="", *, profile="refrigerator", settings=None
+):
     states = {}
     sensors = []
     now = [START]
@@ -39,12 +41,15 @@ def make_coordinator(mode="single_phase", suffix=""):
         "circuit_id": "cold",
         "name": "Cold",
         "mode": mode,
-        "appliance_profile": "refrigerator",
+        "appliance_profile": profile,
         "sensors": sensors,
     }
     return EnergyAnalyzerCoordinator(
         SimpleNamespace(data={}, states=states),
-        entry_data={"circuits": [config]},
+        entry_data={
+            "circuits": [config],
+            "advanced_settings": {"cold": settings or {}},
+        },
         now_fn=lambda: now[0],
     ), now
 
@@ -138,6 +143,74 @@ async def test_mixed_loads_do_not_receive_appliance_health_attribution():
         "appliance_watch"
         not in appliance_detail_payload([c], circuit_id="cold")["detail"]
     )
+
+
+async def test_dryer_latches_a_stage_across_restart_and_forgets_remapped_status():
+    settings = {"watch_status_entity": "sensor.laundry"}
+    c, now = make_coordinator(profile="dryer", settings=settings)
+    disk = AsyncMock()
+    c.watch.store = disk
+    c.hass.states["sensor.laundry"] = SimpleNamespace(state="running", attributes={})
+    for day in range(2):
+        for n in range(12):
+            await feed(c, now, day * 8640 + n)
+        await c.watch.async_flush(now[0], force=True)
+        # The open day cannot confirm its own label.
+        assert "operating_patterns" not in c.watch.detail("cold")
+    disk.async_load.return_value = deepcopy(disk.async_save.await_args.args[0])
+    restart, clock = make_coordinator(profile="dryer", settings=settings)
+    clock[0] = START + timedelta(days=2)
+    restart.watch.store = disk
+    await restart.watch.async_load(clock[0])
+    assert restart.watch.detail("cold")["operating_patterns"] == {"1": "active"}
+    # No live status source is present on restart.
+    await feed(restart, clock, 2 * 8640)
+    await restart.async_process_update()
+    snapshot = restart.state.operating_state_snapshot_by_circuit["cold"]
+    assert snapshot["operating_match"] == "active"
+    await restart.async_replace_advanced_settings(
+        "cold", {"watch_status_entity": "sensor.other"}
+    )
+    assert "operating_patterns" not in restart.watch.detail("cold")
+
+
+async def test_shared_furnace_labels_fan_separately_without_exposing_direct_watch():
+    settings = {
+        "linked_thermostat_entities": ["climate.zone"],
+        "blower_represents_gas_heat": True,
+    }
+    c, now = make_coordinator("mixed", profile="hvac_blower", settings=settings)
+    thermostat = SimpleNamespace(state="heat", attributes={"hvac_action": "fan"})
+    c.hass.states["climate.zone"] = thermostat
+    for n in range(12):
+        await feed(c, now, n)
+    row = c.watch.trackers["cold"].today["stages"]["1"]
+    assert row["idle_blocks"] == 2
+    assert c.watch.detail("cold") is None
+    assert not c.watch.coverage()
+    await c.async_replace_advanced_settings(
+        "cold", {"blower_represents_gas_heat": False}
+    )
+    assert "cold" not in c.watch.trackers
+    await c.async_replace_advanced_settings("cold", settings)
+    assert not c.watch.trackers["cold"].anchors
+
+
+async def test_dishwasher_respects_disabled_flow_and_binary_meter():
+    settings = {"linked_flow_sensor_entities": ["binary_sensor.flow"]}
+    c, now = make_coordinator(profile="dishwasher", settings=settings)
+    c.hass.states["binary_sensor.flow"] = SimpleNamespace(state="on", attributes={})
+    for n in range(6):
+        await feed(c, now, n)
+    row = c.watch.trackers["cold"].today["stages"]["1"]
+    assert row["fill_blocks"] == 1
+    assert "flow_lpm" not in row
+    await c.async_replace_advanced_settings(
+        "cold", {**settings, "water_flow_correlation_enabled": False}
+    )
+    for n in range(6, 12):
+        await feed(c, now, n)
+    assert "fill_blocks" not in c.watch.trackers["cold"].today["stages"]["1"]
 
 
 async def test_malformed_watch_store_never_overwrites_the_original():

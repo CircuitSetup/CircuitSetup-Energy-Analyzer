@@ -38,7 +38,6 @@ from ..models import (
     ApplianceProfile,
     CircuitConfig,
     CircuitMode,
-    PowerFlowMode,
     SensorRole,
 )
 from ..normalize import NormalizedCircuitSample
@@ -47,7 +46,7 @@ from ..operating_detection import (
     OPERATING_ON_THRESHOLD_W,
     operating_state_is_running,
 )
-from ..profiles import supports_direct_appliance_analysis
+from ..profiles import is_shared_furnace, supports_direct_appliance_analysis
 from .base import FeatureResult, ProcessingContext, StateUpdate
 
 _COOLING_DRIVER_PROFILES = frozenset(
@@ -130,12 +129,7 @@ class HvacEfficiencyProcessor:
         shared_samples = {}
         for config, sample in samples:
             settings = advanced_by_circuit.get(config.circuit_id, {})
-            if (
-                config.appliance_profile == ApplianceProfile.HVAC_BLOWER
-                and config.mode == CircuitMode.MIXED
-                and config.power_flow == PowerFlowMode.LOAD
-                and settings.get(CONF_BLOWER_REPRESENTS_GAS_HEAT)
-            ):
+            if is_shared_furnace(config, settings):
                 shared_samples[config.circuit_id] = sample
                 configs[config.circuit_id] = config
         previous_shared_runs, self._shared_runs = self._shared_runs, {}
@@ -429,6 +423,7 @@ def _advance_shared_furnace(
         and sample.real_power is not None
         and math.isfinite(sample.real_power)
         and sample.real_power >= threshold
+        and sample.operating_match != "idle"
         and stamp is not None
         and timedelta(0) <= context.now - stamp <= _SHARED_FURNACE_MAX_GAP
     ):

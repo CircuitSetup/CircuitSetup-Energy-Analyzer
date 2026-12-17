@@ -584,6 +584,8 @@ EXPECTED_ADVANCED_SETTINGS_LABELS = {
     "watch_volume_entity": "Cumulative delivered water volume sensor (optional)",
     "watch_humidity_entity": "Humidity sensor (optional)",
     "watch_cycle_complete_entity": "Cycle complete binary sensor (optional)",
+    "watch_status_entity": "Appliance operating status (optional)",
+    "watch_charging_power_entity": "Charging power (optional)",
     "watch_peak_current_entity": "Peak current sensor (optional)",
     "watch_phase_angle_entity": "Phase angle sensor (optional)",
     "watch_harmonic_power_entity": "Harmonic active power sensor (optional)",

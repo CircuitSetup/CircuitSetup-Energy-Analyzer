@@ -70,6 +70,67 @@ def test_unmapped_entities_are_never_inferred():
     assert watch_context.read_watch_context(hass, {}, NOW) == {}
 
 
+def test_appliance_labels_abstain_on_stale_conflicting_and_self_references():
+    from custom_components.circuitsetup_energy_analyzer.models import (
+        ApplianceProfile,
+        CircuitConfig,
+        CircuitMode,
+        SensorRef,
+        SensorRole,
+    )
+
+    config = CircuitConfig(
+        "ev",
+        "Charger",
+        ApplianceProfile.EV_CHARGER,
+        CircuitMode.SINGLE_PHASE,
+        sensors=(SensorRef("sensor.ct", SensorRole.REAL_POWER),),
+    )
+    states = {
+        "sensor.ct": reading(7000, "W"),
+        "sensor.power": reading(3.6, "kW"),
+        "sensor.car": reading("Charging"),
+    }
+    hass = SimpleNamespace(states=states)
+    settings = {"watch_charging_power_entity": "sensor.ct"}
+
+    def label():
+        return watch_context.activity_context(hass, settings, NOW, config)
+
+    assert label() == {}
+    settings["watch_charging_power_entity"] = "sensor.power"
+    assert label() == {"activity": 1}
+    settings["watch_status_entity"] = "sensor.car"
+    states["sensor.car"] = reading("done")
+    assert label() == {}
+    states["sensor.power"] = reading(35, "kWh")
+    assert label() == {"activity": 0}
+    states["sensor.car"] = reading("Charging", age=601)
+    assert label() == {}
+    states["sensor.car"] = reading("unavailable")
+    assert label() == {}
+
+
+def test_appliance_operating_sensors_in_advanced_options():
+    from custom_components.circuitsetup_energy_analyzer.config_flow import (
+        SetupValidationError,
+        _advanced_settings_from_input,
+        _watch_context_fields,
+    )
+
+    for profile in ("dryer", "dishwasher", "washer", "ev_charger"):
+        fields = {
+            marker.schema for marker in _watch_context_fields({}, {"profile": profile})
+        }
+        assert "watch_status_entity" in fields
+        assert ("watch_charging_power_entity" in fields) == (profile == "ev_charger")
+    for entity in ("binary_sensor.running", "sensor.operation"):
+        data = {"watch_status_entity": entity}
+        assert _advanced_settings_from_input(data)["watch_status_entity"] == entity
+    with pytest.raises(SetupValidationError):
+        _advanced_settings_from_input({"watch_status_entity": "switch.dryer"})
+
+
 def test_watch_mappings_validate_and_appear_only_for_relevant_profiles():
     from custom_components.circuitsetup_energy_analyzer.config_flow import (
         SetupValidationError,

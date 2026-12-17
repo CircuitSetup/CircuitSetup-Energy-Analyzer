@@ -109,7 +109,9 @@ def _runtime_summary(hass: Any, entry_id: str) -> dict[str, Any] | None:
     if hasattr(coordinator, "watch"):
         summary["measurement_coverage"] = coordinator.watch.coverage()
         summary["appliance_watch"] = {
-            key: coordinator.watch.detail(key) for key in coordinator.watch.trackers
+            key: detail
+            for key in coordinator.watch.trackers
+            if (detail := coordinator.watch.detail(key)) is not None
         }
     if callable(performance_snapshot):
         summary["performance"] = performance_snapshot()

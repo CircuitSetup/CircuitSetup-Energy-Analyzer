@@ -795,6 +795,9 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
                 now,
                 mains_context_sample=mains_context_sample,
             )
+            match = self.watch.operating_match(config.circuit_id, sample)
+            if match:
+                sample = replace(sample, operating_match=match)
             samples.append((config, sample))
             self.state_reducer.refresh_config_metadata_state(self.state, config)
             self.state_reducer.refresh_latest_real_power_state(

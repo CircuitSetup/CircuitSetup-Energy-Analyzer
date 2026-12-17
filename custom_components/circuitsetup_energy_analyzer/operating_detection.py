@@ -329,6 +329,7 @@ class OperatingStateSnapshot:
     threshold_source: OperatingThresholdSource
     transition_reason: str
     pump_evidence: str | None = None
+    operating_match: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -854,6 +855,11 @@ def resolve_operating_detection_from_settings(
 def operating_snapshot_to_dict(snapshot: OperatingStateSnapshot) -> dict[str, Any]:
     return {
         **({"pump_evidence": snapshot.pump_evidence} if snapshot.pump_evidence else {}),
+        **(
+            {"operating_match": snapshot.operating_match}
+            if snapshot.operating_match
+            else {}
+        ),
         "state": snapshot.state.value,
         "stable_state": snapshot.stable_state.value,
         "state_since": _isoformat_or_none(snapshot.state_since),
@@ -914,6 +920,8 @@ class OperatingStateMachine:
             else None
         )
         self._pump_evidence: str | None = None
+        self._operating_match: str | None = None
+        self._water_cycle = False
         self._stable_off_power_w: deque[float] = deque(
             maxlen=_OPERATING_LEARNING_SAMPLE_LIMIT
         )
@@ -966,6 +974,7 @@ class OperatingStateMachine:
         watts = _finite_or_none(sample.real_power)
         self._last_power_w = watts
         self._pump_evidence = None
+        self._operating_match = getattr(sample, "operating_match", None)
 
         if watts is None:
             return self._handle_invalid_or_missing_power(sample)
@@ -1027,8 +1036,11 @@ class OperatingStateMachine:
     def _can_start(self, watts: float) -> bool:
         return (
             watts >= self._profile.on_threshold_w
-            and self._pump_evidence != "background"
-        )
+            or (
+                self._operating_match == "active"
+                and watts > self._profile.off_threshold_w
+            )
+        ) and self._pump_evidence != "background"
 
     def _initialize_from_first_valid_sample(
         self,
@@ -1110,8 +1122,16 @@ class OperatingStateMachine:
         pump_water: PumpWater | None,
     ) -> OperatingDetectionResult:
         if (
+            self._operating_match == "water_cycle"
+            and watts >= self._profile.on_threshold_w
+        ):
+            self._water_cycle = True
+        if (
             watts <= self._profile.off_threshold_w
             or self._pump_evidence == "background"
+            or (
+                self._operating_match == "idle" and watts < self._profile.on_threshold_w
+            )
         ):
             if self._state is not OperatingState.PENDING_OFF:
                 self._clear_pending_running_step()
@@ -1123,9 +1143,17 @@ class OperatingStateMachine:
                 self._transition_reason = "pending_off"
                 return self._result(self._transition_reason)
             self._append_pending_transition_sample(sample, watts)
-            if self._candidate_since is not None and (
-                sample.timestamp - self._candidate_since
-            ).total_seconds() >= self._profile.off_dwell_seconds:
+            dwell = self._profile.off_dwell_seconds
+            # Bridge a low-power wash step only while above the learned idle level.
+            if self._water_cycle and self._operating_match in {
+                "above_standby",
+                "water_cycle",
+            }:
+                dwell = max(dwell, self._profile.merge_gap_seconds)
+            if (
+                self._candidate_since is not None
+                and (sample.timestamp - self._candidate_since).total_seconds() >= dwell
+            ):
                 event_timestamp = self._candidate_since
                 run_started_at = self._run_started_at
                 features = _power_features(
@@ -1240,6 +1268,7 @@ class OperatingStateMachine:
         self._run_started_at = (
             effective_timestamp if emit_event and start_known else None
         )
+        self._water_cycle = self._operating_match == "water_cycle"
         if len(self._stable_off_power_w) >= _OPERATING_LEARNING_MIN_SAMPLES:
             self._run_idle_upper_w = build_baseline(
                 "operating_idle_power_w",
@@ -1619,6 +1648,7 @@ class OperatingStateMachine:
             threshold_source=self._resolved.source,
             transition_reason=reason,
             pump_evidence=self._pump_evidence,
+            operating_match=self._operating_match,
         )
 
 

@@ -342,7 +342,7 @@ def test_shared_furnace_uses_only_sustained_power_during_its_heat_call() -> None
         CONF_LINKED_THERMOSTAT_ENTITIES: [thermostat]
     }
 
-    def tick(seconds, action, watts, *, measured_at=None, temperature=68.0):
+    def tick(seconds, action, watts, *, measured_at=None, temperature=68.0, match=None):
         when = context.now + timedelta(seconds=seconds)
         stamp = (
             context.now + timedelta(seconds=measured_at)
@@ -353,6 +353,7 @@ def test_shared_furnace_uses_only_sustained_power_during_its_heat_call() -> None
             timestamp=when,
             circuit_id="furnace",
             real_power=watts,
+            operating_match=match,
             source_updated_at_by_role=((SensorRole.REAL_POWER, stamp),),
         )
         result = processor.process(
@@ -372,6 +373,10 @@ def test_shared_furnace_uses_only_sustained_power_during_its_heat_call() -> None
             _state_update_values(result, "hvac_current_episode_by_stream")
         )
         return context.state.hvac_current_episode_by_stream.get(stream)
+
+    # Even a fresh heat call may overlap a learned circulation-only stage.
+    for seconds in (-90, -60, -30):
+        assert not tick(seconds, "heating", 95, match="idle")
 
     # A pump pulse or circulation on a thermostat set to heat is insufficient.
     for seconds, action, watts in (

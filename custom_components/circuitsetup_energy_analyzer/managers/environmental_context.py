@@ -32,7 +32,7 @@ from ..contextual_baseline import rain_context, weather_mode_for_temperature
 from ..cycles import PUMP_RUN_DURATION, PUMP_START_INTERVAL
 from ..local_time import local_date
 from ..models import AlertEvidence, ApplianceProfile, CircuitConfig, SensorRole
-from ..normalize import STALE_AFTER, NormalizedCircuitSample
+from ..normalize import NormalizedCircuitSample
 from ..operating_detection import (
     OPERATING_RUNNING_LOWER_W,
     PUMP_EVIDENCE_MESSAGES,
@@ -46,7 +46,7 @@ from ..profiles import (
 )
 from ..pump_incidents import learned_pattern
 from ..pump_incidents import observe as observe_pump_incident
-from ..watch_context import read_watch_context
+from ..watch_context import fresh_state, read_watch_context
 from ..water_correlations import (
     FlowCorrelationInput,
     RainPumpCorrelationInput,
@@ -370,19 +370,10 @@ class EnvironmentalContextManager:
                     settings.get(CONF_LINKED_FLOW_SENSOR_ENTITIES)
                 )
             for entity_id in flow_entities:
-                raw = context.raw_state_for_entity(entity_id)
+                raw = fresh_state(coordinator.hass, entity_id, now)
                 active = context.flow_entity_active(entity_id)
                 value = context.numeric_entity_value(entity_id)
-                reported = getattr(raw, "last_reported", None) or getattr(
-                    raw, "last_updated", None
-                )
-                try:
-                    fresh = isinstance(reported, datetime) and (
-                        timedelta(0) <= now - reported <= STALE_AFTER
-                    )
-                except TypeError:
-                    fresh = False
-                if not fresh or (
+                if raw is None or (
                     value is not None and (not isfinite(value) or value < 0)
                 ):
                     value = active = None

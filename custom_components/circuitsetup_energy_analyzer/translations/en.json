@@ -1880,6 +1880,8 @@
               "watch_volume_entity": "Cumulative delivered water volume sensor (optional)",
               "watch_humidity_entity": "Humidity sensor (optional)",
               "watch_cycle_complete_entity": "Cycle complete binary sensor (optional)",
+              "watch_status_entity": "Appliance operating status (optional)",
+              "watch_charging_power_entity": "Charging power (optional)",
               "watch_peak_current_entity": "Peak current sensor (optional)",
               "watch_phase_angle_entity": "Phase angle sensor (optional)",
               "watch_harmonic_power_entity": "Harmonic active power sensor (optional)"
@@ -1892,6 +1894,8 @@
               "watch_volume_entity": "Choose a cumulative volume meter measuring only the water delivered by this pump.",
               "watch_humidity_entity": "Choose a humidity sensor for the area served by this appliance.",
               "watch_cycle_complete_entity": "Choose a binary sensor that turns on at the end of a cycle.",
+              "watch_status_entity": "Choose the appliance's own operating status or a binary sensor that is on while running. Avoid sensors derived from the circuit meter.",
+              "watch_charging_power_entity": "Choose an independent charging power reading in W or kW from the charger or vehicle.",
               "watch_peak_current_entity": "Use peak current in A or mA measured within two seconds of watts.",
               "watch_phase_angle_entity": "Use a voltage-to-current phase angle in degrees or radians measured within two seconds of watts.",
               "watch_harmonic_power_entity": "Use harmonic active power in watts measured within two seconds of total power."
