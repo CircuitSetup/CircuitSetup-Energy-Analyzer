@@ -1,0 +1,83 @@
+blueprint:
+  name: "CircuitSetup \u2022 Appliance finished"
+  description: Cycle completion after a pause, with an optional reminder. Requires
+    CircuitSetup Energy Analyzer. Choose recipients or additional actions. Timers
+    restart on reload.
+  domain: automation
+  author: CircuitSetup
+  source_url: https://github.com/CircuitSetup/CircuitSetup-Energy-Analyzer/blob/master/blueprints/automation/circuitsetup_energy_analyzer/finished.yaml
+  homeassistant:
+    min_version: 2025.1.0
+  input:
+    source: {name: Circuit power (W), selector: {entity: {filter: [{domain: [sensor]}]}}}
+    health: {name: Analyzer health summary (maintenance and data quality), default: '', selector: {entity: {filter: [{domain: [sensor]}]}}}
+    max_age: {name: Maximum reading age, default: 90, selector: {number: {min: 5, max: 86400, step: 1, mode: box, unit_of_measurement: s}}}
+    cooldown: {name: Minimum time between similar alerts, default: 10, selector: {number: {min: 0, max: 10080, step: 1, mode: box, unit_of_measurement: min}}}
+    label: {name: Appliance name, default: '', selector: {text: {}}}
+    link: {name: Analyzer detail path, default: '', selector: {text: {}}}
+    adaptive: {name: Use Analyzer running detection, default: false, selector: {boolean: {}}}
+    activity: {name: Analyzer activity summary or running sensor, default: '', selector: {entity: {filter: [{domain: [sensor, binary_sensor]}]}}}
+    start: {name: Start above, default: 10, selector: {number: {min: 0.01, max: 100000, step: 0.01, mode: box, unit_of_measurement: W}}}
+    stop: {name: Stop below, default: 5, selector: {number: {min: 0, max: 100000, step: 0.01, mode: box, unit_of_measurement: W}}}
+    minimum: {name: Minimum run before completion, default: 1, selector: {number: {min: 0, max: 1440, step: 1, mode: box, unit_of_measurement: min}}}
+    pause: {name: Confirm completion after, default: 3, selector: {number: {min: 1, max: 1440, step: 1, mode: box, unit_of_measurement: min}}}
+    reminder: {name: One reminder after completion (0 disables), default: 0, selector: {number: {min: 0, max: 1440, step: 1, mode: box, unit_of_measurement: min}}}
+    recipients:
+      name: Companion App notification actions (without notify. prefix)
+      default: []
+      selector: {text: {multiple: true}}
+    targets:
+      name: Notification entities or groups (plain message)
+      default: []
+      selector: {entity: {multiple: true, filter: [{domain: notify}]}}
+    follow_up:
+      name: Additional actions
+      default: []
+      selector: {action: {}}
+mode: queued
+variables:
+  targets: !input targets
+triggers:
+  - trigger: circuitsetup_energy_analyzer
+    phones: !input recipients
+    kind: finished
+    settings:
+      source: !input source
+      health: !input health
+      max_age: !input max_age
+      cooldown: !input cooldown
+      label: !input label
+      link: !input link
+      adaptive: !input adaptive
+      activity: !input activity
+      start: !input start
+      stop: !input stop
+      minimum: !input minimum
+      pause: !input pause
+      reminder: !input reminder
+conditions:
+  - condition: template
+    value_template: "{{ trigger is defined and trigger.message is defined }}"
+actions:
+  - repeat:
+      for_each: "{{ trigger.phones }}"
+      sequence:
+        - action: "{{ 'notify.' ~ repeat.item }}"
+          continue_on_error: true
+          data:
+            title: "{{ trigger.title }}"
+            message: "{{ trigger.message }}"
+            data: "{{ dict(trigger.data, tag=this.entity_id ~ '-' ~ trigger.reason) }}"
+  - if:
+      - condition: template
+        value_template: "{{ targets | length > 0 }}"
+    then:
+      - action: notify.send_message
+        continue_on_error: true
+        target:
+          entity_id: !input targets
+        data:
+          title: "{{ trigger.title }}"
+          message: "{{ trigger.message }}"
+  - choose: []
+    default: !input follow_up

@@ -1723,12 +1723,13 @@ export class PanelShellMethods {
           <p class="muted">${this._escape(headerMessage)}</p>
           ${!setupHealthRoute && !suggestedSettingsRoute && !applianceInsightsRoute && !applianceDetailRoute && !nilmWorkspaceRoute && alert && alert.last_seen ? `<p class="muted evidence-timestamp"><strong>${this._escape(this._panelText("evidence.labels.last_seen"))}:</strong> ${this._escape(this._formatDateTime(alert.last_seen))}</p>` : ""}
           ${this._hass?.user?.is_admin && preferencePage !== "settings" ? `<a href="${this._escape(this._preferencePath("analyzer_settings"))}">${this._escape(this._panelText("settings.title"))}</a>` : ""}
+          ${this._hass?.user?.is_admin && preferencePage !== "automations" ? `<a href="${this._escape(this._preferencePath("automations"))}">${this._escape(this._panelText("automations.title"))}</a>` : ""}
           ${this._hass?.user?.is_admin && !preferencePage && (setupHealthRoute || alert) ? `<a href="${this._escape(this._preferencePath("saved_feedback"))}">${this._escape(this._panelText("feedback.title"))}</a>` : ""}
         </header>
       ${this._loading ? `<section class="panel loading-skeleton ${nilmWorkspaceRoute ? "nilm-loading-skeleton" : ""}" data-loading-skeleton role="status" aria-label="${this._escape(loadingText)}"></section>` : ""}
       ${this._lastActionMessage ? `<section class="panel"><p>${this._escape(this._lastActionMessage)}</p></section>` : ""}
       ${this._error ? `<section class="panel error"><p>${this._escape(this._error)}</p><button class="secondary" id="retry">${this._escape(this._panelText("common.retry"))}</button></section>` : ""}
-      ${preferencePage === "settings" ? this._renderSettings() : preferencePage ? this._renderSavedFeedback() : selectedRecommendation ? this._renderSelectedRecommendationEvidence() : (this._routeRequestsSetupHealth() ? this._renderSetupHealthBody() : (this._routeRequestsSuggestedSettings() ? this._renderSuggestedSettingsBody() : (this._routeRequestsApplianceInsights() ? this._renderApplianceInsightsBody() : (this._routeRequestsApplianceDetail() ? this._renderApplianceDetailBody() : (this._routeRequestsNilmWorkspace() ? this._renderNilmWorkspaceBody() : this._renderEvidenceBody(alert, circuit))))))}
+      ${preferencePage === "automations" ? this._renderAutomations() : preferencePage === "settings" ? this._renderSettings() : preferencePage ? this._renderSavedFeedback() : selectedRecommendation ? this._renderSelectedRecommendationEvidence() : (this._routeRequestsSetupHealth() ? this._renderSetupHealthBody() : (this._routeRequestsSuggestedSettings() ? this._renderSuggestedSettingsBody() : (this._routeRequestsApplianceInsights() ? this._renderApplianceInsightsBody() : (this._routeRequestsApplianceDetail() ? this._renderApplianceDetailBody() : (this._routeRequestsNilmWorkspace() ? this._renderNilmWorkspaceBody() : this._renderEvidenceBody(alert, circuit))))))}
       ${this._renderActionConfirmation()}
       </main>
     `;
@@ -1802,6 +1803,7 @@ export class PanelShellMethods {
         );
     });
     if (preferencePage === "settings") this._bindSettings();
+    if (preferencePage === "automations") this._bindAutomations();
     this._listen("#apply_alert_decision", () => this._queueAlertDecision());
     for (const button of this.shadowRoot.querySelectorAll("[data-clear-feedback]")) {
       button.addEventListener("click", () => {

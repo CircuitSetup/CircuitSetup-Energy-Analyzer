@@ -662,6 +662,7 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
   _preferencePage() {
     const params = new URL(this._routeKey(), window.location.origin).searchParams;
     if (params.get("analyzer_settings") === "1") return "settings";
+    if (params.get("automations") === "1") return "automations";
     return params.get("saved_feedback") === "1" ? "feedback" : "";
   }
 
@@ -670,7 +671,7 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
     const current = new URL(this._routeKey(), window.location.origin);
     const entry = meter || current.searchParams.get("entry_id") || this._payload?.entry_id || this._payload?.actions?.acknowledge?.data?.entry_id;
     if (entry) params.set("entry_id", entry);
-    if (page === "analyzer_settings" && !meter && current.searchParams.get("circuit_id")) {
+    if (["analyzer_settings", "automations"].includes(page) && !meter && current.searchParams.get("circuit_id")) {
       params.set("circuit_id", current.searchParams.get("circuit_id"));
     }
     return `${current.pathname}?${params}`;
@@ -687,7 +688,14 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
     const path = this._preferencesApi(entry);
     try {
       const data = await this._requestJson(path, `/api/${path}`);
-      if (this._isCurrentRequest(requestId, routeKey)) this._payload = data;
+      if (!this._isCurrentRequest(requestId, routeKey)) return;
+      this._payload = data;
+      if (this._preferencePage() === "automations") {
+        this._automation = null;
+        const circuit = new URL(routeKey, window.location.origin).searchParams.get("circuit_id");
+        const choice = data.circuits?.find(item => item.circuit_id === circuit) || data.circuits?.[0];
+        if (choice) await this._selectAutomation(choice, choice.kind);
+      }
     } catch (error) {
       if (this._isCurrentRequest(requestId, routeKey)) this._error = error.message;
     } finally {

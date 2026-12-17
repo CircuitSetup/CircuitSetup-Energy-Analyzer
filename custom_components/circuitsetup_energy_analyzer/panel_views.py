@@ -47,6 +47,15 @@ class PreferencesView(HomeAssistantView):
         selected = request.query.get("entry_id")
         if selected and selected not in meters:
             return web.json_response({"error": "missing_meter"}, status=404)
+        if request.query.get("view") == "automations":
+            from .automation_panel import library_payload
+
+            selected = selected or next(iter(meters), None)
+            if not selected:
+                return web.json_response({"meters": []})
+            return web.json_response(
+                await library_payload(request.app[KEY_HASS], meters, selected)
+            )
         if request.query.get("view") == "settings":
             from homeassistant.loader import async_get_integration
 
@@ -91,6 +100,14 @@ class PreferencesView(HomeAssistantView):
         meter = self._meters(request).get(request.query.get("entry_id"))
         if not meter or not isinstance(data, Mapping):
             return web.json_response({"error": "invalid_request"}, status=400)
+        if request.query.get("view") == "automations":
+            from .automation_panel import save_defaults
+
+            status = await save_defaults(request.app[KEY_HASS], meter, data)
+            return web.json_response(
+                {"status": status},
+                status={"ok": 200, "invalid": 400, "stale": 409}[status],
+            )
         if request.query.get("view") == "settings":
             from .panel_settings import async_save_setting
 
