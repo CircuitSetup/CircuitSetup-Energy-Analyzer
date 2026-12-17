@@ -1,409 +1,335 @@
 # CircuitSetup Energy Analyzer
 
-A Home Assistant integration for understanding circuit and appliance behavior: what is running, where energy goes, and what has changed from normal.
+See which appliances are running, what they cost and why your electricity use changed. CircuitSetup Energy Analyzer learns each circuit's usual pattern **locally in Home Assistant**. Start with one power sensor in watts or kilowatts.
 
-Built for the [CircuitSetup Expandable 6 Channel ESP32 Energy Meter](https://circuitsetup.us/index.php/product/expandable-6-channel-esp32-energy-meter/) with [ESPHome ATM90E32 sensors](https://esphome.io/components/sensor/atm90e32/). Other compatible meters work when their Home Assistant entities expose usable electrical measurements.
+[Install](#installation) · [Setup](#setup) · [Dashboard](#dashboard) · [Features](#features) · [Alerts](#alerts-and-feedback) · [Automations](#controls-and-automations) · [Troubleshooting](#troubleshooting)
 
-- Track appliance activity, cycles, energy, cost, and standby consumption.
-- Review changes against learned baselines, with weather and water-use context.
-- Check circuit loading, phase balance, measurement consistency, and unmonitored mains power.
-- Review alerts with graphs and feedback, or explore experimental load separation (NILM).
+![Home energy summary showing 24 kWh used, three appliances running, and a heat pump flagged for review. The EV charger leads at 7.8 kWh.](docs/images/readme/home-energy.png)
 
-Use Home Assistant's Energy Dashboard for long-term energy accounting and this integration for appliance behavior and circuit diagnostics. Findings are inspection prompts, not fault diagnoses or electrical safety checks.
-
-![Energy Analyzer dashboard showing a complete day of mains power, amps, and appliance power](docs/images/readme/demo-dashboard.png)
-
-- [Installation](#installation)
-- [Setup](#setup)
-- [Dashboard](#dashboard)
-- [Features](#features)
-- [Load separation](#experimental-load-separation-nilm)
-- [Alerts](#alerts-and-feedback)
-- [Troubleshooting](#troubleshooting)
+**Why is the heat pump flagged when the EV charger used more?** The bars rank energy use. **Issues** shows which appliances need attention. In this sample home, the heat pump has used 6 kWh, 20% above its usual 5 kWh by this time of day. [See where the extra kilowatt-hour went](#why-energy-changed).
 
 ## What you can use it for
 
-Use this integration when you want answers like:
+| Question | Where to look |
+| --- | --- |
+| Which circuits explain today's increase? | Check [today's measured summary](#dashboard) for the largest changes in kWh. |
+| Is the fridge running longer or drawing more power? | Compare watts and hours for the same [operating stage](#operating-patterns-and-watch) across days. |
+| Is cooling taking longer in similar weather? | Compare response times for each zone in [HVAC & Thermostats](#hvac-rain-and-water). |
+| Was water still flowing when the well pump ran long? | Line up watts, starts, flow and leak contacts on the [pump timeline](#pump-incident-timelines). |
+| Will I stay within my electricity budget? | Check the [billing forecast](#energy-goals-and-cost) and compare measured kWh with utility data. |
+| How much solar power am I sending to the grid? | [Solar flow](#electrical-mains-and-solar) splits generation into home use and export. |
+| What causes that short spike on the garage circuit? | [Sensor association](#automatic-sensor-association) matches device activity to power changes. [Load Separation](#experimental-load-separation-nilm) estimates individual loads. |
+| Can I get a message when the washer finishes? | [Use the washer automation](#controls-and-automations) or build your own from the Analyzer's entities. |
 
-- Is this appliance running, idle, on standby, or not showing recent activity?
-- Is today's energy use unusually high for this circuit?
-- Is my refrigerator, washer, dryer, pump, HVAC, water heater, or EV charger behaving differently from its learned baseline?
-- Is a 240 V appliance balanced across both legs?
-- Are watts, amps, volts, VA, and power factor internally consistent?
-- Is a circuit approaching a configured breaker or capacity limit?
-- Which monitored circuits explain my mains power, and how much power is still unmonitored?
-- Is solar being exported, self-consumed, or available for flexible loads?
-- Do my measured kWh totals roughly agree with utility or Opower data?
-- Are there recurring unknown whole-home load signatures worth investigating?
-
-## Installation
-
-**Requirements:** Home Assistant **2025.1.0+** and meter entities already available in Home Assistant. Real power in W or kW is enough for activity and derived energy tracking. Native cumulative kWh, current, voltage, power factor, reactive power, and apparent power add evidence for the checks that use them.
-
-[![Open CircuitSetup Energy Analyzer in Marketplace or HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=CircuitSetup&repository=CircuitSetup-Energy-Analyzer&category=integration)
-
-| Home Assistant version | Install through |
-|---|---|
-| **2026.11+** | **Settings > Marketplace**. Search for CircuitSetup Energy Analyzer, or use **Add from link** with this repository's URL. Install and follow setup; complete any restart repair first. |
-| **2025.1–2026.10** | **HACS**. Add this repository as an **Integration** custom repository if needed, install, and restart Home Assistant. |
-
-Repository URL: `https://github.com/CircuitSetup/CircuitSetup-Energy-Analyzer`
-
-If setup does not open automatically, go to **Settings > Devices & services > Add integration > CircuitSetup Energy Analyzer**.
-
-Upgrading to Home Assistant 2026.11 migrates existing HACS installations to Marketplace automatically. You do not need to reinstall the analyzer. See the [Marketplace migration guidance](https://www.home-assistant.io/integrations/marketplace/#coming-from-hacs).
-
-For manual installation, copy `custom_components/circuitsetup_energy_analyzer` into your Home Assistant `config/custom_components/` directory, restart, and add the integration.
-
-If setup reports an **unsupported storage schema** after an upgrade or rollback, the Analyzer leaves the stored data intact. Install the version that last wrote the data or restore a compatible backup.
-
-![CircuitSetup Energy Analyzer in Home Assistant Devices and services](docs/images/readme/integration-overview.png)
-
-## Setup
-
-Normal setup and tuning use the Home Assistant UI; no YAML or JSON editing is required.
-
-For guided setup, choose **Energy meter devices** or **Manual sensor selection**. Review each circuit with its current readings, confirm the name and appliance type, then check the verification screen for unavailable sources, negative readings or incomplete assignments. Leave **Create the recommended dashboard after setup** selected to build it once.
-
-For mains, utility comparison, environmental sensors or retention options, select **Use Advanced setup** and follow these steps.
-
-1. Select your meter under **Source Devices**. Use **Extra Source Entities** for individual sensors outside that device selection.
-2. Add **Mains Source Entities** only for whole-panel measurements. Mains enable balance, solar, utility comparison, and optional mains NILM.
-3. Add any environmental sources you want to use; the table below explains each one.
-4. Review **Appliance Circuit Assignments**: confirm each name, appliance type, and matching source sensors. The analyzer suggests a type from entity IDs and friendly names, then derives circuit mode and power-flow mode.
-5. Save, check **Setup Health**, and let the analyzer learn. Configure optional checks later under **Advanced Circuit Settings**.
-
-![Source selection with meter devices, extra entities, and optional context sources](docs/images/readme/source-selection.png)
-
-### Analyzer settings
-
-Administrators can open **Analyzer settings** from the analyzer panel. Choose a meter and circuit, then search for a setting. Save or cancel one edit at a time. You can change sensitivity, notification categories and delivery, a daily energy goal or the meter’s weekly digest. If another edit was saved first, reload to review it before trying again.
-
-Search for **version** in Analyzer settings to see the running and installed versions under **Advanced diagnostics**. If they differ after an update, restart Home Assistant to load the installed version.
-
-The settings page links to Home Assistant’s **Configure** menu for sources, costs, retention, layout and advanced options. **Saved alert feedback** lists prior decisions separately.
-
-### Assign circuits correctly
-
-Group both legs of a 240 V appliance into one assignment. Each source sensor can belong to only one appliance; unassigned sensors remain available for later use. **Remove From Analysis** returns an appliance's sources to the picker.
-
-| Circuit mode | Use for |
-|---|---|
-| **Single Phase** | One appliance on one measured leg. |
-| **Dual Phase** | Both measured legs of one 240 V appliance. |
-| **Mixed** | Several loads on one measured circuit. Select **This circuit also powers unrelated loads** when there is a primary appliance. Mixed dual-phase circuits are not supported. |
-| **Mains NILM** | Whole-home mains or feed measurements. Detection remains opt-in. |
-
-Mixed circuits report whole-circuit usage and electrical evidence. They suppress direct appliance-specific alerts, baselines, and recommendations; use reviewed NILM assignments for separated appliance estimates.
-
-Power-flow mode is also derived during assignment: **Load** for consumption, **Generation / Solar Export** for solar, and **Mains / Net** for signed whole-home power. Persistent negative watts on a normal load warrant checking CT orientation and mapping.
-
-![Appliance assignment with source sensors, appliance type, and circuit settings](docs/images/readme/assignment-editor.png)
-
-**Available profiles:** refrigerator, freezer, HVAC, HVAC compressor, heat pump, mini-split, HVAC blower, electric heat, water heater, oven, microwave, dishwasher, 3D printer, washer, dryer, pool pump, water pump, well pump, sump pump, EV charger, solar inverter, motor load, resistive load, mixed, and mains NILM.
-
-Use separate compressor and blower profiles when separately metered; use heat pump for equipment that heats and cools with refrigerant. Generic HVAC remains available for combined systems. Explicit `gas_dryer` names default to single phase; `electric_dryer` names default to dual phase.
-
-### Optional context sources
-
-| Source | Enables |
-|---|---|
-| Outdoor temperature sensor or weather entity | Weather-adjusted HVAC runtime. Humidity, when available, also supports sump-pump condensate context. |
-| Thermostat climate entities | Heating/cooling response trends. Link each served zone in the appliance's advanced settings; optional indoor-temperature mappings override the thermostat reading. |
-| Binary rain sensor or weather entity | Rain/pump correlation; an optional precipitation-rate sensor adds rain intensity. |
-| Binary water-flow or numeric flow-rate sensors | Water-use correlation for washers, dishwashers, water heaters, well pumps, and water pumps. Numeric flow is active above zero. |
-| Utility/Opower energy and cost entities | Comparison with measured mains energy and an optional derived electricity rate. |
-
-Unconfigured context is disabled, not treated as evidence that no rain or water use occurred. Global flow sources are shared across compatible appliances; explicitly linked flow sources stay scoped to their appliance.
-
-After adding or renaming meter sensors, use **Configure > Refresh Source Sensors**. It preserves other settings and asks you to review affected assignments when old sources are missing.
-
-![Integration options for sources, assignments, dashboard, and tuning](docs/images/readme/options-menu.png)
+The Analyzer works alongside Home Assistant's Energy Dashboard. Keep your long-term energy totals there and open the Analyzer to investigate an individual run or a change in consumption. The examples use sample data. Available checks depend on your sensors and history.
 
 ## Dashboard
 
-Open **Configure > Create Or Update Dashboard** and choose a layout:
+Open **Home** to check live power, current, running appliances and issues. Search for an appliance, rank circuits by energy or cost, or line up the run timeline with a spike in mains power. A 240 V appliance with both legs assigned appears as one series.
 
-| Layout | Views |
-|---|---|
-| **Simple** | Home and Energy & Costs. |
-| **Standard** | Adds Insights and moves today's measured summary there. |
+![A day of mains watts and amps alongside individual appliance power, with the largest peaks in the evening](docs/images/readme/demo-dashboard.png)
+
+Open **Today's measured summary** in **Insights** (or **Home** in the Simple layout) to compare usage since midnight with a typical day up to the same time. In the sample home, usage is 4 kWh above normal. The EV charger added 3.2 kWh and the heat pump added 1 kWh, while the dryer used 0.6 kWh less.
+
+<details>
+<summary>See the three largest changes and the whole-home total</summary>
+
+![Today's measured summary showing 24 kWh against a normal 20 kWh, with links to the EV charger, heat pump and dryer](docs/images/readme/measured-summary.png)
+
+The list shows up to three changes ranked by absolute kWh. Other loads can move the total too. Without a single usable mains measurement, the summary covers monitored circuits only. It excludes estimated loads. While the baseline is learning, you can still see the measured total.
+
+</details>
+
+Use the date picker to compare two consecutive periods of equal length or download a CSV. Select a legend item to isolate a series, then select it again to restore the others. **Expand chart** adds zoom, pan and reset controls. The arrow opens the displayed time range in Home Assistant History.
+
+<details>
+<summary>Choose a layout or update an existing dashboard</summary>
+
+Under **Configure > Create Or Update Dashboard**, choose a layout. The cards ship with the integration, use the current entity registry and have no third-party Lovelace dependencies.
+
+| Layout | What you get |
+| --- | --- |
+| **Simple** | Home and Energy & Costs, including available weather, water, thermostat and published load estimates. |
+| **Standard** | Adds Insights with today's measured summary, billing, load review and available mains and HVAC readings. |
 | **Expert** | Adds an alphabetical appliance directory to Insights. |
 
-Select **Match Entity Detail Level To Layout** if the chosen layout needs additional entities. **Remove Existing Dashboard** removes the generated dashboard. Run the create/update action again after an upgrade to refresh an older layout.
-
-Open **Insights** (**Home** in Simple) to see today’s measured energy. While the analyzer learns, it shows the current total. Once it has enough history, it compares that total with normal use by this time of day and highlights up to three circuit changes ranked by absolute kWh. Without a usable single mains measurement, the total covers monitored circuits only. Estimated loads are excluded.
-
-Existing dashboards stay unchanged until an administrator opens **Setup Health → Update dashboard** and confirms. Copy any custom edits first.
-
-The dashboard uses the current entity registry, so renamed entities are respected. Its cards ship with the integration and require no third-party Lovelace dependencies.
-
-- **Home:** mains watts/amps, combined appliance power, household energy, searchable appliance tiles, energy/cost rankings, and Running history. Both legs of a dual-phase appliance appear as one power series. Without mains, totals are labeled as monitored load.
-- **Energy & Costs:** available context graphs, HVAC & Thermostats, and published NILM appliance power.
-- **Insights** groups today’s total with billing costs, places load review alongside available mains and HVAC readings, and links to appliance details in Expert. These readings stay current when you browse older graphs on other tabs.
-
-Use the shared date control to move between periods, compare the preceding equal-length range, or download CSV. Select a legend item to isolate a series and select it again to restore the others. **Expand chart** opens zoom, pan, reset and touch controls. The daily energy graph offers a normal range when a completed-day baseline is available. Graphs have tooltips, double-click zoom, and a History arrow that opens the displayed range in Home Assistant History.
+Choose **Match Entity Detail Level To Layout** if the layout needs more entities. After an upgrade, copy your custom edits before updating the generated dashboard. An administrator can also confirm **Setup Health → Update dashboard**. **Remove Existing Dashboard** removes the generated dashboard.
 
 For a custom dashboard, see the [example YAML](docs/dashboard-example.yaml).
 
-### Summary entities
-
-Start with these entities; `<circuit>` is your configured circuit ID. Availability depends on sources and settings.
-
-| Friendly name | Entity pattern | Purpose |
-|---|---|---|
-| Setup Health / Next Step | `sensor.circuitsetup_energy_analyzer_setup_health` | The next setup or data-quality action. |
-| Health Summary | `sensor.<circuit>_health_summary` | Ready, learning, missing data, maintenance, or possible issue. |
-| Activity Summary | `sensor.<circuit>_activity_summary` | Running, idle, standby, off, or circuit active. Includes `is_running` for automations. |
-| Energy Summary | `sensor.<circuit>_energy_summary` | Usage, goals, billing, cost, and high-usage evidence. |
-| Energy Usage Today | `sensor.<circuit>_daily_energy_usage` | Today's kWh from native energy or the automatic watt-to-kWh helper. |
-| Cost Today | `sensor.<circuit>_cost_today` | Recorded or estimated daily cost, when available. |
-| Average kWh per Day | `sensor.<circuit>_average_kwh_per_day` | Average across up to seven completed days. |
-| Average Cost per Day | `sensor.<circuit>_average_cost_per_day` | Completed-day cost average, when available. |
-
-**Entity Detail Level** controls the entity set: **Simple** exposes summaries and daily controls; **Standard** adds configured feature entities; **Expert** adds only the diagnostic groups you select under **Expert Entity Groups**. Existing manual entity-registry choices are respected. See the [compact entity model](docs/entity-model.md).
-
-![Entity detail settings for Simple, Standard, and selected Expert groups](docs/images/readme/entity-detail-level.png)
+</details>
 
 ## Appliance detail
 
-On the Home dashboard, **Issues** shows how many appliances need attention on the selected meter and names up to three. Earlier energy periods label this count **Current issues**. Open the count to see each appliance's reason and next action. Choose **All meters** to review the household together.
+Select an appliance tile or open **Appliance Insights**. To investigate a warning, select **Issues** on Home. It lists the reason and next step for each affected appliance, even with notifications off. Choose **All meters** to review the household together. When browsing an earlier period, **Current issues** still refers to now.
 
-Open an appliance tile or **Appliance Insights** to inspect a circuit. Investigation links keep the meter selected when you share or reopen them. If an older link matches several meters, choose the meter to see its evidence and feedback controls. Insights lists direct-meter and NILM appliances together, with running, attention, learning, NILM, and data-problem filters. Setup Health and the Needs Attention filter show each affected appliance once per meter, combining current warnings with actionable appliance checks. Warnings remain visible when notifications are off.
+### Why Energy Changed
 
-![Appliance Insights with activity, energy comparisons, source quality, and readiness](docs/images/readme/appliance-insights.png)
+**The heat pump ran for three hours, half an hour longer than usual.** It averaged 2 kW while running and started the usual number of times. At 2 kW, that additional half hour accounts for the full 1 kWh increase. Check the [weather and thermostat schedule](#hvac-rain-and-water) first.
 
-**Appliance Detail** starts with activity, watts, energy, cost, data freshness and the first thing to check. The colored band shows the typical range at this time of day, with a marker for today's usage. Expand **What changed?** for a breakdown in percentage points when evidence is available.
+![Appliance Detail showing 6 kWh, 20% above normal. The expanded What changed panel attributes all 20 percentage points to runtime.](docs/images/readme/what-changed.png)
 
-Expand the sections below for:
+The blue band marks the normal range at this time of day. The vertical line marks today's usage. Expand **What changed?** to see how much of the difference comes from runtime, running power and cycle count. If the readings can't separate those effects, the Analyzer leaves the difference unexplained.
 
-- Alert evidence and source watts/amps history, with 24-hour, 7-day, and 30-day ranges.
-- **Today vs Normal**, comparing energy, runtime, run count, cost, and demand at the same point in the local day. Projections and completed-day normal ranges are labeled separately.
-- **Why Energy Changed**, showing supported runtime, running-power, and cycle-count contributions; unsupported differences remain unexplained.
-- Applicable health, cycle, standby, HVAC, and water-context evidence.
+<details>
+<summary>Explore Appliance Insights, History and Today vs Normal</summary>
 
-Direct measurements and **Estimated by NILM** values are labeled separately. Low-confidence NILM asks for review; it does not establish an appliance fault.
+Filter **Appliance Insights** by running state, attention, learning, NILM or data problems. Direct measurements and **Estimated by NILM** values are labeled separately. A low-confidence estimate calls for checking the match. Links preserve the selected meter. If an older link matches multiple meters, choose the right one before reviewing evidence.
+
+![Appliance Insights with activity, energy comparisons, source quality and learning status](docs/images/readme/appliance-insights.png)
+
+In **History**, switch between 24 hours, 7 days and 30 days to see when a load started or stopped.
+
+![Refrigerator watts and amps over 24 hours, including regular cycles and a longer high-power interval](docs/images/readme/appliance-detail.png)
+
+Under **Energy and comparisons**, **Today vs Normal** compares energy, runtime, starts, cost and demand. Read the same-time range separately from the completed-day range and the end-of-day projection.
+
+![Today vs Normal with current readings, typical ranges and projected daily values](docs/images/readme/appliance-comparison.png)
+
+</details>
 
 ### Operating patterns and Watch
 
-Open **Appliance Detail → Operating patterns** on a supported direct meter. Two refrigerator stages can draw nearly identical watts while using very different reactive power (VAR) and apparent power (VA). The Analyzer uses those differences and power factor to separate up to five recurring operating stages. Each comparison shows the usual range, the recent value and how much of the daily energy difference came from runtime or running watts.
+A refrigerator can use more electricity even when it runs for exactly the same length of time. In this example, one stage still runs six hours a day, but its typical draw rose from **118 W to 136 W**. That adds **0.108 kWh per day**. All three recent days were above the usual range of 115–121 W.
 
-**Setup Health → Appliance measurements** shows configured roles, the last aligned measurements and observed update interval. Watch uses six distinct, stable watt readings per block. A fresh report of the same wattage counts, including zero while idle. Rereading a cached state adds no coverage. At ten-second reporting, this can capture sustained operation but can miss brief pump starts and transients. Electrical readings must be within two seconds of watts. Where measured power factor is absent, the Analyzer can calculate it from W/VA. Missing or inconsistent readings can leave a stage in **Learning**.
+![Watch comparing six hours at 118 W with six hours at 136 W and attributing the extra energy to power](docs/images/readme/operating-patterns.png)
 
-In **Advanced Settings → Supporting Sensors**, a pump, dryer, EV charger, HVAC system, dishwasher or washer can learn from its own **Appliance operating status**. Choose a sensor, binary sensor, toggle helper, dropdown helper or switch that reports actual operation. A switch that simply enables the appliance or a helper calculated from the same circuit meter can give misleading results. All mappings are optional. Learning is on by default and can be disabled per circuit.
+Open **Appliance Detail → Operating patterns** on a supported directly metered appliance. Reactive power (VAR), apparent power (VA) and power factor help distinguish up to five recurring stages, even when two stages draw similar watts.
 
-Leave **Running states** and **Idle states** empty for common values such as `on`, `charging` and `idle`. For other devices, select or type the raw states for each group, including numeric codes such as `02`. Custom entries replace that group's defaults and take priority over automatic matching. Unknown, unavailable, restored and conflicting readings provide no label. Binary sensors, helpers, switches and enum sensors can stay unchanged for a long cycle. Measurements still expire after ten minutes. Once two separate days agree, a matching electrical stage can resolve readings between the on and off thresholds. Normal dwell times still apply.
+**Watch** flags repeated changes or gradual drift. For **Possible issue**, the Analyzer also needs an independent change in timing or performance on at least two of the same three days. During field evaluation, these findings appear only in the panel. They don't trigger new notifications or identify a failed part.
 
-An EV charger can also use charging power from the vehicle or charger in W or kW. HVAC learns from the linked thermostat's current action or a separate equipment contact. When a single linked thermostat lacks an action, a dedicated compressor or heating signal can supply it. For a shared gas furnace, enable the gas heat setting and use a burner or heat-only signal. During a heating call, a learned blower stage above the off threshold can confirm heat below the default start threshold. A start threshold you set remains the minimum on a shared meter. A learned fan-only stage does not count as heating.
+<details>
+<summary>How Watch learns and what to check if it stays in Learning</summary>
 
-With water correlation enabled, a washer or dishwasher can use binary or numeric flow sensors. Any flowing line indicates water use. All selected lines must report no flow to confirm it stopped. The Analyzer never sums overlapping meters. A stage must coincide with flow more often than standby on two separate days. This can keep a run open through a low-power step above standby for up to the configured merge gap. Water use alone never starts a run.
+- Open **Setup Health → Appliance measurements** to check the configured sensors, aligned readings and update interval. Watch needs six distinct, stable watt reports per block. A fresh report of the same value counts. Reading a cached value again adds no coverage.
+- Electrical readings must be within two seconds of the watt reading. The Analyzer can derive power factor from W/VA. Ten-second reporting can capture sustained operation but miss brief starts.
+- Each stage needs 14 reference days and three later comparable days. Maintenance, less than 80% coverage or too much unclassified time can disqualify a day. Mixed circuits and NILM estimates are excluded.
+- Linked electrical quantities count as one source of evidence. Pump results cover the circuit and need pressure or energy-per-litre evidence for the stronger label.
+- When a new stage replaces a familiar one for three comparable days, check for an operating mode change. Returning to the original stage clears the notice. Choose **Relearn** to accept a permanent change.
 
-For deterioration checks, each stage needs 14 reference days and three later comparable days. Days with maintenance, under 80% coverage or too much unclassified time are excluded. **Watch** opens quietly for repeated changes or sustained drift. **Possible issue** requires an electrical change and independent timing or performance evidence together on at least two of the three recent days. Linked electrical quantities count as one source of evidence. Pump results refer to the whole circuit and require pressure or energy-per-litre evidence for that stronger label. Mixed circuits and NILM estimates are excluded. These comparisons stay in the panel during field evaluation and send no new notifications.
-
-If a familiar active stage disappears and a different one takes its place for three consecutive comparable days, Watch shows both wattages. A different operating mode may explain the change. Returning to the original stage clears that notice. The Analyzer keeps the original reference so it can recognize a repeat. Choose **Relearn** to accept a permanent change.
-
-Under **Advanced Circuit Settings**, optional mappings vary by appliance. They include cabinet temperature and door state, pump pressure and cumulative delivered volume, humidity and cycle completion. Single-phase loads can also use peak current, phase angle and harmonic active power. Use sensors measuring the same appliance. Changing mappings or choosing **Relearn** starts a new reference.
-
-![Refrigerator detail with 24 hours of measured watts and amps](docs/images/readme/appliance-detail.png)
+</details>
 
 ## Features
 
-Enable and tune features under **Configure > Advanced Circuit Settings**. The form only shows settings that apply to the selected circuit. Sensitivity presets are **Quiet**, **Balanced**, and **Sensitive**.
-
-![Advanced settings for the selected appliance](docs/images/readme/advanced-settings.png)
+Use **Configure > Advanced Circuit Settings** to tune the checks available for each circuit. Choose **Quiet**, **Balanced** or **Sensitive** for alert sensitivity.
 
 ### Energy, goals, and cost
 
-| Feature | What it does |
-|---|---|
-| Usage spikes | Compares daily kWh with learned history and requires repeated high-usage evidence. |
-| Daily goals | Tracks a per-circuit kWh target; set the goal to `0` to clear it. |
-| Billing cycle | Tracks current-cycle usage and forecasts against a configured budget. |
-| Cost and Time-of-Use | Records cost using shared rates and peak periods, in Home Assistant's configured currency. |
-| Utility / Opower comparison | Compares utility kWh with measured mains kWh over the same period. |
+Set a daily kWh goal for an appliance or a budget for its billing cycle. The Analyzer tracks progress, forecasts the cycle total and checks for repeated spikes against learned usage. Set a daily goal to `0` to clear it.
 
-Power-only circuits derive kWh from consecutive real-power samples. Dual-phase circuits use both leg counters when configured. With only one leg counter, the analyzer derives whole-circuit energy from the combined watts. A native cumulative kWh source is still needed for the setup's Energy Dashboard readiness check.
+Set shared base and **Time-of-Use** rates, peak periods and weekdays on the **CircuitSetup Energy Analyzer** device. Set each appliance's budget and billing start day in its advanced settings. Use **Configure > Utility / Opower Comparison** to compare measured mains kWh with utility data for the same period.
 
-Set shared base and Time-of-Use rates, peak times, weekdays, and label on the **CircuitSetup Energy Analyzer** device. Set appliance budgets and cycle start days in advanced settings. Configure utility sources under **Configure > Utility / Opower Comparison**; use a Recorder Statistic ID only when no matching entity exists.
+<details>
+<summary>See daily energy and cost history and how estimates work</summary>
 
-The **Electricity Rate** sensor prefers the current valid Opower-derived rate, then the last known valid rate, then the configured base rate. Recorded costs are used when complete. With Time-of-Use and insufficient interval coverage, ambiguous whole-day estimates remain unavailable. Estimates omit taxes, fixed fees, and other utility billing rules; delayed utility data can temporarily disagree with meter data.
+![Daily appliance energy and cost charts with today's readings and daily averages](docs/images/readme/daily-cost-energy.png)
 
-![Daily appliance energy and cost history with current and average daily values](docs/images/readme/daily-cost-energy.png)
+- The Analyzer can derive kWh from consecutive power readings. On a dual-phase circuit, it uses both energy counters when available. With only one counter it uses the combined watts. The Energy Dashboard readiness check still requires a native cumulative kWh source.
+- **Electricity Rate** prefers the current valid Opower rate, then the last valid rate, then the configured base rate. Use a Recorder Statistic ID only when you have no matching utility entity.
+- Complete recorded costs take priority. If gaps make a Time-of-Use estimate ambiguous, cost stays unavailable. Estimates use Home Assistant's currency and omit taxes, fixed fees and other billing rules. Utility data may arrive late.
+
+</details>
 
 ### Appliance behavior and health
 
-Cycle tracking measures starts, runtime, duty cycle, and current activity. Standby analysis estimates the low-power **Always On** load and classifies off/standby/on states.
+Follow starts, runtime, duty cycle and low-power **Always On** consumption. A short-cycling check uses completed runs. Predictive health looks for sustained changes in cycle length, starts per running hour and energy per hour or cycle.
 
-Predictive health looks for sustained changes in energy per runtime hour or completed cycle, cycle duration, and starts per runtime hour. Its daily comparison needs fourteen comparable reference days plus three recent days. Short-cycle checks also require learned completed sessions. Maintenance-affected evidence is excluded; missing comparable context keeps the result in **Learning**.
-
-Direct-meter refrigerators and freezers with watts, amps, and power factor can also learn a repeating compressor signature and flag persistently changed operation. These findings suggest inspection, not a particular failed part.
-
-![Today vs Normal comparing appliance energy, runtime, cycles, power, cost, and demand](docs/images/readme/appliance-comparison.png)
+The daily health comparison needs fourteen comparable reference days plus three recent days. Maintenance-affected evidence is excluded. Directly metered refrigerators and freezers with watts, amps and power factor can also learn a recurring compressor pattern.
 
 ### HVAC, rain, and water
 
-- **HVAC weather context** compares runtime with similar outdoor conditions, learning from at least three distinct prior local dates. Mini-split operation can remain below default running thresholds; adjust these for your equipment when needed.
-- **Thermostat response** learns heating and cooling separately from completed eligible days. Link served thermostats in advanced settings; with several thermostats, map zones explicitly. The response score is `100 × expected runtime / recent runtime`: 100 matches normal, lower is slower. Standard/Diagnostic learning needs 50 reference core days plus five recent core days before notifications; Lightweight uses 12 plus five. Coverage and comparable weather/equipment requirements also apply. This is a field-performance trend, not a COP or efficiency rating. A blower represents gas-furnace heating only when explicitly configured; cooling belongs to the compressor or combined system.
-- If a furnace shares its CT with a condensate pump, select **HVAC Blower** and **A primary appliance plus other loads**, link the thermostat, and enable **Blower Represents Gas Heat**. During a reported heating call, three fresh watt readings spanning at least one minute must meet the blower’s on threshold (80 W by default). Gaps over 90 seconds restart confirmation. Fan circulation and brief pump pulses alone do not count toward heating runtime. The CT continues to report combined circuit energy. A sustained accessory load during a heating call can still resemble the blower.
-- **Rain and pump correlation** accounts for rainfall and, for sump pumps, compressor/humidity condensate context. It needs ten dry, compressor-free context samples. It does not create a missing-pump alert simply because the pump has not run during rain. **Pump Drivers Over Time** aligns completed sump-pump cycles with rain and HVAC history; timing correlations do not establish causes.
-- **Water-flow correlation** looks for unexplained flow or appliance activity without expected flow. It needs ten retained context samples. Shared sources can be explained by another mapped appliance; water heaters can use recent flow because heating may follow a draw. No configured flow source means **Unconfigured**, not a mismatch.
+**How quickly does each zone heat or cool?** Link the thermostats served by each appliance. In **Energy & Costs → HVAC & Thermostats**, compare recent runtime with the time the system usually needs under similar conditions.
 
-- **Pump incident timelines** learn each directly monitored water, well, sump, or pool pump separately. After 12 eligible completed runs from prior days, the Analyzer can flag circuit draw lasting unusually long for that pump. It also checks for four consecutive short runs starting at half the pump’s usual lower-end interval or faster, once it has learned 11 start intervals. The alert includes the pump’s typical timing, measured watts, flow and leak-contact states. When enough completed runs have stable power measurements, it also reports if the current draw falls below the learned running range. Shared loads can contribute to the measured watts.
-- Select flow sensors and leak contacts in the pump’s advanced water settings. Water and well pumps can also use the household flow source. Sump and pool pumps use explicitly linked flow sources. Appliance Detail keeps the latest six incident timelines. Unusual Runtime notifications send one opening and one recovery summary. Recovery requires five measured idle minutes and, for short cycling, a quiet period based on that pump’s start intervals. Missing power interrupts timing. Unavailable flow and contact readings are labeled separately.
+![Heating and cooling gauges for a downstairs heat pump and an upstairs mini-split. Downstairs cooling took 50 minutes against a 40-minute baseline.](docs/images/readme/thermostat-response.png)
 
-![Full-day HVAC power with temperature context and water-using appliance power with flow rate](docs/images/readme/hvac-water-context.png)
+Downstairs cooling took **50 minutes** against a baseline of **40 minutes**. The response score is **80%** (40 ÷ 50 × 100). A score of 100% means the timing matches the baseline. Lower scores indicate slower response. This score describes how quickly the zone responds, independent of the equipment's rated efficiency.
+
+<details>
+<summary>Weather history, thermostat learning and shared furnace circuits</summary>
+
+- Weather-adjusted runtime needs at least three distinct prior local dates. For mini-splits, check whether low-power operation falls below the default running threshold.
+- Heating and cooling learn separately. Standard and Diagnostic retention require 50 comparable reference days plus five recent days for thermostat response notifications. Lightweight uses 12 plus five. Coverage, weather and equipment must also be comparable.
+- Link each zone explicitly. For a gas furnace sharing a current transformer (CT) with a condensate pump, choose **HVAC Blower** and **A primary appliance plus other loads**. Link the thermostat and enable **Blower Represents Gas Heat**.
+- During a heating call, three fresh readings spanning at least a minute must reach the blower threshold (80 W by default). A gap over 90 seconds restarts confirmation. Brief pump pulses alone don't count. A sustained accessory load can still resemble the blower. The CT measures combined energy. Cooling belongs to the compressor or combined system.
+
+</details>
+
+#### Pump incident timelines
+
+**Did the water stop before the pump circuit went idle?** Open **Appliance Detail → Specialist diagnostics**. Here the flow meter fell from 12 L/min to zero at 6:36 PM. The circuit was still drawing 825 W three minutes later, when the Analyzer opened the incident. The basement leak contact stayed dry.
+
+![A well pump typically runs for six minutes. Its circuit drew 825 W for nine minutes, including three minutes without measured flow.](docs/images/readme/pump-timeline.png)
+
+Check for other loads on the circuit and verify the flow sensor before drawing conclusions about the pump. **Circuit active** means another load may still be drawing power after the pump stops. Once the stop is confirmed, `is_running` becomes false and pump runtime stops increasing. Circuit energy still includes the remaining draw.
+
+<details>
+<summary>Run timing, short cycling and recovery notifications</summary>
+
+For each directly monitored water, well, sump or pool pump, the Analyzer learns typical timing from prior days. It checks for unusually long draw after 12 eligible completed runs. With 11 learned start intervals it can also flag four consecutive short runs starting at half the usual lower-end interval or faster. Stable power history can reveal unusually low draw.
+
+Link flow sensors and leak contacts in the pump's advanced water settings. Water and well pumps can use household flow. Sump and pool pumps need explicit links. Appliance Detail retains the latest six incident timelines.
+
+**Unusual Runtime** sends one opening and one recovery summary per incident when enabled. Recovery needs five measured idle minutes and, for short cycling, a quiet period based on the pump's start intervals. Missing power interrupts timing. Unavailable readings are shown separately.
+
+</details>
+
+<details>
+<summary>How pressure and flow help distinguish the pump from background loads</summary>
+
+With watts plus power factor or reactive power, the Analyzer can learn which load remains after the pump stops. Link one flow meter or a **Delivered pressure sensor** on the discharge line, or use both. Household flow alone can help explain incidents without training a specific pump.
+
+The Analyzer compares three distinct water reports during a run with readings near the electrical stop. It looks for flow stopping or pressure rising above all three readings. It ignores stale readings and pressure changes while linked flow continues.
+
+**Fallback pressure recovery** starts at 14 kPa (about 2 psi). After five consistent recoveries on the same sensors, the threshold becomes half the typical rise, limited to one quarter through four times the fallback. Changing the mapping starts fresh water observations.
+
+After two similar supported runs, `pump_evidence` can show `water_pattern`. Other values are `matched`, `background` and `power_only`. Live detection still uses electrical readings, so the Analyzer can flag a run without flow. Loads with similar electrical patterns can be hard to distinguish.
+
+</details>
+
+<details>
+<summary>Compare sump pump runs with rain, or appliance power with water flow</summary>
+
+**Pump Drivers Over Time** lines up sump pump cycles with rainfall, compressor activity and humidity. Correlation needs ten dry, compressor-free context samples. Rain alone does not create a missing-pump alert.
+
+Water-flow correlation needs ten retained context samples. It can flag unexplained flow or activity without expected flow. Another linked appliance may explain a shared reading. A water heater may start after a draw. Without a flow sensor, the check shows **Unconfigured**.
+
+![HVAC power alongside outdoor temperature and water-using appliances alongside measured flow](docs/images/readme/hvac-water-context.png)
+
+</details>
 
 ### Electrical, mains, and solar
 
-| Check | Inputs and interpretation |
-|---|---|
-| Demand | Rolling average watts and today's peak; configure a window and optional limit. |
-| Capacity | Current, or watts plus voltage, compared with a configured circuit rating. |
-| Dual-phase leg balance | Both legs' real power while a 240 V appliance is drawing meaningful power. |
-| Metric consistency and power-quality drift | Available W, A, V, VA, VAR, and power factor; helps identify mapping, calibration, stale-source, or behavior changes. |
-| Mains balance | Mains minus monitored loads. Positive residual is often unmonitored load; a large negative residual warrants checking direction, pairing, solar, and double counting. |
-| Solar flow | Signed mains/net power plus solar generation: import/export, consumption, self-consumption, surplus, and flexible-load hints. Read-only; control loads through your own automations. |
+**Where is the solar power going?** Connect solar generation and signed net mains power. If the inverter produces **4.8 kW** and the mains read **−1.6 kW**, the house is using **3.2 kW** and exporting **1.6 kW**.
+
+![Solar flow diagram showing two thirds of 4.8 kW consumed at home and one third exported to the grid](docs/images/readme/solar-power-flow.svg)
+
+**Solar flow** tracks grid import, export, self-consumption and surplus. It can indicate when enough surplus is available for a flexible load. You decide whether to act through your own automations.
+
+| Check | What to look for |
+| --- | --- |
+| Mains balance | Subtract monitored loads from mains. A positive remainder often means unmonitored loads. For a large negative result, check solar, double counting, current transformer (CT) direction and pairing. |
+| Dual-phase leg balance | Compare the two legs while a 240 V appliance is drawing meaningful power. |
+| Demand | Compare rolling average watts and today's peak with your chosen window and limit. |
+| Capacity | Compare current, or watts and voltage, with the circuit rating you entered. |
+| Power quality | Look for inconsistent watts, amps, volts, VA, VAR or power factor. Check mapping, calibration and stale readings first. |
 
 Capacity diagnostics are operational evidence only. They do not verify breaker, wire, plug, appliance, or code suitability.
 
-Voltage and frequency provide shared mains context. Do not treat apparent power (VA), reactive power (VAR), or harmonic active power as ordinary appliance watts. Automatic assignment leaves harmonic and `total` sensors unassigned for review.
+<details>
+<summary>See demand and capacity settings</summary>
 
-![Demand window, watt limit, breaker rating, and capacity-warning settings](docs/images/readme/electrical-settings.png)
+![Electrical settings for demand window, watt limit, breaker rating and capacity warnings](docs/images/readme/electrical-settings.png)
+
+</details>
 
 ## Automatic sensor association
 
-Open the meter's **Configure → Automatic Sensor Association** options to turn
-on local learning. Discovery is off by default. Exclude devices you do not
-want considered. Load Separation still needs to be enabled on mixed circuits
-and mains. Dedicated appliance circuits can learn independently.
+A garage door starts moving. Two seconds later, the circuit jumps from 68 W to 488 W. In this example, the Analyzer matched **12 of 13** door movements to a **420 W** change. It can now suggest the garage door as a possible match in Load Separation.
 
-The Analyzer compares changes in switches, lights, covers, fans, binary sensors,
-thermostat actions and recognized equipment status with measured changes in
-watts. It learns from new events. It does not scan Recorder history. A garage
-door's movement can explain a brief motor run while a light stays on longer.
-Short or small changes need enough meter samples above the observed noise.
-If the meter misses the whole run, there is no electrical evidence to match.
-Discovery checks the entity list once when the meter starts. Reload the meter
-after adding a device or if a status sensor was unavailable during startup.
-The Analyzer pauses matching on very busy inputs to limit CPU use and avoid
-guessing which event caused a change.
+![Discovered associations showing the garage door signal as a dashed line two seconds before a 420 W step, with 12 of 13 transitions matched](docs/images/readme/sensor-associations.png)
 
-Review **Discovered associations** in **Load Separation** or **Appliance
-Detail**. **View evidence** shows the last power step and a dashed marker
-for the sensor transition. Suggestions need at least five matches and a
-score of 70%. A unique match with at least ten observations, matching stops
-and a score of 90% can prioritize an identification and suggest its name.
-Scores express the strength of the observed pattern. A scene or schedule
-can cause unrelated devices to change together.
+1. Under **Configure > Automatic Sensor Association**, enable discovery for the meter and exclude any entities you want it to skip. Discovery is off by default. Mixed circuits and mains also need Load Separation enabled.
+2. Open **Discovered associations** in Appliance Detail or Load Separation. Choose **View evidence** to compare the dashed sensor marker with the measured power change.
+3. **Confirm** saves the association. Review the proposed name separately. Link an eligible sensor as a reference or operating status only if it reports actual operation. **Ignore** hides a match until you restore it or relearn the circuit.
 
-**Confirm** saves the association. Review and apply the proposed appliance
-name separately. An eligible sensor can also be linked as a reference or as
-an appliance operating status. Only do this when it measures actual operation.
-**Ignore** hides a match until you restore it or relearn the circuit.
-Associations alone never publish an appliance, change energy totals or
-trigger notifications.
+An association alone never publishes an appliance, changes energy totals or sends notifications. A shared schedule could explain a match.
 
-The meter uses up to 30 days of transition evidence and drops older events
-when saving a checkpoint. Runtime
-diagnostics include subscribed and skipped entities (up to 1,024 monitored
-per meter), queue depth, dropped events and worker timings. To check CPU
-and memory use offline, run `python -m scripts.benchmark_sensor_association`
-in the test environment.
+<details>
+<summary>Discovery settings, supported entities and matching thresholds</summary>
+
+![Automatic Sensor Association settings with the discovery switch and entity exclusion list](docs/images/readme/discovery.png)
+
+The Analyzer learns locally from new changes in switches, lights, covers, fans, binary sensors, thermostat actions and recognized equipment states. It checks the entity list when the meter starts. Reload the meter after adding devices or if a status sensor was unavailable at startup. It skips very busy inputs and can't match events the power meter misses.
+
+Suggestions need at least five matches and a score of 70%. A unique candidate with at least ten matches, corresponding stops and a score of 90% can help identify and name a load. The score describes the strength of the pattern. The meter uses up to 30 days of transition evidence and monitors up to 1,024 entities.
+
+</details>
 
 ## Experimental load separation (NILM)
 
-NILM estimates individual loads from aggregate real power. Enable it only for the sources you want to review:
+**Non-intrusive load monitoring (NILM)** estimates individual loads from one shared power measurement. In the garage example, the meter sees 488 W for 32 seconds. If the other loads keep drawing 68 W, the motor accounts for the remaining 420 W.
 
-- Whole-home mains.
-- A mixed circuit with **Several loads with no primary**.
-- **A primary appliance plus other loads**.
+![The garage circuit rises from 68 W to 488 W two seconds after the door signal. A 420 W motor over a steady 68 W background would explain the reading.](docs/images/readme/shared-circuit.svg)
 
-Open **Load Separation**, or choose **Review NILM Assignments** on the **Insights** tab.
+The graph shows **measured source watts**. Separated power and energy are estimates. Overlapping loads can be ambiguous, active sessions are provisional and unexplained energy stays unassigned. NILM estimates are not safety or control evidence.
 
-Start with the recognition question. Compare the watts, duration and last occurrence, then choose **Identify appliance** to prepare a label. **Show another occurrence** changes the graph when another completed example exists. **I'm not sure** skips this item for now without changing learning. Expand **Advanced** for signature details, reference sensors, validation, merging and publication.
+Enable **NILM Detection** for the sources you want to review under **Configure > Appliance Circuit Assignments**. Choose whole-home mains, **Several loads with no primary** or **A primary appliance plus other loads**.
 
-1. Review recurring detections in **Needs Review**. Select a card to focus its completed occurrence on the graph.
-2. Assign a signature/session, or drag across the graph and choose **Label appliance interval**. For primary-plus-mixed sources, **Confirm primary appliance** preserves the configured appliance identity.
-3. Validate completed sessions or link **Reference sensors**. Review confidence, false-positive/false-negative rates, and power/energy errors when available.
-4. Publish only trustworthy assignments to create estimated Home Assistant appliances. Use **Remove HA Device** to stop publication; removed assignments can be restored for review.
+1. Open **Load Separation** or **Insights → Review NILM Assignments**. In **Needs Review**, select a detection to focus the graph on a completed run.
+2. Compare watts, duration and last occurrence. Choose **Show another occurrence** to compare runs, **Identify appliance** to label the load or **I'm not sure** to skip it without changing learning.
+3. Check completed sessions against what actually ran. Under **Advanced**, link **Reference sensors** and review confidence, missed runs, false positives and energy errors when available.
+4. **Publish only trustworthy assignments** to create estimated Home Assistant appliances. **Remove HA Device** stops publication. You can restore a removed assignment for review.
 
-![Load Separation with measured mains history and the interval-labeling control](docs/images/readme/experimental-nilm.png)
+![Load Separation suggests the garage door for a 420 W load seen 12 times, with a typical duration of 32 seconds](docs/images/readme/nilm-review.png)
 
-![NILM review lanes with recurring detections and a focused load inspector](docs/images/readme/nilm-review.png)
+The two scores answer different questions. The **97% association score** describes how closely door movements and power changes line up. The **60% evidence strength** describes the recurring electrical pattern. Compare another run before you accept the suggested name.
 
-The graph shows measured source watts; separated power and energy are estimates. Open sessions are provisional, overlapping loads may remain ambiguous, and unexplained energy stays unassigned. Supporting VA, VAR, current, and power factor improve matching without being counted as watts. Known-load masking and overlays apply only to mains; helper circuits are corroborating evidence, not subtraction meters or component owners.
+<details>
+<summary>Label a time interval or validate it against another sensor</summary>
 
-When two loads draw similar watts, the analyzer compares their changes in apparent power (VA) and power factor when available. Missing measurements leave the comparison open. If the VA change is too small to support the watt change, the analyzer leaves the load type unknown. Your labels still take precedence.
+Drag across the measured graph and choose **Label appliance interval**. **Save** or **Save Changes** commits the edit. **Cancel** discards it. On a shared circuit with a primary appliance, **Confirm primary appliance** preserves its identity. **Expected** keeps the load in the model without publishing it.
 
-With **Balanced** or **Sensitive** detection, a low-noise circuit can learn a smaller step down to 40 W. The analyzer waits for two similar, confirmed on/off cycles lasting at least 30 seconds each before detecting the next run. Learning starts over after a data gap or restart. **Quiet** keeps its usual threshold.
+![Measured garage circuit before, during and after a short motor run, with the Label appliance interval button](docs/images/readme/experimental-nilm.png)
 
-When two loads start one reading apart, the analyzer can separate them after two matching stops if different supply legs or distinct recurring signatures support the split. For a completed run with competing appliance matches, it also considers learned run times and the direction of reactive power changes at startup and shutdown. A regular start time can support a duration match. Timing alone cannot identify a running appliance. Reviewed multi-stage runs teach which stage starts and stops the appliance.
+A linked `switch`, `binary_sensor` or `input_boolean` can supply on/off state while available. A real-power reference validates the estimate without replacing NILM energy. **Link and Import History** and **Refresh Reference History** use Recorder intervals without duplicating them.
 
-A linked `switch`, `binary_sensor`, or `input_boolean` can provide authoritative on/off state while available. A linked real-power sensor supplies validation evidence without replacing NILM energy. **Link and Import History** and **Refresh Reference History** import recorder-backed intervals without duplicating them.
+Set reference thresholds in watts. The importer converts the recorded units. If a reference drops out, the interval ends at the outage, the actual stop time stays unknown and uncovered predictions remain unevaluated.
 
-Reference power thresholds are in watts. The importer converts recorded power readings before applying the thresholds. If the reference goes unavailable for the rest of the selected window, the imported interval stops at the outage and the appliance's actual stop time remains unknown. Predictions during an uncovered outage stay unevaluated.
+</details>
 
-Interval edits remain unsaved until **Save** or **Save Changes**; **Cancel** discards the draft. **Expected** keeps a reviewed load in the model without publishing it. After restart, component state waits for fresh source evidence. NILM estimates are not safety or control evidence.
+<details>
+<summary>How the Analyzer handles small or overlapping loads</summary>
+
+- The default pairing logic requires at least 30 seconds between a start and stop. A sensor association can still flag a briefer change that the meter captures.
+- On a low-noise circuit, **Balanced** and **Sensitive** can learn steps as small as 40 W after two similar confirmed cycles lasting at least 30 seconds each. A gap or restart resets this small-step learning. **Quiet** keeps its usual threshold.
+- VA, VAR, current and power factor can distinguish similar watt changes. The Analyzer can separate starts one reading apart after two matching stops when different legs or recurring patterns support the split.
+- Duration and reactive power changes help distinguish completed runs. Timing alone cannot identify a running appliance. Reviewed multi-stage runs teach which stages mark the start and stop. Your labels take precedence.
+- Known-load masking and overlays apply only to mains. Helper circuits provide supporting evidence without subtracting their power. After a restart the Analyzer waits for fresh source readings.
+
+</details>
 
 ## Alerts and feedback
 
-**Review evidence** opens the warning for that appliance. **Open sensor** opens the affected entity in Home Assistant, and **Open Setup Health** helps investigate missing or multiple inputs. **Verify appliance match** opens the estimated appliance assignment. A meter that is only learning normal use shows its learning status without asking for a setup change.
+Choose **Open evidence** in a notification or **Review evidence** on the dashboard. **Alert Evidence** shows what the Analyzer expected and what to check first. In this example, the pressure pump circuit drew power without matching flow for 40.2 minutes. Its baseline is five minutes.
 
-**Activity Summary** describes current operation. An observation records unusual evidence; **Possible issue** means repeated evidence crossed an alert threshold. Learning, source quality, and NILM confidence remain separate.
+![A pressure pump warning comparing 40.2 minutes of mismatched activity with a five-minute baseline, alongside watts and amps](docs/images/readme/alert-evidence.png)
 
-On a shared water, well, sump, or pool pump circuit, **Circuit active** means the meter still sees a load after the pump's electrical pattern disappears. The Analyzer compares watts with power factor or reactive power during a run and remembers the load left after confirmed stops. Once the stop dwell passes, `is_running` is false and the remaining draw no longer extends pump runtime. The meter still reports total circuit energy.
+**Possible issue** means repeated evidence crossed a threshold. Check the source readings, units, CT direction, phase pairing and appliance assignment before investigating the equipment. **Open sensor** takes you to the affected entity. Use **Open Setup Health** for missing or conflicting inputs and **Verify appliance match** for an estimated appliance.
 
-To help the Analyzer learn which load is the pump, link one flow meter to the circuit or set **Delivered pressure sensor** to a sensor on the pump's discharge line. You can use both. The Analyzer compares three distinct water reports during a run with readings near the electrical stop. It looks for flow changing from active to inactive or pressure recovering above all three readings. It ignores pressure changes while linked flow continues. Missing or stale readings provide no evidence. Household flow can still inform incident alerts without training a specific pump.
+| Response | What happens |
+| --- | --- |
+| Dismiss | Acknowledges this episode. A later recurrence can alert again. |
+| Expected | Mutes matching notifications for 90 days. For thermostat response, this also starts a new baseline. |
+| Confirmed issue | Saves your assessment and excludes affected HVAC response episodes from learning. |
+| Not helpful | Requires more repeated evidence for about 45 days. |
 
-**Fallback pressure recovery** defaults to 14 kPa (about 2 psi). After at least five consistent recoveries with the same water sensors, the Analyzer uses half the typical pressure rise, bounded between one quarter and four times the fallback. It prefers stops confirmed by flow and returns to the fallback when recovery varies too much. Changing the pressure or flow mapping prevents previous water observations from identifying loads on the new mapping. This water evidence needs watts plus power factor or reactive power. Ordinary watt-based detection still works on its own.
+Select **Apply**. You have eight seconds to choose **Undo**. Leaving the panel during that time cancels the response. Direct Home Assistant actions take effect immediately. Administrators can clear notification rules under **Saved alert feedback** without losing past assessments.
 
-After two supported runs with similar electrical readings, the `pump_evidence` attribute can show `water_pattern`. The Analyzer also learns recurring loads left behind after these stops. Other values are `matched` for an electrical match, `background` for a likely other load, and `power_only` for a wattage estimate. Live detection still uses electrical readings, so a pump running without flow can trigger a warning. Loads with similar electrical patterns can be difficult to distinguish.
+**Weekly Appliance Digest** is optional. Enable it in Setup Health to see the largest energy users, changes from normal, outstanding alerts and earlier observations. Week-over-week rankings need two complete eligible weeks. Keep the digest in the panel or send it as a persistent or mobile notification.
 
-When an alert appears:
+<details>
+<summary>Choose which alerts reach your phone</summary>
 
-1. Select **Open evidence** in the notification. **Alert Evidence** shows the observed/expected comparison, history graph, explanation, and technical details.
-2. Check source availability, units, CT direction, phase pairing, and appliance assignment before investigating the appliance.
-3. Choose a response and select **Apply**. You have eight seconds to select **Undo**. Leaving the panel during that time also cancels the response. Direct Home Assistant service calls take effect immediately.
+Set delivery and categories per appliance in **Analyzer settings**. Learning and recovery updates are off by default. Native persistent notifications clear when the supporting evidence is no longer current. In Companion App notifications, use the alert's `evidence_path` for `data.url` and Android `data.clickAction` to open the same evidence.
 
-Administrators can open **Saved alert feedback** from Setup Health or alert evidence to review decisions and clear active notification rules. Clearing a rule preserves earlier learning and assessments. For thermostat efficiency alerts, marking a pattern expected starts a new baseline.
-
-| Response | Effect |
-|---|---|
-| Dismiss | Acknowledges the current episode. A later recurrence can alert again. |
-| Expected | Mutes matching notifications for 90 days without changing sensitivity or thresholds. |
-| Confirmed issue | Retains your assessment; affected HVAC response episodes are excluded from learning. |
-| Not helpful | Requires more repeated matching evidence for about 45 days. |
-
-Native persistent notifications clear when their evidence is no longer current. Per-appliance preferences control delivery and categories; lifecycle updates such as learning or recovery are off by default. Companion App notifications can open the same view using the alert's `evidence_path` for `data.url` and Android `data.clickAction`.
-
-![Alert evidence comparing observed and expected values with investigation context](docs/images/readme/alert-evidence.png)
-
-**Weekly Appliance Digest** is opt-in from Setup Health. It separates top energy users, changes from each appliance's normal, unresolved alerts, and historical observations. Week-over-week rankings require two full eligible seven-day weeks. Delivery can stay in the panel or use persistent/mobile notifications.
+</details>
 
 ### Suggested settings
 
-Open **Configure > Review Suggested Settings**. Suggestions show the current/default/proposed values, units, reasons, and evidence; supported thresholds can preview historical impact. Changes are applied only when you approve them.
+Open **Configure > Review Suggested Settings** to compare the current, default and proposed values. Check the reason, units and historical impact where available. The Analyzer waits for your approval before changing a setting.
 
-**Apply Suggestion** and **Dismiss For Now** suppress that setting for 30 days; **Deny Suggestion** suppresses it for 90 days. Applied changes have undo/reset paths. The optional `sensor.<circuit>_settings_suggestions` exposes a bounded preview of up to five pending suggestions.
+<details>
+<summary>Preview, apply or dismiss a suggestion</summary>
 
-![Suggested settings with proposed values and review actions](docs/images/readme/suggested-settings.png)
+![Suggested settings showing the proposed value, evidence and available review actions](docs/images/readme/suggested-settings.png)
+
+**Apply Suggestion** and **Dismiss For Now** suppress that suggestion for 30 days. **Deny Suggestion** suppresses it for 90 days. Applied settings have undo/reset controls. The optional `sensor.<circuit>_settings_suggestions` shows up to five pending suggestions.
+
+</details>
 
 ## Controls and automations
 
-Use circuit controls for everyday changes:
-
-| Control | Entity |
-|---|---|
-| Relearn baseline | `button.<circuit>_relearn_baseline` |
-| Alert sensitivity | `select.<circuit>_alert_sensitivity` |
-| Daily kWh goal | `number.<circuit>_daily_energy_goal` |
-| Pause alerts / maintenance | `switch.<circuit>_maintenance` |
-
-Maintenance keeps telemetry and totals visible while pausing appliance notifications and excluding affected evidence from learning. Relearn after appliance replacement or CT remapping; it starts fresh learning while retaining history.
-
-![Appliance controls for sensitivity, daily energy goal, pausing alerts, and relearning](docs/images/readme/appliance-controls.png)
-
-For a washer-finished automation, use Activity Summary's `is_running` attribute. Replace the example entity and notification target with your own:
+Use the [Activity Summary](#summary-entities) attribute `is_running` to trigger an automation when a cycle ends. This example waits three minutes to allow for pauses. Replace the washer entity and phone notification action with your own.
 
 ```yaml
 alias: Washer finished
@@ -420,57 +346,253 @@ action:
       message: Washer cycle appears finished.
 ```
 
-For custom alert notifications or follow-up actions, import the [alert automation blueprint](blueprints/automation/circuitsetup_energy_analyzer/energy_alert_notification.yaml). It uses summary evidence, waits until learning finishes, and stays quiet during maintenance. Its additional persistent notification defaults off to avoid duplicates. User-authored blueprint actions run independently of the integration's native delivery preferences.
+For custom warnings, import the [alert automation blueprint](blueprints/automation/circuitsetup_energy_analyzer/energy_alert_notification.yaml). It checks summary evidence, waits until learning finishes and stays quiet during maintenance. Its extra persistent notification is off by default. Your blueprint actions run independently of native notification preferences.
 
-Advanced actions are available in **Developer Tools > Actions** under `circuitsetup_energy_analyzer`; see the [action definitions](custom_components/circuitsetup_energy_analyzer/services.yaml) for fields. Use an analyzer entity target where supported, or the configured `circuit_id`. Actions include maintenance, relearning, alert feedback, settings, NILM review, mapping checks, diagnostic export, and retained-history CSV export.
+<details>
+<summary>Control sensitivity, daily goals, maintenance and relearning</summary>
 
-If several meters share a circuit ID, target an Analyzer entity on the intended meter. A `circuit_id` alone can match multiple meters. Entity targets must belong to one meter and agree with any supplied `entry_id`.
+| Control | Example entity pattern |
+| --- | --- |
+| Relearn baseline | `button.<circuit>_relearn_baseline` |
+| Alert sensitivity | `select.<circuit>_alert_sensitivity` |
+| Daily kWh goal | `number.<circuit>_daily_energy_goal` |
+| Pause alerts / maintenance | `switch.<circuit>_maintenance` |
 
-Successful actions emit `circuitsetup_energy_analyzer_<action>`, with two shortened completion events:
+![Home Assistant device controls for alert sensitivity, energy goal, maintenance and baseline learning](docs/images/readme/appliance-controls.png)
 
-| Action | Completion event |
-|---|---|
-| `generate_nilm_sensor_label_intervals` | `circuitsetup_energy_analyzer_generate_nilm_label_intervals` |
-| `convert_nilm_appliance_to_direct_meter` | `circuitsetup_energy_analyzer_convert_nilm_to_direct_meter` |
+**Maintenance** keeps readings and totals visible while pausing appliance notifications and excluding affected evidence from learning. Use **Relearn** after replacing equipment or remapping a CT. It starts a new baseline and retains history.
+
+</details>
+
+<details>
+<summary>Call actions, target a specific meter or export history</summary>
+
+In **Developer Tools > Actions**, search for `circuitsetup_energy_analyzer`. The [action definitions](custom_components/circuitsetup_energy_analyzer/services.yaml) cover feedback, settings, NILM review, mapping checks, diagnostics, retained-history CSV export and more.
+
+Use an Analyzer entity target where supported, especially when meters share a `circuit_id`. A circuit ID alone can match multiple meters. Targets must belong to one meter and agree with any supplied `entry_id`.
+
+Successful actions emit `circuitsetup_energy_analyzer_<action>`. Two actions use shorter completion events.
+
+- `generate_nilm_sensor_label_intervals` emits `circuitsetup_energy_analyzer_generate_nilm_label_intervals`.
+- `convert_nilm_appliance_to_direct_meter` emits `circuitsetup_energy_analyzer_convert_nilm_to_direct_meter`.
+
+</details>
+
+## Installation
+
+You'll need **Home Assistant 2025.1.0+** and a meter that already reports real power in W or kW to Home Assistant. The Analyzer was built for the [CircuitSetup Expandable 6 Channel ESP32 Energy Meter](https://circuitsetup.us/index.php/product/expandable-6-channel-esp32-energy-meter/) with [ESPHome ATM90E32 sensors](https://esphome.io/components/sensor/atm90e32/). Other meters work with compatible entities.
+
+[![Open CircuitSetup Energy Analyzer in Marketplace or HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=CircuitSetup&repository=CircuitSetup-Energy-Analyzer&category=integration)
+
+| Home Assistant version | How to install |
+| --- | --- |
+| **2026.11+** | Go to **Settings > Marketplace** and search for **CircuitSetup Energy Analyzer**. If needed, use [Add from link](https://www.home-assistant.io/integrations/marketplace/#custom-repositories) with the URL below. Install and follow any restart prompt. |
+| **2025.1–2026.10** | Open **HACS**. If needed, add the URL below as a custom repository of type **Integration**. Download the integration and restart Home Assistant. |
+
+`https://github.com/CircuitSetup/CircuitSetup-Energy-Analyzer`
+
+If setup doesn't open automatically, go to **Settings > Devices & services > Add integration > CircuitSetup Energy Analyzer**.
+
+<details>
+<summary>Manual installation and upgrades from HACS</summary>
+
+For manual installation, copy the `custom_components/circuitsetup_energy_analyzer` folder into `config/custom_components/` so the manifest is at `config/custom_components/circuitsetup_energy_analyzer/manifest.json`. Restart Home Assistant and add the integration.
+
+Home Assistant migrates existing HACS installations automatically when you upgrade to 2026.11. See the [Marketplace migration guide](https://www.home-assistant.io/integrations/marketplace/#coming-from-hacs).
+
+</details>
+
+## Setup
+
+**Start with one appliance you can recognize**, such as a refrigerator on its own circuit. Setup and tuning use the Home Assistant interface. No YAML is required.
+
+1. Choose **Energy meter devices** or **Manual sensor selection**. Include the real-power sensor. Add cumulative kWh, current, voltage, power factor, VA and VAR when available.
+2. Check each circuit's name, appliance type, live readings and [circuit composition](#assign-circuits-correctly). Group both measured legs of the same 240 V appliance together.
+3. On **Verify your setup**, review unavailable sources, negative readings and incomplete assignments. Leave **Create the recommended dashboard after setup** selected.
+4. Open **Setup Health**. Check that watts change when the appliance runs. You can follow live activity on the [dashboard](#dashboard) while the Analyzer [learns normal use](#learning-and-retained-data).
+
+<details>
+<summary>See the first setup screen and where to find Configure</summary>
+
+![Choose your energy meter dialog with device selection, manual sensor selection and the advanced setup checkbox](docs/images/readme/guided-setup.png)
+
+After setup, open the integration under **Settings > Devices & services**. Select **Configure** for the meter you want to change. Home Assistant's layout varies by version.
+
+![Home Assistant integration page with the Home meter Configure button and links to devices and entities](docs/images/readme/integration-overview.png)
+
+![Configure menu with source selection, mains, assignments, dashboard, automatic sensor association and advanced settings](docs/images/readme/options-menu.png)
+
+</details>
+
+<details>
+<summary>Set up mains, utility comparison or environmental sensors</summary>
+
+Select **Use Advanced setup** for whole-home measurements, environmental sources, utility comparison or retention options.
+
+- Choose the meter under **Source Devices**. Add individual sensors outside that selection under **Extra Source Entities**.
+- Reserve **Mains Source Entities** for whole-panel readings. These support mains balance, solar flow, utility comparison and optional whole-home load separation.
+- Add [optional context sources](#optional-context-sources). Review **Appliance Circuit Assignments** and confirm each group of sensors before saving.
+
+![Advanced source selection for a meter, extra entities and optional environmental inputs](docs/images/readme/source-selection.png)
+
+After adding or renaming meter sensors, choose **Configure > Refresh Source Sensors**. It preserves other settings and asks you to review assignments affected by missing sources.
+
+</details>
+
+### Assign circuits correctly
+
+Each sensor can belong to one appliance. **Remove From Analysis** returns that appliance's sources to the picker. Leave uncertain sensors unassigned until you can verify them.
+
+| What the meter measures | How to assign it |
+| --- | --- |
+| One appliance on one leg | Choose **One appliance**. The Analyzer uses **Single Phase**. |
+| Both legs of one 240 V appliance | Put both legs in one **Dual Phase** assignment. |
+| Several loads on one circuit | Choose **A primary appliance plus other loads** or **Several loads with no primary**. Mixed dual-phase circuits aren't supported. |
+| The entire panel | Use **Mains Source Entities**. **Mains NILM** detection is optional. |
+
+Mixed circuits report whole-circuit energy. Use [Load Separation](#experimental-load-separation-nilm) to review individual estimates. Direct appliance baselines, alerts and recommendations don't apply to the mixed total.
+
+<details>
+<summary>See the assignment editor, supported appliances and power-flow modes</summary>
+
+![Kitchen refrigerator assignment with four sensor inputs, appliance type and three circuit composition choices](docs/images/readme/assignment-editor.png)
+
+The Analyzer suggests a profile from entity IDs and friendly names. Confirm the suggested type before saving.
+
+| Category | Profiles |
+| --- | --- |
+| Kitchen and laundry | Refrigerator, freezer, oven, microwave, dishwasher, washer, dryer |
+| Heating and cooling | HVAC, HVAC compressor, heat pump, mini-split, HVAC blower, electric heat, water heater |
+| Pumps | Pool, water, well and sump pump |
+| Other loads and sources | EV charger, 3D printer, motor load, resistive load, solar inverter, mixed and mains NILM |
+
+Use separate compressor and blower profiles when separately metered. Use heat pump for equipment that heats and cools with refrigerant, or generic HVAC for combined systems. Explicit `gas_dryer` names default to single phase and `electric_dryer` names to dual phase.
+
+**Power-flow mode** follows the assignment. **Load** covers consumption, **Generation / Solar Export** covers solar and **Mains / Net** uses signed whole-home readings. Persistent negative load watts warrant checking CT direction and mapping.
+
+Use real power for watts. Apparent power (VA), reactive power (VAR) and harmonic active power serve different purposes. Automatic assignment leaves harmonic and `total` sensors for review.
+
+</details>
+
+### Optional context sources
+
+| Add this source | What the Analyzer can compare |
+| --- | --- |
+| Outdoor temperature or weather entity | HVAC runtime in similar conditions. Humidity can help explain sump pump activity from condensate. |
+| Thermostat climate entities | Heating and cooling response by zone. An indoor temperature sensor can override the thermostat reading. |
+| Binary rain sensor or weather entity | Rainfall and pump activity. A precipitation-rate sensor adds intensity. |
+| Binary water-flow or numeric flow-rate sensors | Water use during washer, dishwasher, water heater or pump activity. A positive rate indicates flow. |
+| Utility or Opower energy and cost entities | Utility totals against measured mains energy and an optional derived electricity rate. |
+
+Global flow sources are shared across compatible appliances. Explicitly linked sources stay scoped to their appliance. Missing context leaves a check unconfigured.
+
+<details>
+<summary>Teach the Analyzer when an appliance is actually running</summary>
+
+Under **Advanced Circuit Settings → Supporting Sensors**, link **Appliance operating status** for a pump, dryer, EV charger, HVAC system, dishwasher or washer. Use an independent signal that reports operation. An enable switch or a helper derived from the same watts can mislead learning.
+
+- A sensor, binary sensor, switch, toggle helper or dropdown can report status. Leave **Running states** and **Idle states** blank for common values such as `on`, `charging` and `idle`. Custom raw values such as `02` replace that group's defaults. Unknown, restored or conflicting states supply no label.
+- Binary sensors, helpers, switches and enum sensors can stay unchanged throughout a long cycle. Measurements expire after ten minutes.
+- After two agreeing days, an electrical pattern can help resolve readings between the start and stop thresholds. Normal delays still apply. You can disable this learning per circuit.
+- EV chargers can use charging power in W or kW. HVAC can use thermostat action or an equipment contact. A shared gas furnace can use a dedicated burner signal. A fan-only pattern doesn't count as heating.
+- A washer or dishwasher can use water flow to bridge a low-power step up to the configured merge gap. Flow alone never starts a run. One flowing line confirms use. All linked lines must report no flow to confirm it stopped.
+- Other profiles can use cabinet temperature, door state, pump pressure, delivered volume, humidity or cycle completion. Single-phase loads can also use peak current, phase angle and harmonic active power. Changing mappings starts a new reference.
+
+</details>
+
+### Analyzer settings
+
+Administrators can open **Analyzer settings** in the panel, select a meter and circuit, then search for a setting. Change sensitivity, notification categories and delivery, daily goals or the meter's weekly digest. Save or cancel one edit at a time. If another change was saved first, reload before trying again.
+
+The page links to **Configure** for sources, costs, retention, layout and advanced options.
+
+<details>
+<summary>See Advanced Circuit Settings</summary>
+
+![Advanced settings for a selected appliance](docs/images/readme/advanced-settings.png)
+
+</details>
+
+### Summary entities
+
+Start with **Setup Health / Next Step** (`sensor.circuitsetup_energy_analyzer_setup_health`) for the next setup or data-quality action. For each appliance, look for sensors with the endings below. For example, a washer's Activity Summary might be `sensor.washer_activity_summary`. Check your actual entity IDs in Home Assistant.
+
+| Sensor and ID ending | What it tells you |
+| --- | --- |
+| **Health Summary** `_health_summary` | Ready, learning, missing data, maintenance or a possible issue |
+| **Activity Summary** `_activity_summary` | Running, idle, standby, off or circuit active. Includes `is_running`. |
+| **Energy Summary** `_energy_summary` | Usage, goals, billing, cost and high-usage evidence |
+| **Energy Usage Today** `_daily_energy_usage` | Today's measured or power-derived kWh |
+| **Cost Today** `_cost_today` | Recorded or estimated daily cost when available |
+| **Average kWh per Day** `_average_kwh_per_day` | Average over up to seven completed days |
+| **Average Cost per Day** `_average_cost_per_day` | Average cost across completed days |
+
+<details>
+<summary>Choose how many entities Home Assistant creates</summary>
+
+Under **Entity Detail Level**, Simple exposes summaries and everyday controls. Standard adds configured features. Expert adds the diagnostics you choose under **Expert Entity Groups**. The Analyzer respects manual registry choices. See the [entity model](docs/entity-model.md).
+
+![Entity detail settings with Simple, Standard and individual Expert groups](docs/images/readme/entity-detail-level.png)
+
+</details>
 
 ## Learning and retained data
 
-Most behavior checks need at least seven days or enough completed cycles. Health and thermostat-response models need more comparable history; **Learning** can persist when weather, maintenance, or missing sources make days ineligible.
+Power and activity are available as readings arrive. Most behavior checks need at least seven days or enough completed cycles. Appliance health and thermostat response need more comparable history. Maintenance, missing readings and different weather can extend learning.
 
-The analyzer retains compact local evidence separately from Home Assistant Recorder:
+The Analyzer stores compact evidence locally, separate from Home Assistant Recorder. Choose the window that fits your installation.
 
 | Retention mode | Evidence window |
-|---|---:|
+| --- | ---: |
 | Lightweight | 18 days |
 | Standard | 45 days |
 | Diagnostic | 180 days |
 
-Watch checkpoints compact stage summaries separately about once an hour and at shutdown. It adds no Recorder entities or continuous raw trace. Older assignments that saved VA or VAR as watts are resolved before duplicate removal. Previously recorded energy totals are preserved. Power-derived energy comparisons rebuild from complete days after the measurement change.
+Recorder determines how far history graphs and reference imports can go back. Retention limits also apply to alerts, feedback, suggestions, context samples and NILM records. Keep your Home Assistant backups.
 
-To compare sampling intervals offline, run `python -m scripts.benchmark_appliance_watch --seconds 1200 --repeats 2` in the development environment. It replays a synthetic pump trace at 1, 5, 10 and 30 seconds, checks quiet and drifting examples, and measures Watch processing and summary storage for 14, 24 and 48 channels. The replay leaves meter settings unchanged.
+<details>
+<summary>What is stored and how often readings update</summary>
 
-Additional caps bound alert history, feedback, suggestions, context samples, and NILM inventories. Recorder history still determines what is available to history graphs and reference imports. Retention does not replace Home Assistant backups or the Energy Dashboard.
+Watch saves compact stage summaries about once an hour and at shutdown. It adds no Recorder entities or continuous raw trace.
 
-To reduce Recorder growth, circuit sensors keep volatile timestamps, sample diagnostics, projections and large evidence previews out of recorded attributes; their live dashboard attributes remain available. Attribute-only detail and billing forecasts publish at most once per minute when source updates arrive. Measured energy, cost and power states, availability and status transitions still publish immediately. A timestamp-only change does not republish an unchanged sensor. Existing Recorder rows are left to your normal retention settings.
+Circuit sensors keep frequently changing timestamps, sample diagnostics, projections and large evidence previews out of recorded attributes. Live attributes are still available. Detail-only changes and billing forecasts publish at most once a minute as updates arrive. Measured energy, cost, power, availability and status changes publish immediately.
+
+Older assignments that treated VA or VAR as watts keep their recorded energy totals. Once the measurement is corrected, power-derived comparisons rebuild from complete days.
+
+</details>
+
+<details>
+<summary>Replay sample readings in a development environment</summary>
+
+Run `python -m scripts.benchmark_appliance_watch --seconds 1200 --repeats 2` to compare 1, 5, 10 and 30 second reporting intervals on a simulated pump circuit. The [Watch benchmark](scripts/benchmark_appliance_watch.py) checks stable and drifting patterns and measures processing time and storage for 14, 24 and 48 channels.
+
+Use `python -m scripts.benchmark_sensor_association` for the [sensor association benchmark](scripts/benchmark_sensor_association.py). On a running meter, diagnostics show monitored and skipped entities, queue depth, dropped events and processing times.
+
+</details>
 
 ## Troubleshooting
 
-Start with **Setup Health** and Home Assistant **Repairs**. Read the relevant entity's `status_explanation`, source IDs, sample counts, and timestamps before changing thresholds.
+Start with **Setup Health** and Home Assistant **Repairs**. Check the affected entity's `status_explanation`, source IDs, sample counts and timestamps before changing thresholds. For automations, use `raw_status` when available so translations don't affect the trigger.
 
-![Setup Health checklist with the next action for configured circuits](docs/images/readme/setup-health.png)
+| Symptom or status | What to check |
+| --- | --- |
+| **Needs data** | Look for a missing, stale, unavailable or incorrectly assigned sensor. |
+| **Learning** | Check [eligible days and completed cycles](#learning-and-retained-data). Turning on more diagnostic entities won't shorten learning. |
+| `waiting_for_delta` | Wait for the first increase in cumulative kWh or consecutive watt readings. A zero total can mean the Analyzer is still waiting. |
+| `missing_metrics` | Check which optional readings the feature needs. |
+| `not_dual_phase` or `missing_mains` | Check the circuit type and mains selection. |
+| Negative load watts or `inconsistent_export` | Review CT direction, phase mapping, power-flow mode and solar generation. |
+| `no_match` | Check whether utility data has arrived and covers the same period as the meter. |
+| `projected_over_budget` | Review the billing forecast against the configured budget. |
+| `active_solar_supported` | Available surplus can support the configured flexible load. |
+| Update appears missing | Search for **version** in Analyzer settings. Under **Advanced diagnostics**, compare the installed and running versions. Restart Home Assistant if they differ. |
+| Unsupported storage schema | The Analyzer leaves stored data intact. Install the version that last wrote it or restore a compatible backup. |
 
-| State or symptom | What to check |
-|---|---|
-| **Needs data** | Missing, stale, unavailable, or incorrectly mapped sources. |
-| **Learning** | Retained days/cycles and comparable context; do not enable every diagnostic entity to fix this. |
-| **Waiting For Energy Change** (`waiting_for_delta`) | The first positive native kWh delta or enough consecutive watts samples. A zero daily total can mean waiting, not true zero usage. |
-| **Missing Metrics** (`missing_metrics`) | Optional inputs required for that check. |
-| `not_dual_phase` / `missing_mains` | The check does not apply to the current topology or has no mains source. |
-| Negative load watts / `inconsistent_export` | CT direction, phase mapping, and derived power-flow mode. |
-| `no_match` | Utility data may cover a different period or arrive late. |
-| `projected_over_budget` | The current projection exceeds the configured billing budget. |
-| `active_solar_supported` | Available solar surplus can support the configured flexible load. |
+<details>
+<summary>See the Setup Health checklist</summary>
 
-For status-based automations, prefer `raw_status` where exposed rather than a translated display label.
+![Setup Health checklist showing the next action for configured circuits](docs/images/readme/setup-health.png)
 
-Report problems through [GitHub issues](https://github.com/CircuitSetup/CircuitSetup-Energy-Analyzer/issues), with the integration/HA versions, affected circuit, and relevant diagnostics. Review exports for private information before sharing.
+</details>
+
+If you still need help, [open a GitHub issue](https://github.com/CircuitSetup/CircuitSetup-Energy-Analyzer/issues) with your Home Assistant and Analyzer versions, the affected circuit and relevant diagnostics. Check exports for private information before sharing.

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="320" viewBox="0 0 920 320"
+     role="img" aria-labelledby="title description">
+  <title id="title">Where 4.8 kW of solar power goes</title>
+  <desc id="description">At this instant the house uses 3.2 kW and exports 1.6 kW to the grid. The net mains reading is negative 1.6 kW.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #163349 }
+    .value { font-size: 35px; font-weight: 700 }
+    .label { font-size: 21px; fill: #40586a }
+    .icon { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round }
+  </style>
+  <rect x="1" y="1" width="918" height="318" rx="16" fill="#f8fbfd" stroke="#cddde6"/>
+
+  <!-- Each kW occupies 30 units of ribbon height. -->
+  <path fill="#118776" d="M240 88 C410 88 428 34 598 34 V130 C428 130 410 184 240 184Z"/>
+  <path fill="#1675b6" d="M240 184 C410 184 428 214 598 214 V262 C428 262 410 232 240 232Z"/>
+  <path stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"
+        fill="none" d="m531 75 11 10-11 10m0 133 11 9-11 9"/>
+  <rect x="230" y="88" width="12" height="144" rx="3" fill="#e79c1e"/>
+  <rect x="596" y="34" width="10" height="96" rx="3" fill="#0a695d"/>
+  <rect x="596" y="214" width="10" height="48" rx="3" fill="#0b538c"/>
+
+  <g text-anchor="middle">
+    <g class="icon" stroke="#b86a00" transform="translate(119 105)">
+      <circle r="13"/>
+      <path d="M0-27v7 M0 20v7 M-27 0h7 M20 0h7 M-19-19l5 5 M14 14l5 5 M-19 19l5-5 M14-14l5-5"/>
+    </g>
+    <text class="value" x="119" y="179">4.8 kW</text>
+    <text class="label" x="119" y="212">Solar output</text>
+  </g>
+  <path class="icon" stroke="#0a7465" transform="translate(658 82)"
+        d="M-23-1 0-21 23-1 M-17-6v25h12V5H5v14h12V-6"/>
+  <text class="value" x="701" y="81">3.2 kW</text>
+  <text class="label" x="701" y="112">Used at home</text>
+  <path class="icon" stroke="#0b609c" transform="translate(658 238)"
+        d="M-14 23 0-24 14 23 M-17-11h34 M-22 1h44 M-11 13h22 M-8 2l18 11 M8 2l-18 11 M-17-11v5 M17-11v5 M-22 1v5 M22 1v5"/>
+  <text class="value" x="701" y="237">1.6 kW</text>
+  <text class="label" x="701" y="268">Sent to the grid</text>
+</svg>

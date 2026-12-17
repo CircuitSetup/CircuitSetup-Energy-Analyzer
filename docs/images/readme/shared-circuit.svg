@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="430" viewBox="0 0 920 430"
+     role="img" aria-labelledby="title description">
+  <title id="title">A short motor run on a shared garage circuit</title>
+  <desc id="description">At 6 seconds the garage door reports movement. From 8 to 40 seconds the meter reads 488 W instead of 68 W. A 420 W motor running for 32 seconds over a steady 68 W load would explain the trace.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 19px; fill: #40586a }
+    .title { font-size: 23px; font-weight: 700; fill: #163349 }
+    .reading { font-size: 20px; font-weight: 600; fill: #145e94 }
+    .label { font-size: 20px; font-weight: 600; fill: #fff }
+  </style>
+  <rect x="1" y="1" width="918" height="428" rx="16" fill="#f8fbfd" stroke="#cddde6"/>
+  <text class="title" x="32" y="43">Measured circuit power</text>
+  <path stroke="#c2d4df" fill="none" d="M148 79H868 M148 205H868 M148 225H868"/>
+  <g text-anchor="end">
+    <text class="reading" x="128" y="86">488 W</text>
+    <text class="reading" x="128" y="212">68 W</text>
+  </g>
+
+  <!-- Both parts of the diagram use 15 units per second, starting at x=148. -->
+  <path stroke="#95adbc" stroke-dasharray="5 5" d="M268 211V229 M748 211V229 M268 304V340 M748 264V340"/>
+  <path fill="#e0f0fb" d="M148 205H268V79H748V205H868V225H148Z"/>
+  <path stroke="#1675b6" stroke-width="5" stroke-linejoin="round" fill="none"
+        d="M148 205H268V79H748V205H868"/>
+  <path stroke="#354f62" stroke-width="2.5" stroke-dasharray="6 5" d="M238 86V225"/>
+  <circle cx="238" cy="85" r="5" fill="#354f62"/>
+  <path stroke="#354f62" stroke-width="1.5" fill="none" d="M238 85 254 122H316"/>
+  <text x="329" y="128">Door reports movement</text>
+  <g text-anchor="middle">
+    <text x="148" y="252">0 s</text>
+    <text x="268" y="252">8 s</text>
+    <text x="508" y="252">24 s</text>
+    <text x="748" y="252">40 s</text>
+    <text x="868" y="252">48 s</text>
+  </g>
+  <text class="title" x="32" y="300">Possible explanation</text>
+  <text x="128" y="347" text-anchor="end">Motor</text>
+  <rect x="268" y="318" width="480" height="44" rx="6" fill="#0b7969"/>
+  <text class="label" x="508" y="347" text-anchor="middle">420 W for 32 seconds</text>
+  <text x="128" y="400" text-anchor="end">Other loads</text>
+  <rect x="148" y="371" width="720" height="44" rx="6" fill="#496778"/>
+  <text class="label" x="508" y="400" text-anchor="middle">68 W throughout</text>
+</svg>
