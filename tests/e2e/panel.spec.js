@@ -2522,13 +2522,14 @@ test("newly mounted home totals retry stale rollover data", async ({ page }) => 
       },
     }));
   });
-  await expect.poll(() => insightCalls).toBe(2);
-  await page.clock.fastForward(30_000);
-  await expect.poll(() => insightCalls).toBe(3);
-  await expect.poll(() => page.evaluate(() => (
-    Boolean(window.__dashboardCard._rangeTotalsReloadTimer)
-  ))).toBe(true);
-  await page.clock.fastForward(30_000);
+  for (const expectedCalls of [2, 3]) {
+    await expect.poll(() => insightCalls).toBe(expectedCalls);
+    // The request count advances before the card processes the response.
+    await expect.poll(() => page.evaluate(() => (
+      Boolean(window.__dashboardCard._rangeTotalsReloadTimer)
+    ))).toBe(true);
+    await page.clock.fastForward(30_000);
+  }
   await expect.poll(() => insightCalls).toBe(4);
   await expect(card.locator(".metric").filter({ hasText: "Energy (Jul 10-12)" })).toContainText("14 kWh");
 });
@@ -11126,7 +11127,7 @@ test("NILM interval history failure preserves the graph without opening the edit
 
   failFocusedHistory = false;
   await panel.locator('[data-nilm-label-interval-action="adjust"]').click();
-  await expect.poll(() => page.evaluate(() => window.__panel._nilmFocusedInterval.start))
+  await expect.poll(() => page.evaluate(() => window.__panel._nilmFocusedInterval?.start))
     .toBe(Date.parse("2026-07-13T18:00:00Z"));
   const preEdit = await page.evaluate(() => {
     const panelElement = window.__panel;
