@@ -1193,8 +1193,8 @@ class OperatingStateMachine:
                     "start", sample, watts, self._off_transition_context
                 )
                 self._transition_reason = "pending_on"
-                return self._result(self._transition_reason)
-            self._append_pending_transition_sample(sample, watts)
+            else:
+                self._append_pending_transition_sample(sample, watts)
             if self._candidate_since is not None and (
                 sample.timestamp - self._candidate_since
             ).total_seconds() >= self._profile.on_dwell_seconds:

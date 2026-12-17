@@ -1032,11 +1032,16 @@ async def test_config_entry_setup_registers_published_nilm_device(
 
 @pytest.mark.usefixtures("enable_custom_integrations", "socket_enabled")
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("on_dwell", "first_high_state"), [(0.0, "running"), (1.0, "pending_on")]
+)
 async def test_config_entry_runtime_source_changes_update_analyzer_state(
     hass: Any,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
     recwarn: Any,
+    on_dwell: float,
+    first_high_state: str,
 ) -> None:
     """Exercise source updates through the real Home Assistant listener path."""
 
@@ -1063,7 +1068,7 @@ async def test_config_entry_runtime_source_changes_update_analyzer_state(
                 "fridge": {
                     "operating_on_threshold_w": 25.0,
                     "operating_off_threshold_w": 10.0,
-                    "operating_on_dwell_seconds": 0.0,
+                    "operating_on_dwell_seconds": on_dwell,
                     "operating_off_dwell_seconds": 0.0,
                 }
             },
@@ -1111,11 +1116,11 @@ async def test_config_entry_runtime_source_changes_update_analyzer_state(
         "84",
         "W",
         "power",
-        expected_operating_state="pending_on",
+        expected_operating_state=first_high_state,
     )
 
     assert coordinator.state.latest_real_power_w_by_circuit["fridge"] == 84.0
-    assert coordinator.state.operating_state_by_circuit["fridge"] == "pending_on"
+    assert coordinator.state.operating_state_by_circuit["fridge"] == first_high_state
     now["value"] += timedelta(seconds=1)
 
     await _set_source_state_and_wait(
