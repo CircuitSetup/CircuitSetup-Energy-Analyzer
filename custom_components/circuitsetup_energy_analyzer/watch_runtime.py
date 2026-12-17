@@ -17,17 +17,30 @@ from homeassistant.helpers.event import async_track_state_report_event
 
 from .appliance_watch import (
     MAX_STAGES,
-    PUMPS,
     StageTracker,
     supports_watch,
 )
-from .const import CONF_ADVANCED_SETTINGS
+from .const import (
+    CONF_ADVANCED_SETTINGS,
+    CONF_EXPECTS_WATER_FLOW,
+    CONF_LINKED_FLOW_SENSOR_ENTITIES,
+    CONF_LINKED_THERMOSTAT_ENTITIES,
+    CONF_WATER_FLOW_CORRELATION_ENABLED,
+    DEFAULT_WATER_FLOW_CORRELATION_ENABLED,
+)
+from .context_sources import (
+    flow_entities_for_settings,
+    thermostat_mappings_for_settings,
+)
 from .local_time import local_date
 from .managers.source_samples import SourceSampleBuilder
-from .models import CircuitConfig, SensorRole
+from .models import ApplianceProfile, CircuitConfig, SensorRole
 from .normalize import NormalizedCircuitSample
+from .profiles import HVAC_THERMOSTAT_PROFILES, WATER_PUMP_PROFILES, is_shared_furnace
 from .storage import RETENTION_WINDOWS
 from .watch_context import (
+    WATCH_STATE_FIELDS,
+    activity_context,
     read_watch_context,
     read_watch_electrical,
     watch_context_entities,
@@ -49,6 +62,13 @@ def _identity(config: CircuitConfig, settings: Mapping, zone: str | None) -> str
         watch_context_entities(settings),
         zone,
     )
+    # Moving the same entity between status and watts changes the label semantics.
+    if settings.get("watch_charging_power_entity"):
+        values += (settings["watch_charging_power_entity"],)
+    if any(settings.get(key) for key in WATCH_STATE_FIELDS):
+        values += tuple(tuple(settings.get(key, ())) for key in WATCH_STATE_FIELDS)
+    if not settings.get("watch_learning_enabled", True):
+        values += (False,)
     return hashlib.sha256(repr(values).encode()).hexdigest()
 
 
@@ -166,7 +186,7 @@ class WatchRuntime:
         self.trackers = {
             c.circuit_id: StageTracker(c)
             for c in coordinator.circuit_configs
-            if supports_watch(c)
+            if supports_watch(c) or is_shared_furnace(c, self._advanced(c.circuit_id))
         }
         self._identities = {
             key: _identity(tracker.config, self._settings(key), self.zone)
@@ -243,12 +263,35 @@ class WatchRuntime:
         ) and not self._save_lock.locked():
             self.owner.hass.async_create_task(self.async_flush(now))
 
-    def _settings(self, key: str) -> Mapping:
+    def _advanced(self, key: str) -> Mapping:
         raw = self.owner.options.get(
             CONF_ADVANCED_SETTINGS, self.owner.entry_data.get(CONF_ADVANCED_SETTINGS)
         )
         settings = raw.get(key) if isinstance(raw, Mapping) else None
         return settings if isinstance(settings, Mapping) else {}
+
+    def _settings(self, key: str) -> Mapping:
+        settings = self._advanced(key)
+        profile = self.trackers[key].config.appliance_profile
+        if profile in HVAC_THERMOSTAT_PROFILES:
+            thermostats = thermostat_mappings_for_settings(
+                self.owner.entry_data, self.owner.options, settings
+            )
+            return {**settings, CONF_LINKED_THERMOSTAT_ENTITIES: tuple(thermostats)}
+        if profile in {ApplianceProfile.DISHWASHER, ApplianceProfile.WASHER}:
+            enabled = settings.get("watch_learning_enabled", True) and settings.get(
+                CONF_WATER_FLOW_CORRELATION_ENABLED,
+                DEFAULT_WATER_FLOW_CORRELATION_ENABLED,
+            )
+            flow = (
+                flow_entities_for_settings(
+                    self.owner.entry_data, self.owner.options, settings
+                )
+                if enabled and settings.get(CONF_EXPECTS_WATER_FLOW, True)
+                else ()
+            )
+            return {**settings, CONF_LINKED_FLOW_SENSOR_ENTITIES: flow}
+        return settings
 
     def context_entities(self) -> tuple[str, ...]:
         return tuple(
@@ -269,11 +312,24 @@ class WatchRuntime:
 
     def settings_changed(self, key: str) -> None:
         tracker = self.trackers.get(key)
-        if tracker:
-            identity = _identity(tracker.config, self._settings(key), self.zone)
-            if self._identities[key] != identity:
-                self._identities[key] = identity
-                self.reset(key)
+        if tracker is None or not supports_watch(tracker.config):
+            config = next(
+                (c for c in self.owner.circuit_configs if c.circuit_id == key), None
+            )
+            if not config or not is_shared_furnace(config, self._advanced(key)):
+                self.discard(key)
+                return
+            if tracker is None:
+                self.trackers[key] = StageTracker(config)
+                self._identities[key] = _identity(
+                    config, self._settings(key), self.zone
+                )
+                self._dirty = True
+                return
+        identity = _identity(tracker.config, self._settings(key), self.zone)
+        if self._identities[key] != identity:
+            self._identities[key] = identity
+            self.reset(key)
 
     def discard(self, key: str) -> None:
         if self.trackers.pop(key, None):
@@ -306,13 +362,24 @@ class WatchRuntime:
         hass = self.owner.hass
         auxiliary = read_watch_electrical(hass, settings, stamp) if stamp else {}
         context = read_watch_context(hass, settings, sample.timestamp)
+        context.update(activity_context(hass, settings, sample.timestamp, config))
         self._dirty |= tracker.observe(
             sample, context, self.zone, maintenance=False, auxiliary=auxiliary
         )
 
+    def operating_match(self, key: str, sample: NormalizedCircuitSample) -> str | None:
+        tracker = self.trackers.get(key)
+        if (
+            tracker is None
+            or self._paused(key)
+            or not self._advanced(key).get("watch_learning_enabled", True)
+        ):
+            return None
+        return tracker.operating_match(sample)
+
     def detail(self, key: str) -> dict | None:
         tracker = self.trackers.get(key)
-        if tracker is None:
+        if tracker is None or not supports_watch(tracker.config):
             return None
         detail = tracker.payload()
         detail["paused"] = self._paused(key)
@@ -331,7 +398,7 @@ class WatchRuntime:
             detail.update(status="learning", metrics=[], comparisons=[])
             detail.pop("stage_change", None)
         # Electrical evidence on a pump CT can include lighting and other loads.
-        if tracker.config.appliance_profile in PUMPS:
+        if tracker.config.appliance_profile in WATER_PUMP_PROFILES:
             detail["scope"] = "circuit"
             if detail["status"] == "possible_issue" and not (
                 {"pressure_kpa", "wh_per_l"} & set(detail.get("corroboration", []))
@@ -352,6 +419,7 @@ class WatchRuntime:
                 "covered_s": round(t.today.get("covered_s", 0)),
             }
             for key, t in self.trackers.items()
+            if supports_watch(t.config)
         ]
 
     def reset(self, key: str) -> None:

@@ -10,10 +10,12 @@ from custom_components.circuitsetup_energy_analyzer.appliance_watch import (
     StageTracker,
     evaluate_watch,
 )
+from custom_components.circuitsetup_energy_analyzer.events import CircuitEventDetector
 from custom_components.circuitsetup_energy_analyzer.models import (
     ApplianceProfile,
     CircuitConfig,
     CircuitMode,
+    EventType,
     SensorRole,
 )
 from custom_components.circuitsetup_energy_analyzer.normalize import (
@@ -47,6 +49,94 @@ def reading(n, power=90, var=-16, va=155, current=1.26, pf=0.58, *, age=0, at=ST
 
 def feed(tracker, sample, context=None):
     tracker.observe(sample, context or {}, "UTC", maintenance=False)
+
+
+@pytest.mark.parametrize(
+    "profile", [ApplianceProfile.DRYER, ApplianceProfile.EV_CHARGER]
+)
+def test_learned_status_resolves_only_ambiguous_watts_after_dwell(profile):
+    tracker = StageTracker(replace(FRIDGE, appliance_profile=profile))
+    for day in range(2):
+        for n in range(12):
+            feed(tracker, reading(day * 8640 + n), {"activity": 1})
+        for n in range(12, 24):
+            feed(tracker, reading(day * 8640 + n, 35, va=60), {"activity": 0})
+    feed(tracker, reading(17280, 1))
+    tracker.result = tracker.evaluate({})
+    detector = CircuitEventDetector(
+        appliance_profile=profile,
+        on_threshold_w=120,
+        off_threshold_w=15,
+        on_dwell_seconds=10,
+        off_dwell_seconds=10,
+    )
+
+    def process(n, power, va=155):
+        sample = reading(17280 + n, power, va=va)
+        return detector.process(
+            replace(sample, operating_match=tracker.operating_match(sample))
+        )
+
+    assert not process(0, 1)
+    assert not process(1, 90)
+    assert process(2, 90)[0].event_type == EventType.START
+    assert not process(3, 35, 60)
+    assert process(4, 35, 60)[0].event_type == EventType.STOP
+    # New conflicting evidence on a later day cancels the learned start.
+    for n in range(1, 13):
+        feed(tracker, reading(17280 + n), {"activity": 0})
+    feed(tracker, reading(25920))
+    tracker.result = tracker.evaluate({})
+    assert tracker.operating_match(reading(25921)) is None
+
+
+@pytest.mark.parametrize("constant_flow", [True, False])
+def test_dishwasher_needs_more_flow_than_standby_and_bounds_low_power_wait(
+    constant_flow,
+):
+    tracker = StageTracker(
+        replace(FRIDGE, appliance_profile=ApplianceProfile.DISHWASHER)
+    )
+    for day in range(2):
+        for n in range(366):
+            feed(
+                tracker, reading(day * 8640 + n, 1), {"flow_lpm": float(constant_flow)}
+            )
+        for n in range(366, 378):
+            feed(tracker, reading(day * 8640 + n, 35, va=60), {"flow_lpm": 2})
+    feed(tracker, reading(17280, 1))
+    tracker.result = tracker.evaluate({})
+    detector = CircuitEventDetector(
+        appliance_profile=ApplianceProfile.DISHWASHER,
+        on_threshold_w=15,
+        off_threshold_w=10,
+        on_dwell_seconds=10,
+        off_dwell_seconds=10,
+        merge_gap_seconds=60,
+    )
+
+    def process(n, power):
+        sample = reading(17280 + n, power, va=60)
+        return detector.process(
+            replace(sample, operating_match=tracker.operating_match(sample))
+        )
+
+    assert not process(0, 1)
+    assert not process(1, 6)
+    assert not process(2, 6)
+    assert not process(3, 35)
+    assert process(4, 35)[0].event_type == EventType.START
+    assert not process(5, 6)
+    if constant_flow:
+        assert process(6, 6)[0].event_type == EventType.STOP
+        return
+    for n in range(6, 11):
+        assert not process(n, 6)
+    assert process(11, 6)[0].event_type == EventType.STOP
+    assert not process(12, 35)
+    assert process(13, 35)[0].event_type == EventType.START
+    assert not process(14, 1)
+    assert process(15, 1)[0].event_type == EventType.STOP
 
 
 def test_same_watts_different_signatures_recur_and_remain_separate():

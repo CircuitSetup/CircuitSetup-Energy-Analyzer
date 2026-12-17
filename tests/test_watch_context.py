@@ -70,6 +70,264 @@ def test_unmapped_entities_are_never_inferred():
     assert watch_context.read_watch_context(hass, {}, NOW) == {}
 
 
+def test_appliance_labels_abstain_on_stale_conflicting_and_self_references():
+    from custom_components.circuitsetup_energy_analyzer.models import (
+        ApplianceProfile,
+        CircuitConfig,
+        CircuitMode,
+        SensorRef,
+        SensorRole,
+    )
+
+    config = CircuitConfig(
+        "ev",
+        "Charger",
+        ApplianceProfile.EV_CHARGER,
+        CircuitMode.SINGLE_PHASE,
+        sensors=(SensorRef("sensor.ct", SensorRole.REAL_POWER),),
+    )
+    states = {
+        "sensor.ct": reading(7000, "W"),
+        "sensor.power": reading(3.6, "kW"),
+        "sensor.car": reading("Charging"),
+    }
+    hass = SimpleNamespace(states=states)
+    settings = {"watch_charging_power_entity": "sensor.ct"}
+
+    def label():
+        return watch_context.activity_context(hass, settings, NOW, config)
+
+    assert label() == {}
+    settings["watch_charging_power_entity"] = "sensor.power"
+    assert label() == {"activity": 1}
+    settings["watch_status_entity"] = "sensor.car"
+    states["sensor.car"] = reading("done")
+    assert label() == {}
+    states["sensor.power"] = reading(35, "kWh")
+    assert label() == {"activity": 0}
+    states["sensor.car"] = reading("Charging", age=601)
+    assert label() == {}
+    states["sensor.car"] = reading("unavailable")
+    assert label() == {}
+
+
+def test_appliance_operating_sensors_in_advanced_options():
+    from custom_components.circuitsetup_energy_analyzer.config_flow import (
+        SetupValidationError,
+        _advanced_settings_from_input,
+        _watch_context_fields,
+    )
+
+    for profile in (
+        "dryer",
+        "dishwasher",
+        "washer",
+        "ev_charger",
+        "well_pump",
+        "hvac_compressor",
+    ):
+        fields = {
+            marker.schema for marker in _watch_context_fields({}, {"profile": profile})
+        }
+        assert {
+            "watch_status_entity",
+            "watch_running_states",
+            "watch_idle_states",
+            "watch_learning_enabled",
+        } <= fields
+        assert ("watch_charging_power_entity" in fields) == (profile == "ev_charger")
+        assert ("watch_pressure_recovery_kpa" in fields) == (profile == "well_pump")
+    for entity in (
+        "binary_sensor.running",
+        "sensor.operation",
+        "switch.motor",
+        "input_select.cycle",
+        "input_boolean.running",
+    ):
+        data = {"watch_status_entity": entity}
+        assert _advanced_settings_from_input(data)["watch_status_entity"] == entity
+    with pytest.raises(SetupValidationError):
+        _advanced_settings_from_input({"watch_status_entity": "light.dryer"})
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"watch_running_states": ["Wash mode"], "watch_idle_states": ["wash_mode"]},
+        {"watch_running_states": ["UNAVAILABLE"]},
+        {"watch_idle_states": "off"},
+        {"watch_pressure_recovery_kpa": 0},
+        {"watch_pressure_recovery_kpa": float("inf")},
+    ],
+)
+def test_invalid_supporting_sensor_settings(settings):
+    from custom_components.circuitsetup_energy_analyzer.config_flow import (
+        SetupValidationError,
+        _advanced_settings_from_input,
+    )
+
+    with pytest.raises(SetupValidationError):
+        _advanced_settings_from_input(settings)
+
+
+@pytest.mark.parametrize("profile", sorted(watch_context.WATCH_STATUS_PROFILES))
+def test_custom_equipment_codes_and_change_only_helpers(profile):
+    from custom_components.circuitsetup_energy_analyzer.config_flow import (
+        _advanced_settings_from_input,
+    )
+    from custom_components.circuitsetup_energy_analyzer.models import (
+        CircuitConfig,
+        CircuitMode,
+    )
+
+    entity = "input_select.status"
+    hass = SimpleNamespace(states={})
+    config = CircuitConfig("meter", "Test", profile, CircuitMode.SINGLE_PHASE)
+    settings = _advanced_settings_from_input(
+        {
+            "watch_status_entity": entity,
+            "watch_running_states": ["Motor ON", "02"],
+            "watch_idle_states": ["99", "Stopped"],
+        }
+    )
+
+    def label(value):
+        hass.states[entity] = reading(value, age=5400)
+        return watch_context.activity_context(hass, settings, NOW, config)
+
+    assert label("motor_on") == label("02") == {"activity": 1}
+    assert label("99") == label("Stopped") == {"activity": 0}
+    assert label("running") == label("unavailable") == {}
+    settings["watch_learning_enabled"] = False
+    assert label("02") == {}
+
+
+def test_discrete_freshness_rejects_future_restored_and_expired_measurements():
+    state = reading("on", age=3600)
+    hass = SimpleNamespace(states={"binary_sensor.contact": state})
+    assert watch_context.fresh_state(hass, "binary_sensor.contact", NOW) is None
+    assert (
+        watch_context.fresh_state(
+            hass, "binary_sensor.contact", NOW, equipment_status=True
+        )
+        is state
+    )
+    state.attributes["restored"] = True
+    assert (
+        watch_context.fresh_state(
+            hass, "binary_sensor.contact", NOW, equipment_status=True
+        )
+        is None
+    )
+    state.attributes.clear()
+    state.last_reported = NOW + timedelta(seconds=1)
+    assert (
+        watch_context.fresh_state(
+            hass, "binary_sensor.contact", NOW, equipment_status=True
+        )
+        is None
+    )
+    hass.states["sensor.power"] = reading(300, "W", age=3600)
+    assert watch_context.fresh_state(hass, "sensor.power", NOW) is None
+
+
+@pytest.mark.parametrize("value", ["on", "off"])
+def test_expired_binary_flow_cannot_label_pump_or_dishwasher(value):
+    from custom_components.circuitsetup_energy_analyzer.managers import (
+        environmental_context,
+    )
+    from custom_components.circuitsetup_energy_analyzer.models import ApplianceProfile
+
+    entity = "binary_sensor.pipe"
+    settings = {
+        "linked_flow_sensor_entities": [entity],
+        "water_flow_correlation_enabled": True,
+    }
+    hass = SimpleNamespace(states={entity: reading(value, age=601)})
+    config = SimpleNamespace(
+        circuit_id="pump", appliance_profile=ApplianceProfile.WELL_PUMP
+    )
+    manager = environmental_context.EnvironmentalContextManager(
+        SimpleNamespace(
+            hass=hass,
+            entry_data={},
+            options={},
+            settings_controller=SimpleNamespace(
+                advanced_settings_for_circuit=lambda _: settings
+            ),
+        )
+    )
+    assert manager.pump_water(config, NOW).flow is None
+    assert watch_context.read_watch_context(hass, settings, NOW) == {}
+    hass.states[entity].last_reported = NOW
+    assert manager.pump_water(config, NOW).flow is (value == "on")
+
+
+def test_multiple_flow_sources_do_not_sum_or_assume_an_unavailable_line_is_dry():
+    states = {"sensor.rate": reading(1, "GPM"), "binary_sensor.branch": reading("off")}
+    hass = SimpleNamespace(states=states)
+    settings = {"linked_flow_sensor_entities": ["sensor.rate"]}
+    assert watch_context.read_watch_context(hass, settings, NOW)[
+        "flow_lpm"
+    ] == pytest.approx(3.78541, abs=0.00001)
+    settings["linked_flow_sensor_entities"].append("binary_sensor.branch")
+    assert watch_context.read_watch_context(hass, settings, NOW) == {"flow_active": 1}
+    states["sensor.rate"] = reading(0, "lpm")
+    assert watch_context.read_watch_context(hass, settings, NOW) == {"flow_active": 0}
+    states["sensor.rate"] = reading(27, "gal")
+    assert watch_context.read_watch_context(hass, settings, NOW) == {}
+    states["binary_sensor.branch"] = reading("on")
+    assert watch_context.read_watch_context(hass, settings, NOW) == {"flow_active": 1}
+
+
+async def test_supporting_settings_round_trip_custom_states_and_reset_together():
+    from custom_components.circuitsetup_energy_analyzer.config_flow import (
+        CircuitSetupEnergyAnalyzerOptionsFlow,
+        _watch_context_fields,
+    )
+
+    entry = SimpleNamespace(
+        data={
+            "circuits": [
+                {
+                    "circuit_id": "pump",
+                    "name": "Pump",
+                    "mode": "single_phase",
+                    "appliance_profile": "well_pump",
+                    "sensors": [],
+                }
+            ]
+        },
+        options={},
+    )
+
+    async def save(submitted):
+        flow = CircuitSetupEnergyAnalyzerOptionsFlow(entry)
+        await flow.async_step_select_advanced_circuit({"circuit_id": "pump"})
+        result = await flow.async_step_advanced_settings(submitted)
+        assert result["type"] == "create_entry"
+        entry.options = result["data"]
+        return entry.options["advanced_settings"]["pump"]
+
+    fields = {
+        m.schema: selector
+        for m, selector in _watch_context_fields({}, {"profile": "well_pump"}).items()
+    }
+    settings = {
+        "watch_status_entity": "input_select.booster",
+        "watch_running_states": ["02", "high_speed"],
+        "watch_idle_states": ["01"],
+        "watch_pressure_recovery_kpa": 22.5,
+        "watch_learning_enabled": False,
+    }
+    assert fields["watch_running_states"](["02", "high_speed"]) == ["02", "high_speed"]
+    saved = await save({"watch_settings": settings})
+    assert settings.items() <= saved.items()
+    assert settings.items() <= (await save({"preset": "quiet"})).items()
+    cleared = await save({"watch_settings": {"reset_watch_settings_to_defaults": True}})
+    assert not set(cleared).intersection(settings)
+
+
 def test_watch_mappings_validate_and_appear_only_for_relevant_profiles():
     from custom_components.circuitsetup_energy_analyzer.config_flow import (
         SetupValidationError,

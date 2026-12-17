@@ -342,7 +342,7 @@ def test_shared_furnace_uses_only_sustained_power_during_its_heat_call() -> None
         CONF_LINKED_THERMOSTAT_ENTITIES: [thermostat]
     }
 
-    def tick(seconds, action, watts, *, measured_at=None, temperature=68.0):
+    def tick(seconds, action, watts, *, measured_at=None, temperature=68.0, match=None):
         when = context.now + timedelta(seconds=seconds)
         stamp = (
             context.now + timedelta(seconds=measured_at)
@@ -353,6 +353,7 @@ def test_shared_furnace_uses_only_sustained_power_during_its_heat_call() -> None
             timestamp=when,
             circuit_id="furnace",
             real_power=watts,
+            operating_match=match,
             source_updated_at_by_role=((SensorRole.REAL_POWER, stamp),),
         )
         result = processor.process(
@@ -373,6 +374,18 @@ def test_shared_furnace_uses_only_sustained_power_during_its_heat_call() -> None
         )
         return context.state.hvac_current_episode_by_stream.get(stream)
 
+    # Historical labels cannot bypass a user threshold or the standby floor.
+    overrides = context.store_data.operating_detection_settings_by_circuit
+    overrides["furnace"] = {"operating_on_threshold_w": 100}
+    for seconds in (-300, -270, -240):
+        assert not tick(seconds, "heating", 55, match="active")
+    overrides.pop("furnace")
+    for seconds in (-210, -180, -150):
+        assert not tick(seconds, "heating", 8, match="active")
+    # Even a fresh heat call may overlap a learned circulation-only stage.
+    for seconds in (-90, -60, -30):
+        assert not tick(seconds, "heating", 95, match="idle")
+
     # A pump pulse or circulation on a thermostat set to heat is insufficient.
     for seconds, action, watts in (
         (0, "idle", 200),
@@ -388,9 +401,9 @@ def test_shared_furnace_uses_only_sustained_power_during_its_heat_call() -> None
     assert not tick(230, "heating", 8)
 
     # Two loads on the same CT still produce just one furnace response.
-    assert not tick(250, "heating", 208)
-    assert not tick(280, "heating", 207)
-    episode = tick(310, "heating", 208)
+    assert not tick(250, "heating", 55, match="active")
+    assert not tick(280, "heating", 55, match="active")
+    episode = tick(310, "heating", 55, match="active")
     assert episode and episode["participant_signature"] == ["furnace"]
     assert episode["attribution"] == "gas_furnace_proxy"
     tick(340, "heating", 410)

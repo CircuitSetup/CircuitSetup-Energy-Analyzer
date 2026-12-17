@@ -7,6 +7,7 @@ from typing import Any
 
 from ..const import (
     CONF_ADVANCED_SETTINGS,
+    CONF_BLOWER_REPRESENTS_GAS_HEAT,
     CONF_OUTDOOR_TEMPERATURE_ENTITY,
     CONF_THERMOSTAT_ENTITIES,
     CONF_THERMOSTAT_TEMPERATURE_SENSOR_ENTITIES,
@@ -19,19 +20,11 @@ from ..context_sources import (
 from ..hvac_efficiency import ThermostatObservation
 from ..models import ApplianceProfile
 from ..processors import ProcessingContext
+from ..profiles import HVAC_THERMOSTAT_PROFILES
+from ..watch_context import equipment_running, flow_measurement
 
 _DEGREE_F = "\N{DEGREE SIGN}F"
 _DEGREE_C = "\N{DEGREE SIGN}C"
-_HVAC_THERMOSTAT_PROFILES = frozenset(
-    {
-        ApplianceProfile.HVAC,
-        ApplianceProfile.HVAC_COMPRESSOR,
-        ApplianceProfile.HEAT_PUMP,
-        ApplianceProfile.MINI_SPLIT,
-        ApplianceProfile.HVAC_BLOWER,
-        ApplianceProfile.ELECTRIC_HEAT,
-    }
-)
 
 
 class ProcessingContextBuilder:
@@ -64,12 +57,12 @@ class ProcessingContextBuilder:
             known_load_circuit_ids=coordinator.circuit_registry.known_load_circuit_ids,
             sensitivity=coordinator.settings_controller.default_sensitivity,
             time_zone=self.time_zone(),
-            thermostat_observations=self.thermostat_observations(),
+            thermostat_observations=self.thermostat_observations(now),
             contextual_samples_cache=self._contextual_samples_cache,
         )
 
     def thermostat_observations(
-        self,
+        self, now: datetime | None = None,
     ) -> Mapping[str, ThermostatObservation]:
         """Snapshot only configured thermostat and temperature entities."""
         coordinator = self._coordinator
@@ -119,23 +112,34 @@ class ProcessingContextBuilder:
         for config in getattr(coordinator, "circuit_configs", ()):
             if (
                 getattr(config, "appliance_profile", None)
-                not in _HVAC_THERMOSTAT_PROFILES
+                not in HVAC_THERMOSTAT_PROFILES
             ):
                 continue
             circuit_id = str(getattr(config, "circuit_id", "") or "")
             advanced = settings_by_circuit.get(circuit_id, {})
             if not isinstance(advanced, Mapping):
                 advanced = {}
-            for thermostat_id, temperature_id in thermostat_mappings_for_settings(
-                entry_data,
-                options,
-                advanced,
-            ).items():
+            mappings = thermostat_mappings_for_settings(entry_data, options, advanced)
+            # A circuit-wide contact cannot tell which of several zones called.
+            fallback = None
+            if len(mappings) == 1 and now and advanced.get("watch_status_entity"):
+                running = equipment_running(coordinator.hass, advanced, now, config)
+                if running is not None:
+                    profile = config.appliance_profile
+                    if profile == ApplianceProfile.HVAC_COMPRESSOR:
+                        fallback = "cooling" if running else "idle"
+                    elif profile == ApplianceProfile.ELECTRIC_HEAT or (
+                        profile == ApplianceProfile.HVAC_BLOWER
+                        and advanced.get(CONF_BLOWER_REPRESENTS_GAS_HEAT)
+                    ):
+                        fallback = "heating" if running else "idle"
+            for thermostat_id, temperature_id in mappings.items():
                 observations[f"{circuit_id}|{thermostat_id}"] = (
                     self._thermostat_observation(
                         thermostat_id,
                         temperature_id,
                         state_for=state_for,
+                        equipment_action=fallback,
                     )
                 )
         return MappingProxyType(observations)
@@ -146,6 +150,7 @@ class ProcessingContextBuilder:
         temperature_entity_id: str | None,
         *,
         state_for: Any,
+        equipment_action: str | None = None,
     ) -> ThermostatObservation:
         raw_state = state_for(thermostat_entity_id)
         attributes = getattr(raw_state, "attributes", {})
@@ -175,6 +180,9 @@ class ProcessingContextBuilder:
         capabilities: set[str] = set()
         if current is not None:
             capabilities.add("current_temperature")
+        if available and action is None and equipment_action:
+            action = equipment_action
+            capabilities.add("equipment_status")
         if action is not None:
             capabilities.add("hvac_action")
 
@@ -303,13 +311,9 @@ class ProcessingContextBuilder:
 
     def flow_entity_active(self, entity_id: str | None) -> bool | None:
         """Return active state for binary or numeric flow entities."""
-        active = self.binary_entity_active(entity_id)
-        if active is not None:
-            return active
-        value = self.numeric_entity_value(entity_id)
-        if value is None:
+        if not entity_id:
             return None
-        return value > 0.0
+        return flow_measurement(self.raw_state_for_entity(entity_id))[0]
 
     def flow_entity_active_minutes(self, entity_id: str, now: datetime) -> float:
         """Return how long an active flow entity has been active."""

@@ -38,16 +38,17 @@ from ..models import (
     ApplianceProfile,
     CircuitConfig,
     CircuitMode,
-    PowerFlowMode,
     SensorRole,
 )
 from ..normalize import NormalizedCircuitSample
 from ..operating_detection import (
+    DEFAULT_BLOWER_OFF_THRESHOLD_W,
     DEFAULT_BLOWER_ON_THRESHOLD_W,
+    OPERATING_OFF_THRESHOLD_W,
     OPERATING_ON_THRESHOLD_W,
     operating_state_is_running,
 )
-from ..profiles import supports_direct_appliance_analysis
+from ..profiles import is_shared_furnace, supports_direct_appliance_analysis
 from .base import FeatureResult, ProcessingContext, StateUpdate
 
 _COOLING_DRIVER_PROFILES = frozenset(
@@ -130,12 +131,7 @@ class HvacEfficiencyProcessor:
         shared_samples = {}
         for config, sample in samples:
             settings = advanced_by_circuit.get(config.circuit_id, {})
-            if (
-                config.appliance_profile == ApplianceProfile.HVAC_BLOWER
-                and config.mode == CircuitMode.MIXED
-                and config.power_flow == PowerFlowMode.LOAD
-                and settings.get(CONF_BLOWER_REPRESENTS_GAS_HEAT)
-            ):
+            if is_shared_furnace(config, settings):
                 shared_samples[config.circuit_id] = sample
                 configs[config.circuit_id] = config
         previous_shared_runs, self._shared_runs = self._shared_runs, {}
@@ -416,10 +412,15 @@ def _advance_shared_furnace(
         config.circuit_id, {}
     )
     raw_threshold = settings.get(OPERATING_ON_THRESHOLD_W)
-    threshold = (
-        float(raw_threshold)
-        if _finite_correlation_number(raw_threshold) and float(raw_threshold) > 0
-        else DEFAULT_BLOWER_ON_THRESHOLD_W
+    override = _finite_correlation_number(raw_threshold) and float(raw_threshold) > 0
+    threshold = float(raw_threshold) if override else DEFAULT_BLOWER_ON_THRESHOLD_W
+    # A confirmed lower blower speed can resolve the default hysteresis band.
+    # An explicit start threshold on a shared meter remains a hard minimum.
+    floor = settings.get(OPERATING_OFF_THRESHOLD_W)
+    floor = (
+        float(floor)
+        if _finite_correlation_number(floor) and float(floor) >= 0
+        else DEFAULT_BLOWER_OFF_THRESHOLD_W
     )
     stamp = dict(sample.source_updated_at_by_role).get(SensorRole.REAL_POWER)
     run = None
@@ -428,7 +429,15 @@ def _advance_shared_furnace(
         observation.action == "heating"
         and sample.real_power is not None
         and math.isfinite(sample.real_power)
-        and sample.real_power >= threshold
+        and (
+            sample.real_power >= threshold
+            or (
+                not override
+                and sample.operating_match == "active"
+                and sample.real_power > floor
+            )
+        )
+        and sample.operating_match != "idle"
         and stamp is not None
         and timedelta(0) <= context.now - stamp <= _SHARED_FURNACE_MAX_GAP
     ):

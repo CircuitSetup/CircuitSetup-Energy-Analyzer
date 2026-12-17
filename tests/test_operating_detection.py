@@ -184,11 +184,16 @@ def test_water_supported_pump_pattern_remains_electrical_when_flow_stops(source)
 
     detector = machine()
     detector.process(_sample(0, 0))
+    mapping = PumpWater(
+        flow_entity="binary_sensor.pipe" if source != "pressure" else "",
+        pressure_entity="sensor.line" if source != "flow" else "",
+    )
     stops = []
     for start in (10, 150):
         for second in range(start, start + 100, 10):
             on = second < start + 70
-            water = PumpWater(
+            water = replace(
+                mapping,
                 flow=on if source != "pressure" else None,
                 pressure_kpa=(360 if on else 395) if source != "flow" else None,
             )
@@ -202,11 +207,76 @@ def test_water_supported_pump_pattern_remains_electrical_when_flow_stops(source)
     for event in stops:
         restored.pump.learn(event)
     # Water alone cannot start the pump or veto a genuine dry run.
-    assert feed(restored, 270, False, PumpWater(flow=True)).snapshot.state == "off"
+    assert (
+        feed(restored, 270, False, replace(mapping, flow=True)).snapshot.state == "off"
+    )
     for second in range(280, 1000, 10):
-        result = feed(restored, second, True, PumpWater(flow=False))
+        result = feed(restored, second, True, replace(mapping, flow=False))
     assert result.snapshot.state == "running"
     assert result.snapshot.pump_evidence == "water_pattern"
+
+    # Stored water labels from other sensors cannot suppress a new start.
+    for updated in (
+        PumpWater(),
+        replace(mapping, flow_entity="binary_sensor.replacement"),
+        replace(mapping, pressure_entity="sensor.replacement"),
+        replace(mapping, learning_enabled=False),
+    ):
+        changed = machine()
+        for event in stops:
+            changed.pump.learn(event)
+        for second in (280, 290, 300):
+            snapshot = feed(changed, second, False, updated).snapshot
+        assert snapshot.state == "running"
+        assert snapshot.pump_evidence != "water_pattern"
+
+
+def test_pump_recovery_uses_prior_eligible_stops_from_same_sensor_after_restart():
+    from custom_components.circuitsetup_energy_analyzer.operating_detection import (
+        PumpWater,
+    )
+
+    def run(history, rise=8, entity="sensor.line", enabled=True, flow=False):
+        machine = _machine(appliance_profile=ApplianceProfile.WATER_PUMP)
+        for event in history:
+            machine.pump.learn(event)
+        machine.process(_sample(0, 0))
+        for second in range(10, 110, 10):
+            active = second < 80
+            result = machine.process(
+                _sample(second, 410 if active else 0),
+                pump_water=PumpWater(
+                    pressure_kpa=300 if active else 300 + rise,
+                    flow=active if flow else None,
+                    pressure_entity=entity,
+                    recovery_kpa=12,
+                    learning_enabled=enabled,
+                ),
+            )
+        return next(e for e in result.events if e.event_type is EventType.STOP)
+
+    history = []
+    for rise in (7, 9, 8, 8, 8):
+        event = run(history, rise)
+        assert event.features["pump_pressure_threshold_kpa"] == 12
+        assert "pump_water_support" not in event.features
+        history.append(event)
+    learned = run(history)
+    assert learned.features["pump_pressure_threshold_kpa"] == 4
+    assert learned.features["pump_water_support"] == "pressure"
+    assert (
+        run(history, entity="sensor.other").features["pump_pressure_threshold_kpa"]
+        == 12
+    )
+    assert "pump_pressure_rise_kpa" not in run(history, enabled=False).features
+    excluded = replace(event, features={**event.features, "baseline_eligible": False})
+    assert "pump_water_support" not in run([*history[:4], excluded]).features
+    # A variable series falls back. Five independently confirmed stops can
+    # distinguish a second device on the same circuit from a pump.
+    noisy = [run([], rise) for rise in (-40, 1, 8, 15, 50)]
+    assert run(noisy).features["pump_pressure_threshold_kpa"] == 12
+    paired = [run([], 18, flow=True) for _ in range(5)]
+    assert run(history + paired + [event]).features["pump_pressure_threshold_kpa"] == 9
 
 
 @pytest.mark.parametrize("flow_ends,pressure_recovers", [(40, 40), (120, 80)])
@@ -229,6 +299,7 @@ def test_pump_stop_rejects_unrelated_water_changes_despite_old_match(
                     "pump_running_w": 177,
                     "pump_running_pf": 0.5,
                     "pump_water_support": "flow",
+                    "pump_water_source": PumpWater().source_key,
                 },
             )
         )

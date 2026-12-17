@@ -783,6 +783,8 @@ def activity_summary_attributes(state: Any, circuit_id: str) -> dict[str, Any]:
     if isinstance(operating_snapshot, dict):
         if operating_snapshot.get("pump_evidence"):
             attributes["pump_evidence"] = operating_snapshot["pump_evidence"]
+        if operating_snapshot.get("operating_match"):
+            attributes["operating_match"] = operating_snapshot["operating_match"]
         attributes["operating_state"] = operating_snapshot.get("state", "unknown")
         attributes["operating_stable_state"] = operating_snapshot.get(
             "stable_state",
