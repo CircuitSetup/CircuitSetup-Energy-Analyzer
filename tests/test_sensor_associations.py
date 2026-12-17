@@ -231,3 +231,31 @@ def test_interleaved_cycles_do_not_match_a_shared_schedule_by_chance():
         engine.step("mixed", t, 0, 50)
         engine.step("mixed", t + 45, 0, 50)
     assert not engine.results(t + 100)
+
+
+def test_stop_must_follow_its_own_sensor_start():
+    learner = sa.Learner()
+    for i in range(10):
+        t = 1000 + 120 * i
+        learner.signal("switch.relay", t - 1, False)
+        learner.signal("switch.relay", t, True)
+        learner.step("garage", t, 0, 100)
+        learner.step("garage", t + 3, 100, -100)
+    (row,) = learner.results(t + 3)
+    assert row["relationship"] != "sustained"
+    assert not row["assist"]
+
+
+def test_expired_pairs_free_capacity_before_new_events(monkeypatch):
+    monkeypatch.setattr(sa, "MAX_PAIRS", 1)
+    learner = sa.Learner()
+    assert run(learner)
+    for i in range(10):
+        t = 10000 + sa.RETENTION + 900 * i
+        learner.signal("light.new", t, True)
+        learner.step("new", t, 10, 42)
+        learner.signal("light.new", t + 15, False)
+        learner.step("new", t + 15, 52, -42)
+    (row,) = learner.results(t + 15)
+    assert row["entity_id"] == "light.new" and row["matches"] == 10
+    assert len(learner.pairs) == 1

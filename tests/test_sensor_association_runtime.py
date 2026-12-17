@@ -340,3 +340,41 @@ async def test_ignored_sensor_does_not_hide_second_choice(monkeypatch):
     (choice,) = [r for r in runtime.rows("branch") if r["decision"] != "ignore"]
     assert choice["entity_id"] == "switch.backup" and choice["assist"]
     await runtime.async_stop()
+
+
+@pytest.mark.parametrize("timed", [False, True])
+async def test_maintenance_isolates_silent_meter_and_delayed_signals(
+    monkeypatch, timed
+):
+    from custom_components.circuitsetup_energy_analyzer import association_runtime
+
+    owner, now, put = make()
+    runtime = owner.associations
+    monkeypatch.setattr(
+        association_runtime, "async_track_state_change_event", lambda *_: lambda: None
+    )
+    monkeypatch.setattr(owner, "refresh_maintenance_expiry_listener", lambda: None)
+    await runtime.async_start()
+    await owner.async_ingest_source_update()
+    for i in range(6):
+        now[0] = START + timedelta(seconds=10 + i * 500)
+        await owner.async_start_maintenance(
+            "branch", duration="00:00:10" if timed else None
+        )
+        now[0] += timedelta(seconds=5)
+        runtime._enqueue("signal", "switch.pump", now[0].timestamp(), True)
+        now[0] += timedelta(seconds=5)
+        if timed:
+            await owner.evidence_actions.async_expire_maintenance_if_due(now[0])
+        else:
+            await owner.async_end_maintenance("branch")
+        # First fresh report is a baseline. The second rise must not match the
+        # signal from the pause, even through the delayed response window.
+        for watts in (110, 160, 10):
+            now[0] += timedelta(seconds=2)
+            put("sensor.branch", watts, unit_of_measurement="W")
+            await owner.async_ingest_source_update()
+    await runtime.async_drain()
+    assert [r.delta for r in runtime._model.runs["branch"]] == [50] * 6
+    assert not runtime.rows("branch")
+    await runtime.async_stop()

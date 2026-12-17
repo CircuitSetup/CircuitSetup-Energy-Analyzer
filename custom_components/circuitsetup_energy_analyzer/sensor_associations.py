@@ -104,6 +104,8 @@ class Run:
     window: float
     var: float | None
     end: float | None = None
+    since: float = 0
+    until: float | None = None
 
 
 def compatible(a: float, b: float) -> bool:
@@ -121,8 +123,10 @@ def _score(key, entity, events, runs, now):
     times = [t for t, _ in events]
     groups = []
     for run in runs:
-        left = bisect_left(times, run.start - MAX_DELAY)
+        left = bisect_left(times, max(run.since, run.start - MAX_DELAY))
         right = bisect_right(times, run.start + run.window)
+        if run.until is not None:
+            right = min(right, bisect_left(times, run.until))
         for stamp, active in events[left:right]:
             lag = run.start - stamp
             delayed = lag > run.window
@@ -157,12 +161,21 @@ def _score(key, entity, events, runs, now):
         coverage = matched / max(matched, len(similar))
         if min(coverage, precision) < 0.6:
             continue
-        ends = [t for t, on in events if on != active]
         durations = [r.end - r.start for r, _, _ in group if r.end]
-        stops = sum(
-            r.end is not None and any(abs(t + lag - r.end) <= r.window for t in ends)
-            for r, _, _ in group
-        )
+        # Only the transition immediately following this signal can close it.
+        # An earlier OFF or one belonging to another cycle proves nothing.
+        stops = 0
+        for run, signal, _ in group:
+            index = bisect_right(times, signal)
+            if not run.end or index == len(events):
+                continue
+            stop, state = events[index]
+            if (
+                state != active
+                and (run.until is None or stop < run.until)
+                and abs(stop + lag - run.end) <= run.window
+            ):
+                stops += 1
         # An unrelated time window catches periodic coincidences on busy circuits.
         lag_spread = _spread(lags, lag)
         tolerance = min(10, max(1, 2 * lag_spread))
@@ -234,15 +247,29 @@ class Learner:
         self.recent_signals = deque(maxlen=512)
         self.recent_runs = deque(maxlen=512)
         self.pairs = {}
+        self._saturated = False
         self.dirty = set()
         self.evaluations = 0
         self.busy_skipped = 0
 
-    def _pair(self, key, entity):
+    def _pair(self, key, entity, now):
         pair = (key, entity)
         if pair not in self.pairs and len(self.pairs) >= MAX_PAIRS:
+            # No slots can free up until the current batch is scored.
+            if self._saturated:
+                return
             victim = next((p for p, rows in self.pairs.items() if not rows), None)
             if victim is None:
+                victim = next(
+                    (
+                        p
+                        for p, rows in self.pairs.items()
+                        if all(r["evidence"]["start"] < now - RETENTION for r in rows)
+                    ),
+                    None,
+                )
+            if victim is None:
+                self._saturated = True
                 return
             self.pairs.pop(victim)
             self.dirty.discard(victim)
@@ -259,19 +286,19 @@ class Learner:
             if stamp - start > 30:
                 break
             if -MAX_DELAY <= stamp - start <= window:
-                self._pair(key, entity)
+                self._pair(key, entity, stamp)
         self.dirty.update(pair for pair in self.pairs if pair[1] == entity)
 
-    def step(self, key, stamp, before, delta, window=10, var=None):
+    def step(self, key, stamp, before, delta, window=10, var=None, since=0):
         runs = self.runs[key]
         if delta > 0:
-            runs.append(Run(stamp, before, delta, window, var))
+            runs.append(Run(stamp, before, delta, window, var, since=since))
             self.recent_runs.append((stamp, key, window))
             for signal, entity in reversed(self.recent_signals):
                 if stamp - signal > MAX_DELAY:
                     break
-                if signal - stamp <= window:
-                    self._pair(key, entity)
+                if signal >= since and signal - stamp <= window:
+                    self._pair(key, entity, stamp)
         else:
             for run in reversed(runs):
                 if (
@@ -283,11 +310,13 @@ class Learner:
                     break
         self.dirty.update(pair for pair in self.pairs if pair[0] == key)
 
-    def gap(self, key):
+    def gap(self, key, until=None):
         # Do not pair a stop across an outage.
         for run in self.runs[key]:
             if run.end is None:
                 run.end = 0
+            if until is not None and run.until is None:
+                run.until = until
         self.recent_runs = deque(
             (r for r in self.recent_runs if r[1] != key), maxlen=512
         )
@@ -316,6 +345,7 @@ class Learner:
             self.pairs[key, entity] = _score(key, entity, events, runs, now)
             self.evaluations += 1
         self.dirty.clear()
+        self._saturated = False
         return [
             r
             for group in self.pairs.values()
@@ -406,5 +436,5 @@ class Learner:
                     run = Run(*values)
                     if now - RETENTION <= run.start <= now and run.delta > 0:
                         self.runs[key].append(run)
-                self.gap(key)
-            self._pair(key, entity)
+                self.gap(key, now)
+            self._pair(key, entity, now)

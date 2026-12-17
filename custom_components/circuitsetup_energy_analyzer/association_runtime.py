@@ -63,6 +63,7 @@ class AssociationRuntime:
         self.subscribed = frozenset()
         self.skipped = self.dropped = self.revision = 0
         self._previous = {}
+        self._after = {}
         self._noise = {}
         self._pending = deque(maxlen=QUEUE_LIMIT)
         self._model = Learner()
@@ -105,6 +106,7 @@ class AssociationRuntime:
                         if data["identity"].get(key) == identity
                     }
                     now = self.owner.current_time().timestamp()
+                    self._after.update(dict.fromkeys(valid, now))
                     await self.owner.pipeline.async_run(
                         self._model.restore,
                         data,
@@ -158,6 +160,14 @@ class AssociationRuntime:
         if abs(self.owner.current_time() - stamp) <= timedelta(seconds=30):
             self._enqueue("signal", entity, stamp.timestamp(), active)
 
+    def maintenance_boundary(self, key, now):
+        """Keep transitions on this circuit on their own side of a pause."""
+        if key in self.configs:
+            self._previous.pop(key, None)
+            self._after[key] = now.timestamp()
+            if self.subscribed:
+                self._enqueue("gap", key, self._after[key])
+
     def observe(self, config, sample):
         key = config.circuit_id
         if not self.subscribed or key not in self.configs:
@@ -176,7 +186,8 @@ class AssociationRuntime:
                 self._enqueue("gap", key)
             return
         when = stamp.timestamp()
-        if previous and previous[0] >= when:
+        since = self._after.get(key, 0)
+        if when < since or (previous and previous[0] >= when):
             return
         self._previous[key] = (when, watts, sample.reactive_power)
         if not previous:
@@ -203,7 +214,7 @@ class AssociationRuntime:
             if previous_var is not None and sample.reactive_power is not None:
                 var = sample.reactive_power - previous_var
             self._enqueue(
-                "step", key, when, before, delta, min(30, max(10, cadence)), var
+                "step", key, when, before, delta, min(30, max(10, cadence)), var, since
             )
 
     def _enqueue(self, *event):

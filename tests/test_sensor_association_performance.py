@@ -48,3 +48,28 @@ async def test_dense_noise_avoids_replaying_ambiguous_pairs():
     assert result["callbacks"] > 30
     assert result["busy_skipped"] > 0
     assert result["dropped"] == 0
+
+
+def test_saturated_learner_does_not_rescan_every_pair_during_burst():
+    from custom_components.circuitsetup_energy_analyzer import sensor_associations as sa
+
+    class CountScans(dict):
+        scans = 0
+
+        def items(self):
+            self.scans += 1
+            return super().items()
+
+    learner = sa.Learner()
+    learner.pairs = CountScans(
+        {("other", str(i)): [{"evidence": {"start": 1}}] for i in range(sa.MAX_PAIRS)}
+    )
+    for i in range(100):
+        learner.signal(f"switch.{i}", 100, True)
+    for i in range(48):
+        learner.step(str(i), 101, 5, 10)
+    assert learner.pairs.scans <= 2
+    assert len(learner.candidates(101)) == sa.MAX_PAIRS
+    learner.signal("switch.new", sa.RETENTION + 110, True)
+    learner.step("new", sa.RETENTION + 111, 0, 40)
+    assert ("new", "switch.new") in learner.pairs
