@@ -113,7 +113,9 @@ def watch_context_entities(settings: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(entities))
 
 
-def fresh_state(hass: Any, entity: str, now: datetime) -> Any:
+def fresh_state(
+    hass: Any, entity: str, now: datetime, *, equipment_status: bool = False
+) -> Any:
     state = hass.states.get(entity)
     attrs = getattr(state, "attributes", {})
     if (
@@ -136,8 +138,10 @@ def fresh_state(hass: Any, entity: str, now: datetime) -> Any:
     try:
         # Change-only entities may legitimately stay on for an entire cycle.
         # Keep the age limit for measurements, even if they report a steady value.
-        discrete = entity.partition(".")[0] in _SWITCH_DOMAINS or (
-            attrs.get("device_class") == "enum" or bool(attrs.get("options"))
+        discrete = equipment_status and (
+            entity.partition(".")[0] in _SWITCH_DOMAINS
+            or attrs.get("device_class") == "enum"
+            or bool(attrs.get("options"))
         )
         updated = getattr(state, "last_updated", None) or stamp
         if not updated <= stamp <= now or (not discrete and now - stamp > STALE_AFTER):
@@ -299,7 +303,7 @@ def _independent_state(
         or any(ref.entity_id == entity for ref in config.sensors)
     ):
         return None
-    return fresh_state(hass, entity, now)
+    return fresh_state(hass, entity, now, equipment_status=key == "watch_status_entity")
 
 
 def equipment_running(

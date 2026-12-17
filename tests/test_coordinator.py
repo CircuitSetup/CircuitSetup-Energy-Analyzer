@@ -1235,10 +1235,11 @@ def _completed_learning_events(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cycles", [1, 2])
+@pytest.mark.parametrize("cycles, linked", [(1, True), (2, True), (2, False)])
 async def test_shared_pump_background_survives_restart_and_no_flow_still_warns(
     monkeypatch,
     cycles,
+    linked,
 ):
     from custom_components.circuitsetup_energy_analyzer.coordinator import (
         EnergyAnalyzerCoordinator,
@@ -1270,6 +1271,7 @@ async def test_shared_pump_background_survives_restart_and_no_flow_still_warns(
         CONF_ADVANCED_SETTINGS: {
             "pump": {
                 CONF_WATER_FLOW_CORRELATION_ENABLED: True,
+                CONF_LINKED_FLOW_SENSOR_ENTITIES: ["sensor.flow"] if linked else [],
                 "watch_pressure_entity": "sensor.pressure",
                 CONF_FLOW_MISMATCH_THRESHOLD_MINUTES: 5,
             }
@@ -1350,7 +1352,9 @@ async def test_shared_pump_background_survives_restart_and_no_flow_still_warns(
     assert "incident" not in store.pump_incidents_by_circuit["pump"]
     assert (
         sum(
-            event.features.get("pump_water_support") == "both" for event in store.events
+            event.features.get("pump_water_support")
+            == ("both" if linked else "pressure")
+            for event in store.events
         )
         == cycles
     )

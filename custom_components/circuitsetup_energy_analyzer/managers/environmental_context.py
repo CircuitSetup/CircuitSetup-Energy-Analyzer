@@ -352,10 +352,29 @@ class EnvironmentalContextManager:
             {"watch_pressure_entity": entity},
             now,
         ).get("pressure_kpa")
-        flow, _ = self._pump_flow(config, settings, now)
+        # Household or aggregated flow can inform incidents, but cannot
+        # independently identify a particular pump.
+        linked = strings_from_any(settings.get(CONF_LINKED_FLOW_SENSOR_ENTITIES))
+        flow = None
+        if len(linked) == 1 and settings.get(
+            CONF_WATER_FLOW_CORRELATION_ENABLED, DEFAULT_WATER_FLOW_CORRELATION_ENABLED
+        ):
+            flow, _, _ = flow_readings(coordinator.hass, linked, now)
+        else:
+            linked = ()
+
+        def reported_at(entity_id: str) -> datetime | None:
+            state = coordinator.hass.states.get(entity_id)
+            return getattr(state, "last_reported", None) or getattr(
+                state, "last_updated", None
+            )
+
         return PumpWater(
             flow=flow,
             pressure_kpa=pressure,
+            flow_at=reported_at(linked[0]) if flow is not None else None,
+            pressure_at=reported_at(entity) if pressure is not None else None,
+            flow_entity=linked[0] if linked else "",
             pressure_entity=entity,
             recovery_kpa=settings.get(
                 "watch_pressure_recovery_kpa", DEFAULT_PRESSURE_RECOVERY_KPA

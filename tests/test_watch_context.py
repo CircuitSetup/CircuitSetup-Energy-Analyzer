@@ -205,14 +205,62 @@ def test_custom_equipment_codes_and_change_only_helpers(profile):
 def test_discrete_freshness_rejects_future_restored_and_expired_measurements():
     state = reading("on", age=3600)
     hass = SimpleNamespace(states={"binary_sensor.contact": state})
-    assert watch_context.fresh_state(hass, "binary_sensor.contact", NOW) is state
-    state.attributes["restored"] = True
     assert watch_context.fresh_state(hass, "binary_sensor.contact", NOW) is None
+    assert (
+        watch_context.fresh_state(
+            hass, "binary_sensor.contact", NOW, equipment_status=True
+        )
+        is state
+    )
+    state.attributes["restored"] = True
+    assert (
+        watch_context.fresh_state(
+            hass, "binary_sensor.contact", NOW, equipment_status=True
+        )
+        is None
+    )
     state.attributes.clear()
     state.last_reported = NOW + timedelta(seconds=1)
-    assert watch_context.fresh_state(hass, "binary_sensor.contact", NOW) is None
+    assert (
+        watch_context.fresh_state(
+            hass, "binary_sensor.contact", NOW, equipment_status=True
+        )
+        is None
+    )
     hass.states["sensor.power"] = reading(300, "W", age=3600)
     assert watch_context.fresh_state(hass, "sensor.power", NOW) is None
+
+
+@pytest.mark.parametrize("value", ["on", "off"])
+def test_expired_binary_flow_cannot_label_pump_or_dishwasher(value):
+    from custom_components.circuitsetup_energy_analyzer.managers import (
+        environmental_context,
+    )
+    from custom_components.circuitsetup_energy_analyzer.models import ApplianceProfile
+
+    entity = "binary_sensor.pipe"
+    settings = {
+        "linked_flow_sensor_entities": [entity],
+        "water_flow_correlation_enabled": True,
+    }
+    hass = SimpleNamespace(states={entity: reading(value, age=601)})
+    config = SimpleNamespace(
+        circuit_id="pump", appliance_profile=ApplianceProfile.WELL_PUMP
+    )
+    manager = environmental_context.EnvironmentalContextManager(
+        SimpleNamespace(
+            hass=hass,
+            entry_data={},
+            options={},
+            settings_controller=SimpleNamespace(
+                advanced_settings_for_circuit=lambda _: settings
+            ),
+        )
+    )
+    assert manager.pump_water(config, NOW).flow is None
+    assert watch_context.read_watch_context(hass, settings, NOW) == {}
+    hass.states[entity].last_reported = NOW
+    assert manager.pump_water(config, NOW).flow is (value == "on")
 
 
 def test_multiple_flow_sources_do_not_sum_or_assume_an_unavailable_line_is_dry():
