@@ -1071,6 +1071,35 @@ def test_operating_state_machine_continued_off_preserves_state_since() -> None:
     assert continued.snapshot.last_sample_at == _sample(60, 6.0).timestamp
 
 
+def test_zero_on_dwell_records_a_single_sample_pump_run() -> None:
+    machine = _machine(
+        appliance_profile=ApplianceProfile.SUMP_PUMP,
+        on_dwell_seconds=0,
+        off_dwell_seconds=30,
+    )
+    machine.process(_sample(0, 3, circuit_id="pump"))
+    high = _sample(10, 690, circuit_id="pump")
+    low = _sample(20, 3, circuit_id="pump")
+
+    start = machine.process(high)
+    assert [(e.event_type, e.timestamp) for e in start.events] == [
+        (EventType.START, high.timestamp)
+    ]
+    assert machine.process(high).events == ()
+    assert machine.process(low).events == ()
+    stop = machine.process(_sample(50, 3, circuit_id="pump"))
+    assert [(e.event_type, e.timestamp) for e in stop.events] == [
+        (EventType.STOP, low.timestamp)
+    ]
+
+
+def test_zero_on_dwell_does_not_invent_a_start_when_already_running() -> None:
+    machine = _machine(on_dwell_seconds=0)
+
+    assert machine.process(_sample(0, 100)).events == ()
+    assert machine.process(_sample(10, 100)).events == ()
+
+
 def test_operating_state_machine_cancelled_pending_on_preserves_off_start() -> None:
     from custom_components.circuitsetup_energy_analyzer.operating_detection import (
         OperatingState,

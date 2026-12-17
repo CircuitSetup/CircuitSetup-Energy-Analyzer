@@ -1119,11 +1119,103 @@ export function createApplianceViewMethods({
       </style>
       ${this._renderDetailSummary(detail, issue)}
       ${this._renderApplianceWatch(detail.appliance_watch)}
+      ${this._renderSensorAssociations(detail.sensor_associations)}
       ${section("history", "History", this._renderApplianceDetailHistory(payload.history) + this._renderSumpDriverHistory(detail.sump_driver_context))}
       ${section("comparisons", "Energy and comparisons", this._renderApplianceDailyCost(payload, detail) + ("<h2>" + this._escape(this._panelText("appliance_detail.today_vs_normal")) + "</h2>") + this._renderApplianceComparisons(detail.today_vs_normal, detail.learning_readiness))}
       ${section("behavior", "Behavior and learning", this._renderApplianceBehaviorHealth(detail))}
       ${section("diagnostics", "Specialist diagnostics", (alerts.length ? this._renderApplianceAlerts(alerts) : "") + this._renderWaterFlowContext(detail.water_flow_context) + this._renderPumpIncidents(detail.pump_incidents) + this._renderHvacEfficiency(detail.hvac_efficiency))}
     `;
+  }
+
+  _renderSensorAssociations(rows, workspace = false) {
+    if (!rows?.length) return "";
+    const text = key => this._escape(this._panelText(`sensor_associations.${key}`));
+    const render = row => {
+      const button = (action, label = action) => `<button type="button" class="secondary" data-sensor-decision="${action}" data-association-id="${this._escape(row.id)}" data-association-source="${workspace ? "nilm" : "detail"}">${text(label)}</button>`;
+      const confirmed = row.decision === "confirm";
+      const ignored = row.decision === "ignore";
+      const evidence = row.evidence;
+      const lag = evidence.start - evidence.signal;
+      const scale = Math.max(10, Math.abs(lag) + 3);
+      const marker = 150 - 125 * lag / scale;
+      const watts = `${this._formatMetricValue(evidence.before)} W → ${this._formatMetricValue(evidence.after)} W`;
+      const signal = this._formatDateTime(new Date(evidence.signal * 1000).toISOString());
+      return `<article class="metric" data-association-card style="overflow-wrap:anywhere">
+        <strong>${this._escape(row.name)} · ${Math.round(row.confidence * 100)}%</strong>
+        <span>${this._escape(row.entity_id)}</span>
+        <p>${text(row.relationship)} · ${this._escape(this._formatMetricValue(row.watts))} W${row.duration == null ? "" : ` · ${text("duration")} ${this._escape(this._formatDuration(row.duration))}`}</p>
+        <p class="muted">${this._escape(this._panelTextFormat("sensor_associations.matches", { matched: row.matches, total: row.observations }))}${confirmed ? ` · ${text("confirmed")}` : row.assist ? ` · ${text("assist")}` : ""}</p>
+        <details><summary>${text("evidence")}</summary>
+          <p>${text("signal")} · ${this._escape(signal)}</p>
+          <svg role="img" aria-label="${text("power")} ${this._escape(watts)}" viewBox="0 0 300 64" style="display:block;width:100%;max-width:380px">
+            <path d="M10 52 H150 V12 H290" fill="none" stroke="var(--primary-color)" stroke-width="3"/>
+            <path d="M${marker} 3 V61" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3"/>
+          </svg>
+          <p>${text("power")} · ${this._escape(watts)}</p>
+          <p>${text("timing")} · ${this._escape(this._formatMetricValue(lag))} s</p>
+        </details>
+        <div class="actions">${ignored ? button("restore") : confirmed ? button("restore", "undo") : button("confirm") + button("ignore")}</div>
+        ${confirmed && row.can_map_status ? `<p>${text("map_help")}</p>${button("map_status", "map")}` : ""}
+        ${confirmed && row.assignment_id && row.can_reference ? button("reference") : ""}
+      </article>`;
+    };
+    const ignored = rows.filter(row => row.decision === "ignore");
+    return `<section class="panel section-surface" data-sensor-associations>
+      <h2>${text("title")}</h2>
+      <div class="grid">${rows.filter(row => row.decision !== "ignore").map(render).join("")}</div>
+      ${ignored.length ? `<details><summary>${text("ignored")}</summary>${ignored.map(render).join("")}</details>` : ""}
+      <p role="status" data-association-feedback></p>
+    </section>`;
+  }
+
+  async _reviewSensorAssociation(button) {
+    const workspace = button.dataset.associationSource === "nilm" ? this._nilmWorkspace : null;
+    const rows = workspace ? workspace.sensor_associations : this._applianceDetail?.detail?.sensor_associations;
+    const row = rows?.find(r => r.id === button.dataset.associationId);
+    if (!row) return;
+    const action = button.dataset.sensorDecision;
+    if (action === "reference") {
+      const assignment = workspace?.assignments?.find(item => item.assignment_id === row.assignment_id);
+      if (!assignment?.reference) return;
+      const draft = this._nilmReferenceDraft(assignment);
+      if (!draft.stateEntityId) draft.stateEntityId = row.entity_id;
+      draft.open = true;
+      this._selectNilmReviewItemForFocus(workspace, { kind: "assignment", item: assignment });
+      this._render();
+      this.shadowRoot.querySelector("[data-nilm-reference-details]")?.scrollIntoView({block: "center"});
+      return;
+    }
+    const route = this._loadedRouteKey;
+    const params = new URLSearchParams({
+      entry_id: row.entry_id || workspace?.source?.entry_id,
+      circuit_id: row.circuit_id || workspace?.source?.circuit_id,
+    });
+    button.disabled = true;
+    try {
+      await this._postJson(`${APPLIANCE_DETAIL_CALL_API_PATH}?${params}`, `${APPLIANCE_DETAIL_API_PATH}?${params}`, {
+        sensor_association: { id: row.id, action },
+      });
+      if (route !== this._loadedRouteKey) return;
+      if (workspace && action === "confirm" && row.signature_id) {
+        const signature = workspace.signatures?.find(item => item.signature_id === row.signature_id);
+        if (signature && !signature.user_label && (signature.actions?.assign || signature.actions?.label)) {
+          row.decision = "confirm";
+          this._selectNilmReviewItemForFocus(workspace, {kind: "signature", item: signature});
+          const key = this._nilmLabelDraftKey(signature);
+          if (!this._nilmLabelDrafts.has(key)) this._nilmLabelDrafts.set(key, row.name);
+          this._nilmDecisionDrafts.set(this._nilmDecisionDraftKey(signature), { ...this._nilmDecisionDraft(signature), decision: "identify" });
+          this._render();
+          this.shadowRoot.querySelector("[data-nilm-label-input]")?.focus();
+          return;
+        }
+      }
+      await (workspace ? this._loadNilmWorkspace() : this._loadApplianceDetail());
+    } catch {
+      if (route !== this._loadedRouteKey) return;
+      const message = this.shadowRoot.querySelector("[data-association-feedback]");
+      if (message) message.textContent = this._panelText("sensor_associations.failed");
+      button.disabled = false;
+    }
   }
 
   _renderMeasurementCoverage(rows) {

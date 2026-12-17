@@ -1652,6 +1652,7 @@ export function createNilmWorkspaceMethods({
     const canIdentify = Boolean(signature.actions?.assign || signature.actions?.label);
     return `<section class="nilm-guided-load" data-nilm-guided-load>
       <h3>${text("prompt", "Do you recognize this appliance?")}</h3>
+      ${signature.sensor_hint ? `<p><strong>${this._escape(this._panelText("sensor_associations.hint"))} · ${this._escape(signature.sensor_hint)}</strong></p>` : ""}
       <p class="muted">${text("estimated", "This is an estimated load detected from changes in power use.")}</p>
       <dl class="nilm-evidence-facts">${facts.map(([key, label, value]) => `<div><dt>${text(key, label)}</dt><dd>${this._escape(value)}</dd></div>`).join("")}</dl>
       <div class="actions">
@@ -1718,6 +1719,7 @@ export function createNilmWorkspaceMethods({
     const currentLabel = this._nilmLabelDrafts.has(draftKey)
       ? this._nilmLabelDrafts.get(draftKey)
       : signature.user_label
+      || signature.sensor_hint
       || signature.display_name
       || signature.likely_type
       || signature.display_label
@@ -3175,6 +3177,7 @@ export function createNilmWorkspaceMethods({
         ${this._nilmRouteItemError ? `<p class="muted" data-nilm-deep-link-feedback role="status" aria-live="polite">${this._escape(this._nilmRouteItemError)}</p>` : ""}
         ${this._renderNilmWorkspaceSummary(workspace)}
         ${this._renderNilmConfiguredPrimary(workspace)}
+        ${this._renderSensorAssociations(workspace.sensor_associations, true)}
         <section class="workspace-section nilm-graph-section section-surface">${this._renderNilmGraph(workspace, graphWindow, graphBands)}</section>
         ${intervalEditor || intervalFeedback ? `<section class="workspace-section nilm-interval-editor-section section-surface">${intervalEditor}${intervalFeedback}</section>` : ""}
         <section class="workspace-section section-surface" data-nilm-review-workspace>

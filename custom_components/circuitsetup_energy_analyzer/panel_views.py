@@ -176,11 +176,27 @@ class ApplianceDetailView(HomeAssistantView):
 
     @require_admin
     async def post(self, request: Any) -> Any:
-        """Persist appliance notification or expected-schedule settings."""
+        """Persist appliance preferences, schedule settings or a sensor decision."""
         from . import panel
 
         hass = request.app[KEY_HASS]
         payload = await request.json()
+        if isinstance(payload, Mapping) and "sensor_association" in payload:
+            values = payload["sensor_association"]
+            entry_id = request.query.get(panel.ATTR_ENTRY_ID)
+            meter = panel._setup_health_coordinator(
+                panel._loaded_coordinators(hass), entry_id
+            )
+            if not entry_id or meter is None or not isinstance(values, Mapping):
+                return web.json_response({"error": "invalid_target"}, status=400)
+            try:
+                await meter.associations.review(
+                    request.query.get("circuit_id"), values.get("id"),
+                    values.get("action"),
+                )
+            except ValueError:
+                return web.json_response({"error": "stale_association"}, status=409)
+            return web.json_response({"status": "ok"})
         if isinstance(payload, Mapping) and "expected_schedule" in payload:
             result = await panel.async_set_appliance_expected_schedule(
                 panel._loaded_coordinators(hass),

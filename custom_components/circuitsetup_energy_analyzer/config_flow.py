@@ -4207,6 +4207,7 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
                 "dashboard",
                 "entity_detail",
                 "recommendations",
+                "sensor_associations",
                 "advanced",
             ]
             return self.async_show_menu(
@@ -4215,6 +4216,35 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
             )
 
         return await self.async_step_sources(user_input)
+
+    async def async_step_sensor_associations(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Opt into local discovery for this meter."""
+        enabled = "sensor_associations_enabled"
+        exclude = "sensor_associations_exclude"
+        if user_input is not None:
+            return await self._async_finish_source_options(
+                _options_with_updates(
+                    self._config_entry,
+                    {
+                        enabled: user_input.get(enabled) is True,
+                        exclude: list(dict.fromkeys(user_input.get(exclude, []))),
+                    },
+                )
+            )
+        config = _entry_config(self._config_entry)
+        return self.async_show_form(
+            step_id="sensor_associations",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(enabled, default=config.get(enabled, False)): bool,
+                    vol.Optional(exclude, default=config.get(exclude, [])): _selector(
+                        {"entity": {"multiple": True}}, list
+                    ),
+                }
+            ),
+        )
 
     async def _async_finish_source_options(
         self, options: dict[str, Any], *, refresh: bool = False

@@ -1032,11 +1032,16 @@ async def test_config_entry_setup_registers_published_nilm_device(
 
 @pytest.mark.usefixtures("enable_custom_integrations", "socket_enabled")
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("on_dwell", "first_high_state"), [(0.0, "running"), (1.0, "pending_on")]
+)
 async def test_config_entry_runtime_source_changes_update_analyzer_state(
     hass: Any,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
     recwarn: Any,
+    on_dwell: float,
+    first_high_state: str,
 ) -> None:
     """Exercise source updates through the real Home Assistant listener path."""
 
@@ -1063,7 +1068,7 @@ async def test_config_entry_runtime_source_changes_update_analyzer_state(
                 "fridge": {
                     "operating_on_threshold_w": 25.0,
                     "operating_off_threshold_w": 10.0,
-                    "operating_on_dwell_seconds": 0.0,
+                    "operating_on_dwell_seconds": on_dwell,
                     "operating_off_dwell_seconds": 0.0,
                 }
             },
@@ -1111,11 +1116,11 @@ async def test_config_entry_runtime_source_changes_update_analyzer_state(
         "84",
         "W",
         "power",
-        expected_operating_state="pending_on",
+        expected_operating_state=first_high_state,
     )
 
     assert coordinator.state.latest_real_power_w_by_circuit["fridge"] == 84.0
-    assert coordinator.state.operating_state_by_circuit["fridge"] == "pending_on"
+    assert coordinator.state.operating_state_by_circuit["fridge"] == first_high_state
     now["value"] += timedelta(seconds=1)
 
     await _set_source_state_and_wait(
@@ -1303,3 +1308,64 @@ def _contains_lifecycle_hazard(message: str) -> bool:
 
 def _normalize_lifecycle_hazard_text(message: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", message.lower()).split())
+
+
+@pytest.mark.usefixtures("enable_custom_integrations", "socket_enabled")
+@pytest.mark.asyncio
+async def test_sensor_association_options_reload_and_listener_isolation(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _point_custom_components_at_worktree(monkeypatch)
+    _set_source_state(hass, "sensor.garage_power", "25", "W", "power")
+    hass.states.async_set("light.garage", "off")
+    hass.states.async_set("cover.garage", "closed")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_SOURCE_ENTITIES: ["sensor.garage_power"],
+            CONF_CIRCUITS: [
+                {
+                    "circuit_id": "garage",
+                    "name": "Garage",
+                    "mode": "mixed",
+                    "appliance_profile": "mixed",
+                    "nilm_detection_enabled": True,
+                    "sensors": [
+                        {"entity_id": "sensor.garage_power", "role": "real_power"}
+                    ],
+                }
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not hass.data[DOMAIN][entry.entry_id].associations.subscribed
+    options = hass.config_entries.options
+    menu = await options.async_init(entry.entry_id)
+    form = await options.async_configure(
+        menu["flow_id"], {"next_step_id": "sensor_associations"}
+    )
+    result = await options.async_configure(
+        form["flow_id"],
+        {
+            "sensor_associations_enabled": True,
+            "sensor_associations_exclude": ["light.garage"],
+        },
+    )
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+    owner = hass.data[DOMAIN][entry.entry_id]
+    assert "cover.garage" in owner.associations.subscribed
+    assert "light.garage" not in owner.associations.subscribed
+    assert "cover.garage" not in owner.source_entities
+    hass.states.async_set("cover.garage", "opening")
+    await hass.async_block_till_done()
+    await owner.associations.async_drain()
+    metrics = owner.runtime_performance_snapshot()
+    assert metrics["executor_execution"]["sensor_associations"]["count"] == 1
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert not owner.associations.subscribed
+    hass.states.async_set("cover.garage", "open")
+    await hass.async_block_till_done()
+    assert owner.associations.diagnostics()["queue_depth"] == 0

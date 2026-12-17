@@ -955,6 +955,9 @@ class FeatureStore:
         self.watch_store = HAStore(
             hass, 1, f"{STORAGE_KEY}.watch.{entry_id}", **store_options
         )
+        self.association_store = HAStore(
+            hass, 1, f"{STORAGE_KEY}.associations.{entry_id}", **store_options
+        )
         self.data = FeatureStoreData()
 
     async def async_load(self: Self) -> FeatureStoreData:
