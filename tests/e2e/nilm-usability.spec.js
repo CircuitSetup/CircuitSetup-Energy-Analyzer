@@ -61,3 +61,30 @@ test("another occurrence wraps completed sessions and excludes ambiguous and unf
   await expect(another).toBeDisabled();
   await expect(panel.locator("[data-nilm-guided-load]")).toContainText("No other completed occurrence");
 });
+
+test("discovered sensor offers evidence and confirmation opens an unsaved draft", async ({ page }) => {
+  const panel = await openReview(page);
+  await page.evaluate(() => {
+    const p = window.__panel;
+    const w = p._nilmWorkspace;
+    const signature = p._nilmSelectedReviewItem(w).item;
+    w.source = {entry_id: "meter-a", circuit_id: "mains"};
+    w.sensor_associations = [{
+      name: "Garage <motor>", entity_id: "cover.garage", id: "saved", watts: 450, lag: 1,
+      confidence: 0.95, duration: 12, observations: 11, matches: 10,
+      relationship: "momentary", assist: true, signature_id: signature.signature_id,
+      evidence: {before: 30, after: 480, signal: 1000, start: 1001, end: 1013},
+    }];
+    p._render();
+  });
+  const card = panel.locator("[data-association-card]");
+  await expect(card).toContainText("Garage <motor>");
+  await card.getByText("View evidence").click();
+  await expect(card.locator("svg")).toBeVisible();
+  const post = page.waitForRequest(req => req.method() === "POST");
+  await card.getByRole("button", { name: "Confirm", exact: true }).click();
+  const request = await post;
+  expect(request.url()).toContain("entry_id=meter-a");
+  expect(request.postDataJSON().sensor_association).toEqual({id: "saved", action: "confirm"});
+  await expect(panel.locator("[data-nilm-label-input]")).toHaveValue("Garage <motor>");
+});

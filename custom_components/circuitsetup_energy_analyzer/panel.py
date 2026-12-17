@@ -891,6 +891,10 @@ def _appliance_detail_payload(
         else None
     )
     detail_payload = detail.as_dict()
+    if not detail.assignment_id and hasattr(coordinator, "associations"):
+        detail_payload["sensor_associations"] = coordinator.associations.rows(
+            detail.circuit_id
+        )
     if not detail.assignment_id and hasattr(coordinator, "watch"):
         watch = coordinator.watch.detail(detail.circuit_id)
         if watch is not None:

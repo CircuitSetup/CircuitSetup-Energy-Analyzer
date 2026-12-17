@@ -1712,6 +1712,7 @@
           "dashboard": "📋 Create Or Update Dashboard",
           "entity_detail": "👁️ Entity Detail Level",
           "recommendations": "💡 Review Suggested Settings",
+          "sensor_associations": "Automatic Sensor Association",
           "advanced": "🛠️ Advanced Circuit Settings"
         }
       },
@@ -1809,6 +1810,14 @@
           "utility_statistic_period": "Choose the recorder period to compare against measured kWh data.",
           "measured_energy_entities": "Optional measured kWh entities to sum; leave blank to use the analyzer's circuit energy total.",
           "tolerance_percent": "Alert when the measured and utility totals differ by more than this percent."
+        }
+      },
+      "sensor_associations": {
+        "title": "Automatic Sensor Association",
+        "description": "Learn which devices change state around measured power changes. Review likely matches in Load Separation or Appliance Detail. Learning stays local and never creates assignments automatically.",
+        "data": {
+          "sensor_associations_enabled": "Discover sensor associations on this meter",
+          "sensor_associations_exclude": "Exclude entities from discovery"
         }
       },
       "entity_detail": {
@@ -3073,6 +3082,32 @@
         "stale": "These settings changed elsewhere. Reload and review the latest values before saving.",
         "reload": "Reload settings",
         "editing": "Save or cancel this edit before changing another setting."
+      },
+      "sensor_associations": {
+        "title": "Discovered associations",
+        "matches": "{matched} of {total} transitions matched",
+        "assist": "Assisting identification",
+        "hint": "Possible match",
+        "evidence": "View evidence",
+        "timing": "Power change relative to signal",
+        "duration": "Typical runtime",
+        "signal": "Sensor change",
+        "power": "Measured power",
+        "confirm": "Confirm",
+        "confirmed": "Confirmed",
+        "ignore": "Ignore",
+        "ignored": "Ignored associations",
+        "restore": "Restore",
+        "undo": "Undo confirmation",
+        "map": "Use as appliance operating status",
+        "map_help": "Only link this sensor if it reports actual operation. Changing the mapping restarts operating pattern learning.",
+        "reference": "Review reference sensor",
+        "failed": "Could not save the sensor decision. Refresh the panel and check your permissions.",
+        "sustained": "Matching on and off times",
+        "inverse": "Opposite state",
+        "momentary": "Movement",
+        "delayed": "Delayed response",
+        "associated": "Related activity"
       },
       "guided_load": {
         "prompt": "Do you recognize this appliance?",

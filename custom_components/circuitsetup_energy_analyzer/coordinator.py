@@ -21,6 +21,7 @@ from .activity_timeline import (
     DEFAULT_TIMELINE_WINDOW_HOURS,
 )
 from .appliance_notifications import mixed_circuit_allows_alert
+from .association_runtime import AssociationRuntime
 from .config_parsing import (
     circuit_configs_from_entry_data as _circuit_configs_from_entry_data,
 )
@@ -251,6 +252,9 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             analysis_interval_seconds=SOURCE_ANALYSIS_INTERVAL_SECONDS,
         )
         self.watch = WatchRuntime(self, getattr(store, "watch_store", None))
+        self.associations = AssociationRuntime(
+            self, getattr(store, "association_store", None)
+        )
         self._startup_store_dirty = False
         self._startup_alert_notification_ids: set[str] = set()
         self._startup_store_dirty |= (
@@ -339,6 +343,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
         entities.extend(self.watch.context_entities())
         await self.source_updates.async_start(tuple(dict.fromkeys(entities)))
         self.watch.start_reports(SOURCE_STATE_UPDATE_DEBOUNCE_SECONDS)
+        await self.associations.async_start()
         self._refresh_expected_schedule_interval_listener()
         self.refresh_source_values()
         listen = getattr(getattr(self.hass, "bus", None), "async_listen_once", None)
@@ -364,6 +369,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             self._unsub_expected_schedule_interval()
             self._unsub_expected_schedule_interval = None
         self.watch.stop_reports()
+        await self.associations.async_stop()
         await self.source_updates.async_stop()
         try:
             await self._async_save_store(self.current_time())
@@ -578,6 +584,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
         """Return JSON-safe bounded runtime performance diagnostics."""
         return {
             "slow_operation_threshold_ms": SLOW_RUNTIME_OPERATION_SECONDS * 1000.0,
+            "sensor_associations": self.associations.diagnostics(),
             "event_loop_lag": dict(
                 self._runtime_performance_by_operation.get(
                     "event_loop_lag",
@@ -728,6 +735,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
                 sample,
             )
             self.watch.observe(config, sample)
+            self.associations.observe(config, sample)
         self.source_updates.schedule_power_expiry()
         self.async_set_updated_data(self.state)
 
@@ -808,6 +816,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             if config.circuit_id not in processing_circuit_ids:
                 continue
             self.watch.observe(config, sample)
+            self.associations.observe(config, sample)
             await self._sync_data_quality_repairs(config.circuit_id, sample)
 
             new_events, new_alerts = await self.pipeline.async_process_circuit(
@@ -1009,6 +1018,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             ).append(marker)
         self._run_cycle_processor.reset_cold_storage_state(circuit_id)
         self.watch.reset(circuit_id)
+        await self.associations.reset(circuit_id)
         await self.watch.async_flush(now, force=True)
         self.settings_controller.clear_cycle_alert_policies(circuit_id)
         self.state_reducer.reset_learning_state(self.state, circuit_id)
@@ -1080,6 +1090,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             )
 
         self.watch.discard(circuit_id)
+        await self.associations.reset(circuit_id)
         cleanup_error: BaseException | None = None
         try:
             await (

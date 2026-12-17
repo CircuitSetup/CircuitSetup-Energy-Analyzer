@@ -270,6 +270,46 @@ Voltage and frequency provide shared mains context. Do not treat apparent power 
 
 ![Demand window, watt limit, breaker rating, and capacity-warning settings](docs/images/readme/electrical-settings.png)
 
+## Automatic sensor association
+
+Open the meter's **Configure → Automatic Sensor Association** options to turn
+on local learning. Discovery is off by default. Exclude devices you do not
+want considered. Load Separation still needs to be enabled on mixed circuits
+and mains. Dedicated appliance circuits can learn independently.
+
+The Analyzer compares changes in switches, lights, covers, fans, binary sensors,
+thermostat actions and recognized equipment status with measured changes in
+watts. It learns from new events. It does not scan Recorder history. A garage
+door's movement can explain a brief motor run while a light stays on longer.
+Short or small changes need enough meter samples above the observed noise.
+If the meter misses the whole run, there is no electrical evidence to match.
+Discovery checks the entity list once when the meter starts. Reload the meter
+after adding a device or if a status sensor was unavailable during startup.
+The Analyzer pauses matching on very busy inputs to limit CPU use and avoid
+guessing which event caused a change.
+
+Review **Discovered associations** in **Load Separation** or **Appliance
+Detail**. **View evidence** shows the last power step and a dashed marker
+for the sensor transition. Suggestions need at least five matches and a
+score of 70%. A unique match with at least ten observations, matching stops
+and a score of 90% can prioritize an identification and suggest its name.
+Scores express the strength of the observed pattern. A scene or schedule
+can cause unrelated devices to change together.
+
+**Confirm** saves the association. Review and apply the proposed appliance
+name separately. An eligible sensor can also be linked as a reference or as
+an appliance operating status. Only do this when it measures actual operation.
+**Ignore** hides a match until you restore it or relearn the circuit.
+Associations alone never publish an appliance, change energy totals or
+trigger notifications.
+
+The meter uses up to 30 days of transition evidence and drops older events
+when saving a checkpoint. Runtime
+diagnostics include subscribed and skipped entities (up to 1,024 monitored
+per meter), queue depth, dropped events and worker timings. To check CPU
+and memory use offline, run `python -m scripts.benchmark_sensor_association`
+in the test environment.
+
 ## Experimental load separation (NILM)
 
 NILM estimates individual loads from aggregate real power. Enable it only for the sources you want to review:

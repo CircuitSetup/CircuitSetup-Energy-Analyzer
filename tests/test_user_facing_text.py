@@ -816,6 +816,7 @@ def test_options_flow_labels_are_human_readable_and_described() -> None:
         "dashboard",
         "entity_detail",
         "recommendations",
+        "sensor_associations",
         "advanced",
     ]
     assert init_step["menu_options"] == {
@@ -827,6 +828,7 @@ def test_options_flow_labels_are_human_readable_and_described() -> None:
         "dashboard": "📋 Create Or Update Dashboard",
         "entity_detail": "👁️ Entity Detail Level",
         "recommendations": "💡 Review Suggested Settings",
+        "sensor_associations": "Automatic Sensor Association",
         "advanced": "🛠️ Advanced Circuit Settings",
     }
     assert all("_" not in label for label in init_step["menu_options"].values())

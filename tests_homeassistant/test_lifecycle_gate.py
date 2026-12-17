@@ -1303,3 +1303,64 @@ def _contains_lifecycle_hazard(message: str) -> bool:
 
 def _normalize_lifecycle_hazard_text(message: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", message.lower()).split())
+
+
+@pytest.mark.usefixtures("enable_custom_integrations", "socket_enabled")
+@pytest.mark.asyncio
+async def test_sensor_association_options_reload_and_listener_isolation(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _point_custom_components_at_worktree(monkeypatch)
+    _set_source_state(hass, "sensor.garage_power", "25", "W", "power")
+    hass.states.async_set("light.garage", "off")
+    hass.states.async_set("cover.garage", "closed")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_SOURCE_ENTITIES: ["sensor.garage_power"],
+            CONF_CIRCUITS: [
+                {
+                    "circuit_id": "garage",
+                    "name": "Garage",
+                    "mode": "mixed",
+                    "appliance_profile": "mixed",
+                    "nilm_detection_enabled": True,
+                    "sensors": [
+                        {"entity_id": "sensor.garage_power", "role": "real_power"}
+                    ],
+                }
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not hass.data[DOMAIN][entry.entry_id].associations.subscribed
+    options = hass.config_entries.options
+    menu = await options.async_init(entry.entry_id)
+    form = await options.async_configure(
+        menu["flow_id"], {"next_step_id": "sensor_associations"}
+    )
+    result = await options.async_configure(
+        form["flow_id"],
+        {
+            "sensor_associations_enabled": True,
+            "sensor_associations_exclude": ["light.garage"],
+        },
+    )
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done()
+    owner = hass.data[DOMAIN][entry.entry_id]
+    assert "cover.garage" in owner.associations.subscribed
+    assert "light.garage" not in owner.associations.subscribed
+    assert "cover.garage" not in owner.source_entities
+    hass.states.async_set("cover.garage", "opening")
+    await hass.async_block_till_done()
+    await owner.associations.async_drain()
+    metrics = owner.runtime_performance_snapshot()
+    assert metrics["executor_execution"]["sensor_associations"]["count"] == 1
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert not owner.associations.subscribed
+    hass.states.async_set("cover.garage", "open")
+    await hass.async_block_till_done()
+    assert owner.associations.diagnostics()["queue_depth"] == 0

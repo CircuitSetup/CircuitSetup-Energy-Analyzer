@@ -980,9 +980,28 @@ async def test_options_flow_init_offers_assignment_and_source_editing() -> None:
         "dashboard",
         "entity_detail",
         "recommendations",
+        "sensor_associations",
         "advanced",
     ]
     _assert_no_description_placeholders(result)
+
+
+async def test_sensors_opt_in_and_preserve_other_options():
+    from custom_components.circuitsetup_energy_analyzer.config_flow import (
+        CircuitSetupEnergyAnalyzerOptionsFlow,
+    )
+
+    flow = CircuitSetupEnergyAnalyzerOptionsFlow(
+        SimpleNamespace(data={}, options={"other": True})
+    )
+    form = await flow.async_step_sensor_associations()
+    assert form["data_schema"]({})["sensor_associations_enabled"] is False
+    data = {
+        "sensor_associations_enabled": True,
+        "sensor_associations_exclude": ["light.x"],
+    }
+    saved = await flow.async_step_sensor_associations(data)
+    assert saved["data"] == {"other": True, **data}
 
 
 @pytest.mark.asyncio

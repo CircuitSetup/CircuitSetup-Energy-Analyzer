@@ -3238,6 +3238,11 @@ def test_coordinator_runtime_performance_is_bounded_and_rate_limits_warnings(
 
     assert coordinator.runtime_performance_snapshot() == {
         "slow_operation_threshold_ms": 100.0,
+        "sensor_associations": {
+            "enabled": False, "subscribed": 0, "skipped": 0,
+            "queue_depth": 0, "dropped": 0, "candidates": 0, "evaluations": 0,
+            "busy_skipped": 0,
+        },
         "event_loop_lag": {"count": 0, "last_ms": 0.0, "max_ms": 0.0},
         "executor_queue": {},
         "executor_execution": {},

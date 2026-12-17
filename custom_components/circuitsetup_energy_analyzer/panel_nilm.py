@@ -80,6 +80,7 @@ from .processors.nilm_sample import (
     nilm_tracked_collection_revision,
 )
 from .profiles import nilm_detection_enabled, nilm_source_kind
+from .sensor_associations import compatible
 from .services import (
     ATTR_APPLIANCE_PROFILE,
     ATTR_ASSIGNMENT_ID,
@@ -193,6 +194,7 @@ NILM_SIGNATURE_PANEL_FIELDS = (
     "direction",
     "component_id",
     "matched_assignment_id",
+    "separation_status",
     "session_ids",
     "latest_session",
     "electrical_class",
@@ -412,6 +414,7 @@ def _nilm_workspace_read_snapshot(
             _nilm_reference_options_snapshot=deepcopy(
                 _nilm_reference_options(coordinator)
             ),
+            _sensor_associations=_association_rows(coordinator, selected_circuit_id),
         ),
     )
 
@@ -537,6 +540,7 @@ def _nilm_workspace_read_identity(
     )
     return (
         id(coordinator),
+        getattr(getattr(coordinator, "associations", None), "revision", 0),
         id(getattr(coordinator, "data", None)),
         id(getattr(coordinator, "circuit_configs", None)),
         marker(getattr(store, "nilm_signatures", None)),
@@ -779,6 +783,8 @@ def nilm_workspace_payload(
         all_sessions,
         assignments,
     )
+    associations = _association_rows(coordinator, config.circuit_id)
+    _add_sensor_hints(associations, signatures, assignments)
     lanes = _nilm_workspace_lanes(signatures, assignments, label_intervals, sessions)
     configured_primary = _nilm_configured_primary_payload(
         config,
@@ -792,6 +798,7 @@ def nilm_workspace_payload(
         "circuit": _circuit_payload(config),
         "reconciliation": _nilm_reconciliation_payload(coordinator, config.circuit_id),
         "source": _nilm_workspace_source(coordinator, config, include_path=False),
+        "sensor_associations": associations,
         "sensitivity": _nilm_workspace_sensitivity(
             coordinator, config.circuit_id, all_label_intervals
         ),
@@ -2487,6 +2494,57 @@ def _nilm_workspace_path(entry_id: str, circuit_id: str) -> str:
         {"nilm_workspace": "1", "entry_id": entry_id, "circuit_id": circuit_id}
     )
     return f"/{PANEL_URL_PATH}?{query}"
+
+
+def _association_rows(coordinator, key):
+    runtime = getattr(coordinator, "associations", None)
+    if runtime is not None:
+        return runtime.rows(key)
+    return deepcopy(getattr(coordinator, "_sensor_associations", []))
+
+
+def _add_sensor_hints(rows, signatures, assignments):
+    """Rank review suggestions only, leaving ownership and stored energy alone."""
+    for row in rows:
+        if row["decision"] == "ignore":
+            continue
+        choices = [
+            sig
+            for sig in signatures
+            if sig["direction"] != "off"
+            and compatible(
+                row["watts"],
+                _clamped_float(
+                    sig.get("typical_watts", sig.get("median_delta_w")), default=0.0
+                ),
+            )
+        ]
+        if len(choices) != 1:
+            continue
+        sig = choices[0]
+        if (
+            sig.get("separation_status") == "ambiguous"
+            or sig.get("review_state") in {"ignored", "merged"}
+            or sig.get("known_load_overlap")
+        ):
+            continue
+        linked = [
+            item
+            for item in assignments
+            if _nilm_signature_identifiers(sig) & _nilm_assigned_signature_ids([item])
+        ]
+        if linked or sig.get("matched_assignment_id"):
+            if len(linked) == 1 and row["can_reference"]:
+                row["assignment_id"] = linked[0]["assignment_id"]
+            continue
+        if sig.get("user_label"):
+            continue
+        row["signature_id"] = sig[ATTR_SIGNATURE_ID]
+        if (row["assist"] or row["decision"] == "confirm") and row[
+            "relationship"
+        ] not in {"associated", "inverse"}:
+            sig["sensor_hint"] = row["name"]
+    signatures.sort(key=lambda sig: not sig.get("sensor_hint"))
 
 
 def _nilm_workspace_signatures(
