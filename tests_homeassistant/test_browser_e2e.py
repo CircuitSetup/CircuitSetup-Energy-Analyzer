@@ -66,6 +66,12 @@ async def test_disposable_home_assistant_panel(
         hass.services.async_register("notify", name, record_notice)
     hass.data["onboarding"].onboarded = True
     hass.states.async_set(
+        "binary_sensor.basement_moisture", "off", {"friendly_name": "Basement moisture"}
+    )
+    hass.states.async_set(
+        "binary_sensor.outdoor_rain", "off", {"friendly_name": "Outdoor rain sensor"}
+    )
+    hass.states.async_set(
         "sensor.well_power",
         "0",
         {
@@ -107,7 +113,7 @@ async def test_disposable_home_assistant_panel(
         entry = MockConfigEntry(
             domain=DOMAIN,
             entry_id=f"browser-{location.lower()}",
-            title=f"{location} meter",
+            title="Home meter" if location == "Kitchen" else "Garage meter",
             data={
                 "source_entities": [entity_id]
                 + (

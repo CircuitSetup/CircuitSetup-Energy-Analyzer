@@ -58,6 +58,70 @@ def test_sump_run_requires_continuous_fresh_data_and_does_not_repeat():
     assert not sample(rule, 242, 2)
 
 
+def test_persistent_second_run_notifies_when_the_cooldown_expires():
+    rule = monitor(runtime=1, cooldown=2)
+    assert not sample(rule, 0, 2)
+    assert sample(rule, 60, 2)["reason"] == "run"
+    assert not sample(rule, 61, 0)
+    assert not sample(rule, 62, 2)
+    assert not sample(rule, 122, 2)
+    assert not sample(rule, 179, 2)
+    assert sample(rule, 180, 2)["reason"] == "run"
+    assert not sample(rule, 301, 2)
+
+
+def test_adaptive_running_requires_valid_observations():
+    rule = monitor(adaptive=True, activity="sensor.activity", runtime=1)
+    signal = SimpleNamespace(state="on", attributes={}, last_reported=START)
+    source = SimpleNamespace(state="2", attributes={})
+    readings = {"sensor.input": source, "sensor.activity": signal}
+    for second in (40, 100):
+        source.last_reported = START + timedelta(seconds=second)
+        assert not rule.observe(readings.get, source.last_reported)
+    assert rule.running is None
+    # Analyzer summaries only publish changes. A stable state can outlive
+    # the measurement age limit while the electrical source is still fresh.
+    signal.state = "Running"
+    signal.attributes = {"is_running": True, "operating_state": "running"}
+    assert not rule.observe(readings.get, source.last_reported)
+    source.last_reported += timedelta(seconds=60)
+    assert rule.observe(readings.get, source.last_reported)["reason"] == "run"
+    signal.attributes["operating_state"] = "unavailable"
+    assert not rule.observe(readings.get, source.last_reported)
+    assert rule.running is None
+
+
+def test_power_only_activity_does_not_count_as_a_pump_start_but_preserves_no_flow():
+    rule = monitor(
+        "pressure_pump",
+        adaptive=True,
+        activity="sensor.activity",
+        starts=1,
+        flow="sensor.flow",
+        runtime=1,
+        on_delay=0,
+    )
+    activity = SimpleNamespace(state="Idle", attributes={"is_running": False})
+    readings = {
+        "sensor.input": SimpleNamespace(state="200", attributes={}),
+        "sensor.flow": SimpleNamespace(state="0", attributes={}),
+        "sensor.activity": activity,
+    }
+    for t in (0, 1, 61):
+        now = START + timedelta(seconds=t)
+        for state in readings.values():
+            state.last_reported = now
+        if t:
+            activity.state = "Running"
+            activity.attributes = {"is_running": True, "pump_evidence": "power_only"}
+        notice = rule.observe(readings.get, now)
+        if t == 61:
+            assert notice["reason"] == "run"
+            assert notice["starts"] == 0
+        else:
+            assert not notice
+
+
 def test_wrong_measurements_and_outages_cannot_complete_a_run():
     rule = monitor(runtime=1)
     for t in (0, 35, 70):
@@ -81,6 +145,29 @@ def test_flow_sensor_outage_does_not_prevent_cycling_or_imply_no_flow():
     assert not sample(rule, 62, 400, flow="unknown")
     assert not sample(rule, 93, 400, flow=0)
     assert sample(rule, 153, 400, flow=0)["reason"] == "run"
+
+
+@pytest.mark.parametrize(
+    ("entity", "reading", "expected"),
+    [
+        ("binary_sensor.flow", "off", True),
+        ("binary_sensor.flow", "unknown", False),
+        ("sensor.flow", "0", False),
+    ],
+)
+def test_no_flow_distinguishes_event_indicators_from_meter_readings(
+    entity, reading, expected
+):
+    rule = monitor("pressure_pump", start=160, stop=150, flow=entity)
+    source = SimpleNamespace(state="200", attributes={})
+    readings = {
+        "sensor.input": source,
+        entity: SimpleNamespace(state=reading, attributes={}, last_reported=START),
+    }
+    for t in range(0, 601, 30):
+        source.last_reported = START + timedelta(seconds=t)
+        notice = rule.observe(readings.get, source.last_reported)
+        assert bool(notice) == (expected and t == 600)
 
 
 def test_optional_flow_switch_must_agree_for_the_entire_no_flow_period():

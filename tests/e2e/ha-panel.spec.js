@@ -92,7 +92,7 @@ test("real Home Assistant loads panel routes and accepts a reversible mutation",
   await library.locator("[data-circuit]").selectOption("well");
   await expect(library.locator('[name="starts"]')).toHaveValue("6");
   await library.locator('[name="runtime"]').fill("0");
-  await library.locator('[name="adaptive"]').uncheck();
+  await expect(library.locator('[name="adaptive"]')).not.toBeChecked();
   const advanced = library.locator("details[data-advanced]");
   if (!await advanced.evaluate(node => node.open)) await advanced.locator("summary").click();
   await library.locator('[name="start"]').fill("180");
@@ -113,7 +113,7 @@ test("real Home Assistant loads panel routes and accepts a reversible mutation",
   await expect(library.locator('[value="mobile_app_phone_one"]')).toBeChecked();
   await library.locator('[name="starts"]').fill("4");
   await library.locator("[data-save-automation]").click();
-  await expect(library.locator("[data-notice]")).toContainText("Automation saved");
+  await expect(library.locator("[data-notice]")).toContainText("reloading the updated settings");
   await expect(library.locator("[data-edit-automation]")).toHaveAttribute("href", editPath);
   const saved = await page.request.get("/api/config/automation/config/" + editPath.split("/").pop(), {headers: authHeaders});
   expect((await saved.json()).use_blueprint.input.starts).toBe(4);
@@ -123,9 +123,25 @@ test("real Home Assistant loads panel routes and accepts a reversible mutation",
   await expect(library.locator("[data-toggle-automation]")).toHaveText("Disable");
   await library.locator("[data-circuit]").selectOption("sump");
   await expect(library.locator('[value="mobile_app_phone_two"]')).toBeChecked();
+  await expect(library.locator('[name="alias"]')).toHaveValue("Sump pump");
+  await library.locator('[name="alias"]').fill("Sump pump alerts");
+  await library.locator('[name="leak"]').focus();
+  await library.locator('[name="leak"]').selectOption("binary_sensor.basement_moisture");
+  await library.locator('[name="rain"]').focus();
+  await library.locator('[name="rain"]').selectOption("binary_sensor.outdoor_rain");
   await library.locator("[data-save-automation]").click();
   await expect(library.locator("[data-notice]")).toContainText("Automation saved");
   await expect(library.locator("[data-edit-automation]")).not.toHaveAttribute("href", editPath);
+  await expect(library.locator('[name="leak"]')).toHaveValue("binary_sensor.basement_moisture");
+  if (process.env.ANALYZER_SHOTS) {
+    await page.setViewportSize({width: 1440, height: 1100});
+    await page.evaluate(() => document.fonts.ready);
+    const bounds = await library.locator("main").boundingBox();
+    await page.screenshot({
+      path: process.env.ANALYZER_SHOTS + "/automation-library.png",
+      clip: {x: bounds.x - 20, y: bounds.y - 20, width: bounds.width + 40, height: bounds.height + 40},
+    });
+  }
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
     await library.locator("main").evaluate(el => el.scrollIntoView({block:"start"}));

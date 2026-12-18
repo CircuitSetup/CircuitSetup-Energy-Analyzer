@@ -369,17 +369,17 @@ class Monitor:
             self.pending = None
             return
         if self.pending is None:
-            self.pending = self.t
-        delay = p.get("on_delay" if running else "off_delay", 0)
-        if self.t - self.pending < delay:
+            self.pending = self.t + p.get("on_delay" if running else "off_delay", 0)
+        if self.t < self.pending:
             return
+        confirmed_at = self.pending
         self.pending = None
         if not running and "minimum" in p:
             self.qualified |= self.t - self.changed >= p["minimum"] * 60
         self.running = running
-        self.changed = self.t
+        self.changed = confirmed_at
         if running:
-            self.starts.append(self.t)
+            self.starts.append(confirmed_at)
             self.finished_at = None
 
     def _detection(self, value, states, now):
@@ -387,6 +387,17 @@ class Monitor:
         if p.get("adaptive"):
             activity = states.get("activity")
             if not _known(activity):
+                return None
+            # Binary indicators and Analyzer summaries publish transitions,
+            # not heartbeats. Their electrical source must still be fresh.
+            if activity.attributes.get("operating_state") in {"unknown", "unavailable"}:
+                return None
+            if (
+                not p["activity"].startswith("binary_sensor.")
+                and "operating_state" not in activity.attributes
+                and "run_cycle_status" not in activity.attributes
+                and not _fresh(activity, now, p["max_age"])
+            ):
                 return None
             if activity.attributes.get("pump_evidence") == "background":
                 return False
@@ -413,42 +424,55 @@ class Monitor:
         if p["starts"] and len(self.starts) >= p["starts"] and self.running:
             alerts["cycling"] = f"{len(self.starts)} starts in {p['window']} min"
 
-    def _pump(self, states, now, alerts):
+    def _pump(self, states, now, alerts, unconfirmed_load):
         p = self.options
         pressure = self.kind == "pressure_pump"
-        eligible = self.running
+        eligible = self.running or unconfirmed_load
         if pressure:
             flow = states.get("flow")
             indicator = states.get("flowing")
+            # A binary flow switch can remain off for hours without a new
+            # report. Only a numeric meter needs periodic samples of zero.
+            no_flow = (
+                _known(flow) and flow.state == "off"
+                if p["flow"].startswith("binary_sensor.")
+                else _fresh(flow, now, p["flow_age"]) and _numeric(flow.state) == 0
+            )
             eligible = (
                 eligible
-                and _fresh(flow, now, p["flow_age"])
+                and no_flow
                 and (
                     not p["flowing"] or (_known(indicator) and indicator.state == "off")
                 )
-                and (
-                    flow.state == "off"
-                    if p["flow"].startswith("binary_sensor.")
-                    else _numeric(flow.state) == 0
-                )
             )
         if p["runtime"] and self._held("run", eligible, p["runtime"] * 60):
-            alerts["run"] = f"Running for {p['runtime']} min" + (
-                " with no measured flow" if pressure else ""
+            alerts["run"] = (
+                f"Sustained load for {p['runtime']} min with no measured flow"
+                if pressure
+                else f"Running for {p['runtime']} min"
             )
         if p.get("rain_idle"):
             rain = states.get("rain")
-            wet = _known(rain) and str(
-                rain.attributes.get("rain_state", rain.state)
-            ).lower() in {
-                "on",
-                "rain",
-                "rainy",
-                "raining",
-                "pouring",
-                "wet",
-                "lightning-rainy",
-            }
+            # Weather, binary sensors and Analyzer rain summaries publish on
+            # change. A separate reporting sensor must keep sending readings.
+            wet = (
+                _known(rain)
+                and (
+                    not p["rain"].startswith("sensor.")
+                    or "rain_state" in rain.attributes
+                    or _fresh(rain, now, p["max_age"])
+                )
+                and str(rain.attributes.get("rain_state", rain.state)).lower()
+                in {
+                    "on",
+                    "rain",
+                    "rainy",
+                    "raining",
+                    "pouring",
+                    "wet",
+                    "lightning-rainy",
+                }
+            )
             if self._held("rain", wet and not self.running, p["rain_idle"] * 60):
                 alerts["rain"] = f"No run detected during {p['rain_idle']} min of rain"
 
@@ -538,16 +562,28 @@ class Monitor:
         if self.kind == "power_quality":
             self._voltage(value, states, now, alerts)
             return
+        unconfirmed_load = False
         if self.kind in RUN_MONITORS:
             running = self._detection(value, states, now)
             if running is None:
                 self.reset()
                 return
-            self._transition(running)
+            if (
+                self.kind == "pressure_pump"
+                and p["adaptive"]
+                and running
+                and states["activity"].attributes.get("pump_evidence") == "power_only"
+            ):
+                # An ambiguous load is still relevant to the independent
+                # no-flow warning. It cannot start or stop a confirmed cycle.
+                unconfirmed_load = True
+                self.pending = None
+            else:
+                self._transition(running)
         if "starts" in p:
             self._cycling(alerts)
         if self.kind in PUMPS:
-            self._pump(states, now, alerts)
+            self._pump(states, now, alerts, unconfirmed_load)
             return
         if "pause" in p:
             self._completion(value, states, alerts)
@@ -589,7 +625,10 @@ class Monitor:
             if key not in self.active
             and self.t - self.sent.get(key, -math.inf) >= p["cooldown"] * 60
         ]
-        self.active = set(alerts)
+        # Latch only delivered alerts. A new sustained episode can qualify
+        # during cooldown and must be reconsidered if it is still active later.
+        self.active.intersection_update(alerts)
+        self.active.update(new)
         if not new:
             return None
         self.sent.update(dict.fromkeys(new, self.t))

@@ -55,11 +55,12 @@ export class AutomationMethods {
         options[key] = sources[source] || field.default;
       }
       options.label = circuit.name;
-      if ("adaptive" in options && kind !== "sump_pump") {
+      if ("adaptive" in options && !["pressure_pump", "sump_pump"].includes(kind)) {
         options.adaptive = typeof this._hass.states[options.activity]?.attributes.is_running === "boolean";
       }
       draft.original = current;
-      draft.alias = current?.alias || `${circuit.name} · ${recipe.title}`;
+      draft.alias = current?.alias || (circuit.name === recipe.title
+        ? circuit.name : `${circuit.name} · ${recipe.title}`);
       draft.values = { ...options, recipients: [], targets: [], follow_up: [],
         ...(current ? bp.input : model.defaults) };
     } catch (err) {
@@ -340,6 +341,9 @@ export class AutomationMethods {
     await this._hass.callApi("POST", api(id), config);
     draft.original = await this._existingAutomation(id);
     if (draft.original?.use_blueprint?.path !== path) throw new Error(this._autoText("conflict"));
+    // An existing entity can still be running the previous trigger after
+    // the config write. Its on/off state cannot confirm the new settings.
+    if (original) return this._autoText("updated");
     return this._autoText(await this._awaitAutomation(id) ? "saved" : "pending");
   }
 }

@@ -3191,6 +3191,7 @@
         "create": "Create automation",
         "update": "Update automation",
         "saved": "Automation saved. Home Assistant manages its enabled state.",
+        "updated": "Automation saved. Home Assistant may still be reloading the updated settings.",
         "edit": "Open in Home Assistant",
         "enable": "Enable",
         "disable": "Disable",

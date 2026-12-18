@@ -1,6 +1,6 @@
 """Home Assistant trigger platform for the Analyzer automation library."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from homeassistant.core import HassJob, callback
 from homeassistant.helpers import config_validation as cv
@@ -38,10 +38,14 @@ async def async_attach_trigger(hass, config, action, trigger_info):
     monitor = Monitor(config["kind"], config["settings"])
     job = HassJob(action)
     subscriptions = {monitor.options[key] for key in monitor.entity_keys} - {""}
+    # HA updates last_reported on unchanged State objects in place. For changed
+    # values, advance only the entity in each event so a burst cannot combine
+    # old watts with a power factor that was first seen after the load stopped.
+    states = {key: hass.states.get(key) for key in subscriptions}
 
     @callback
-    def check(now, get_state=hass.states.get):
-        notice = monitor.observe(get_state, now)
+    def check(now):
+        notice = monitor.observe(states.get, now)
         if notice:
             # A removed phone raises ServiceNotFound, which HA deliberately
             # propagates even with continue_on_error. Skip it before dispatch.
@@ -62,14 +66,15 @@ async def async_attach_trigger(hass, config, action, trigger_info):
 
     @callback
     def changed(event):
-        # Later readings may already be in the state machine when a batch of
-        # changes is dispatched. Preserve each edge, including unavailability.
-        def get_state(entity_id):
-            if entity_id == event.data["entity_id"]:
-                return event.data["new_state"]
-            return hass.states.get(entity_id)
-
-        check(event.time_fired, get_state)
+        # A valid pulse can end between polls. Evaluate the old readings at
+        # the confirmation deadline before applying the next observed edge.
+        if (
+            monitor.pending is not None
+            and monitor.pending <= event.time_fired.timestamp()
+        ):
+            check(datetime.fromtimestamp(monitor.pending, UTC))
+        states[event.data["entity_id"]] = event.data["new_state"]
+        check(event.time_fired)
 
     check(dt_util.utcnow())
     unsubscribe = async_track_state_change_event(hass, subscriptions, changed)

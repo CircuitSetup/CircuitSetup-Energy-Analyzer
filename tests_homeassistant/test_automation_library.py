@@ -1,12 +1,15 @@
 """Run the bundled blueprints through Home Assistant's own trigger engine."""
 
 import json
+from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from homeassistant.components.automation.config import AUTOMATION_BLUEPRINT_SCHEMA
 from homeassistant.components.blueprint import Blueprint, BlueprintInputs
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 from homeassistant.util.yaml import load_yaml_dict
 
 from custom_components.circuitsetup_energy_analyzer.automation_library import TITLES
@@ -116,6 +119,88 @@ async def test_bundled_triggers_and_delivery(hass, enable_custom_integrations):
         hass.states.async_set("sensor.pump", amps)
         await hass.async_block_till_done()
     assert len(messages) == 3
+
+
+async def test_pump_uses_concurrent_watts_and_power_factor_in_a_burst(
+    hass, enable_custom_integrations
+):
+    events = []
+    hass.bus.async_listen("pump_cycle", events.append)
+    hass.states.async_set("sensor.pump", "0")
+    hass.states.async_set("sensor.factor", "0.2")
+    config = resolve(
+        "pressure_pump",
+        starts=1,
+        runtime=0,
+        start=160,
+        stop=150,
+        on_delay=0,
+        off_delay=0,
+        factor="sensor.factor",
+        min_pf=0.6,
+        follow_up=[{"event": "pump_cycle"}],
+    )
+    assert await async_setup_component(
+        hass,
+        "automation",
+        {"automation": [{"alias": "Cycles", "id": "cycles", **config}]},
+    )
+    await hass.async_block_till_done()
+    hass.states.async_set("sensor.pump", "200")
+    hass.states.async_set("sensor.pump", "0")
+    hass.states.async_set("sensor.factor", "0.8")
+    await hass.async_block_till_done()
+    assert not events
+    hass.states.async_set("sensor.pump", "200")
+    hass.states.async_set("sensor.factor", "0.2")
+    await hass.async_block_till_done()
+    assert len(events) == 1
+
+
+async def test_debounce_deadlines_between_timer_ticks(hass, monkeypatch):
+    from custom_components.circuitsetup_energy_analyzer import trigger
+
+    callbacks = {}
+    notices = []
+
+    def subscribe(_hass, _entities, changed):
+        callbacks["changed"] = changed
+        return lambda: None
+
+    async def record(data):
+        notices.append(data["trigger"]["starts"])
+
+    monkeypatch.setattr(trigger, "async_track_state_change_event", subscribe)
+    hass.states.async_set("sensor.pump", "0")
+    config = resolve(
+        "pressure_pump",
+        starts=1,
+        runtime=0,
+        start=160,
+        stop=150,
+        on_delay=2,
+        off_delay=15,
+        cooldown=0,
+    )["triggers"][0]
+    detach = await trigger.async_attach_trigger(
+        hass, config, record, {"trigger_data": {}}
+    )
+    now = dt_util.utcnow()
+    try:
+        # Neither transition gets a timer tick at its exact confirmation time.
+        for t, watts in ((0.1, 200), (2, 210), (2.2, 0), (17.3, 200), (19.4, 0)):
+            at = now + timedelta(seconds=t)
+            reading = SimpleNamespace(state=str(watts), last_reported=at, attributes={})
+            callbacks["changed"](
+                SimpleNamespace(
+                    time_fired=at,
+                    data={"entity_id": "sensor.pump", "new_state": reading},
+                )
+            )
+        await hass.async_block_till_done()
+        assert notices == [1, 2]
+    finally:
+        detach()
 
 
 @pytest.mark.parametrize("kind", sorted(TITLES))
