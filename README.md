@@ -329,6 +329,34 @@ Open **Configure > Review Suggested Settings** to compare the current, default a
 
 ## Controls and automations
 
+### Automation library
+
+As a Home Assistant administrator, open **Automation library** from the Analyzer panel or an appliance page. The library installs its blueprints locally and uses the Home Assistant automation editor API. No YAML editing, separate counting helpers or GitHub connection is required.
+
+![Sump pump automation with two phones selected, a three-start limit in ten minutes, a two-minute run alert, and rain and moisture sensors](docs/images/readme/automation-library.png)
+
+1. Choose a meter and circuit. The library suggests a rule and fills in unambiguous sensor mappings. Check the measurement, units and any water or weather sensors. For a split circuit, choose a suitable measurement for the whole appliance.
+2. Set the limits and open **Detection and advanced settings** to adjust thresholds, debounce times, reading age and cooldown. **Use Analyzer running detection** uses the activity summary or a running binary sensor. Fixed detection uses the measured current or power. On a shared pump circuit, tune the power factor bands to your own equipment.
+3. Choose one or more Companion App phones, notification entities or groups. Direct phone notifications can open the appliance and show pump-specific buttons. Groups receive plain text. Avoid choosing a phone both directly and through a group. **Save as meter defaults** applies to new automations only.
+4. **Send test notification** checks the selected destinations without running additional actions. Add optional follow-up actions, then **Create automation**. Saving creates a normal Home Assistant automation. Selecting the same meter, circuit and rule again updates that automation. Use **Open in Home Assistant** to see traces, disable it or remove it.
+
+| Rule | What it watches |
+| --- | --- |
+| [Pressure or well pump](blueprints/automation/circuitsetup_energy_analyzer/pressure_pump.yaml) | Six confirmed starts in five minutes or ten continuous minutes running with no measured flow. Set the no-flow time to zero if there is no flow sensor. Valve buttons open the entity for inspection. |
+| [Sump pump](blueprints/automation/circuitsetup_energy_analyzer/sump_pump.yaml) | Three starts in ten minutes or two minutes of continuous operation. Optional rain, moisture and inactivity checks. |
+| [Appliance finished](blueprints/automation/circuitsetup_energy_analyzer/finished.yaml) and [EV charging](blueprints/automation/circuitsetup_energy_analyzer/ev_charging.yaml) | Minimum run and pause before completion, optional laundry reminder, slow charging or a stop before a charge-complete sensor turns on. |
+| [Refrigeration](blueprints/automation/circuitsetup_energy_analyzer/refrigeration.yaml), [HVAC](blueprints/automation/circuitsetup_energy_analyzer/hvac.yaml), [water heater](blueprints/automation/circuitsetup_energy_analyzer/water_heater.yaml) and [left on](blueprints/automation/circuitsetup_energy_analyzer/left_on.yaml) | Long runs, compressor inactivity, rapid starts or activity at specified hours. |
+| [Power quality](blueprints/automation/circuitsetup_energy_analyzer/power_quality.yaml), [energy budget](blueprints/automation/circuitsetup_energy_analyzer/energy_budget.yaml) and [standby](blueprints/automation/circuitsetup_energy_analyzer/standby.yaml) | Voltage limits, leg imbalance, daily energy, billing cycle forecast or excess standby watts. |
+| [Recovery](blueprints/automation/circuitsetup_energy_analyzer/recovery.yaml) | A previously confirmed health warning clears. |
+
+The pump rules count confirmed off-to-on transitions. Repeated readings and interrupted stop delays do not add starts. Both pumps default to fixed detection. When you opt into Analyzer detection for a pressure pump, power alone can raise a sustained load warning without counting a pump start.
+
+Missing or stale electrical readings interrupt timing. A flow meter must keep reporting zero within the maximum reading age. A binary flow indicator must remain available and off throughout the interval. If you select both, both conditions must hold. Analyzer activity summaries and binary running indicators can stay unchanged between transitions. A reload, restart or disable resets the rule's timers and recent starts.
+
+These rules require the Analyzer integration and run independently of its native alert delivery settings. Check existing automations and notification categories for overlap. No rule operates equipment unless you add an action that does so.
+
+### Other automation options
+
 Use the [Activity Summary](#summary-entities) attribute `is_running` to trigger an automation when a cycle ends. This example waits three minutes to allow for pauses. Replace the washer entity and phone notification action with your own.
 
 ```yaml

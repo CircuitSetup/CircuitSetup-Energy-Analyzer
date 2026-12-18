@@ -81,6 +81,76 @@ test("real Home Assistant loads panel routes and accepts a reversible mutation",
   }
 
   const evidenceRoute = "/circuitsetup-energy-analyzer-evidence";
+  await page.goto(evidenceRoute + "?automations=1&entry_id=" + configEntryId);
+  const library = page.locator("circuitsetup-energy-analyzer-panel");
+  await expect(library.locator("h1")).toHaveText("Automation library");
+  await expect(library.locator("[data-recipe]")).toHaveValue("refrigeration");
+  await expect(library.locator('[name="source"]')).toHaveValue("sensor.kitchen_fridge_power");
+  await library.locator("[data-circuit]").selectOption("sump");
+  await expect(library.locator('[name="starts"]')).toHaveValue("3");
+  await expect(library.locator('[name="source"]')).toHaveValue("sensor.sump_amps");
+  await library.locator("[data-circuit]").selectOption("well");
+  await expect(library.locator('[name="starts"]')).toHaveValue("6");
+  await library.locator('[name="runtime"]').fill("0");
+  await expect(library.locator('[name="adaptive"]')).not.toBeChecked();
+  const advanced = library.locator("details[data-advanced]");
+  if (!await advanced.evaluate(node => node.open)) await advanced.locator("summary").click();
+  await library.locator('[name="start"]').fill("180");
+  await library.locator('[name="stop"]').fill("120");
+  for (const phone of ["mobile_app_phone_one", "mobile_app_phone_two"]) {
+    await library.locator(`[value="${phone}"]`).check();
+  }
+  await library.locator("[data-save-defaults]").click();
+  await expect(library.locator("[data-notice]")).toContainText("Defaults saved");
+  await library.locator("[data-test-notice]").click();
+  await expect(library.locator("[data-notice]")).toContainText("Test sent");
+  await library.locator("[data-save-automation]").click();
+  await expect(library.locator("[data-notice]")).toContainText("Automation saved");
+  const editPath = await library.locator("[data-edit-automation]").getAttribute("href");
+  await page.reload();
+  await library.locator("[data-circuit]").selectOption("well");
+  await expect(library.locator('[name="runtime"]')).toHaveValue("0");
+  await expect(library.locator('[value="mobile_app_phone_one"]')).toBeChecked();
+  await library.locator('[name="starts"]').fill("4");
+  await library.locator("[data-save-automation]").click();
+  await expect(library.locator("[data-notice]")).toContainText("reloading the updated settings");
+  await expect(library.locator("[data-edit-automation]")).toHaveAttribute("href", editPath);
+  const saved = await page.request.get("/api/config/automation/config/" + editPath.split("/").pop(), {headers: authHeaders});
+  expect((await saved.json()).use_blueprint.input.starts).toBe(4);
+  await library.locator("[data-toggle-automation]").click();
+  await expect(library.locator("[data-toggle-automation]")).toHaveText("Enable");
+  await library.locator("[data-toggle-automation]").click();
+  await expect(library.locator("[data-toggle-automation]")).toHaveText("Disable");
+  await library.locator("[data-circuit]").selectOption("sump");
+  await expect(library.locator('[value="mobile_app_phone_two"]')).toBeChecked();
+  await expect(library.locator('[name="alias"]')).toHaveValue("Sump pump");
+  await library.locator('[name="alias"]').fill("Sump pump alerts");
+  await library.locator('[name="leak"]').focus();
+  await library.locator('[name="leak"]').selectOption("binary_sensor.basement_moisture");
+  await library.locator('[name="rain"]').focus();
+  await library.locator('[name="rain"]').selectOption("binary_sensor.outdoor_rain");
+  await library.locator("[data-save-automation]").click();
+  await expect(library.locator("[data-notice]")).toContainText("Automation saved");
+  await expect(library.locator("[data-edit-automation]")).not.toHaveAttribute("href", editPath);
+  await expect(library.locator('[name="leak"]')).toHaveValue("binary_sensor.basement_moisture");
+  if (process.env.ANALYZER_SHOTS) {
+    await page.setViewportSize({width: 1440, height: 1100});
+    await page.evaluate(() => document.fonts.ready);
+    const bounds = await library.locator("main").boundingBox();
+    await page.screenshot({
+      path: process.env.ANALYZER_SHOTS + "/automation-library.png",
+      clip: {x: bounds.x - 20, y: bounds.y - 20, width: bounds.width + 40, height: bounds.height + 40},
+    });
+  }
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+    await library.locator("main").evaluate(el => el.scrollIntoView({block:"start"}));
+    expect(await library.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();
+    if (process.env.ANALYZER_SHOTS) {
+      await page.screenshot({path: process.env.ANALYZER_SHOTS + "/library-" + width + ".png"});
+    }
+  }
+  await page.setViewportSize({width: 1440, height: 1000});
   await page.goto(evidenceRoute + "?appliance_detail=1&circuit_id=fridge");
   const panel = page.locator("circuitsetup-energy-analyzer-panel");
   await expect(panel.getByRole("heading", { name: "Choose a meter" })).toBeVisible();

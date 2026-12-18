@@ -198,6 +198,7 @@ class FeatureStoreData:
     )
     notification_delivery_state: dict[str, Any] = field(default_factory=dict)
     weekly_digest_settings: dict[str, Any] = field(default_factory=dict)
+    automation_defaults: dict[str, Any] = field(default_factory=dict)
     appliance_schedule_settings: dict[str, dict[str, Any]] = field(
         default_factory=dict
     )
@@ -488,6 +489,7 @@ def feature_store_data_to_dict(data: FeatureStoreData) -> dict[str, Any]:
         "weekly_digest_settings": _json_mapping(
             data.weekly_digest_settings
         ),
+        "automation_defaults": _json_mapping(data.automation_defaults),
         "appliance_schedule_settings": _dict_of_dicts(
             data.appliance_schedule_settings
         ),
@@ -668,6 +670,7 @@ def feature_store_data_from_dict(raw: Mapping[str, Any] | None) -> FeatureStoreD
         weekly_digest_settings=_json_mapping(
             raw.get("weekly_digest_settings", {})
         ),
+        automation_defaults=_json_mapping(raw.get("automation_defaults", {})),
         appliance_schedule_settings=_dict_of_dicts(
             raw.get("appliance_schedule_settings", {})
         ),
@@ -876,6 +879,7 @@ def prune_events(
         appliance_notification_preferences=data.appliance_notification_preferences,
         notification_delivery_state=data.notification_delivery_state,
         weekly_digest_settings=data.weekly_digest_settings,
+        automation_defaults=data.automation_defaults,
         appliance_schedule_settings=data.appliance_schedule_settings,
         appliance_schedule_evidence=data.appliance_schedule_evidence,
         dashboard_status=data.dashboard_status,

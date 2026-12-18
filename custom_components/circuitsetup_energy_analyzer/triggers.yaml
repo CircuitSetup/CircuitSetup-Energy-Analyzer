@@ -1,0 +1,30 @@
+# The blueprints use the bare integration domain as their trigger key.
+_:
+  fields:
+    kind:
+      required: true
+      selector:
+        select:
+          translation_key: automation_kind
+          options:
+            - pressure_pump
+            - sump_pump
+            - finished
+            - refrigeration
+            - hvac
+            - water_heater
+            - ev_charging
+            - left_on
+            - power_quality
+            - energy_budget
+            - standby
+            - recovery
+    settings:
+      required: true
+      selector:
+        object: {}
+    phones:
+      default: []
+      selector:
+        text:
+          multiple: true

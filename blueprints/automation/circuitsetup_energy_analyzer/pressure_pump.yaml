@@ -1,0 +1,109 @@
+blueprint:
+  name: "CircuitSetup \u2022 Pressure or well pump"
+  description: Frequent starts or a sustained run without measured flow. Requires
+    CircuitSetup Energy Analyzer. Choose recipients or additional actions. Timers
+    restart on reload.
+  domain: automation
+  author: CircuitSetup
+  source_url: https://github.com/CircuitSetup/CircuitSetup-Energy-Analyzer/blob/master/blueprints/automation/circuitsetup_energy_analyzer/pressure_pump.yaml
+  homeassistant:
+    min_version: 2025.1.0
+  input:
+    source: {name: Circuit power (W), selector: {entity: {filter: [{domain: [sensor]}]}}}
+    health: {name: Analyzer health summary (maintenance and data quality), default: '', selector: {entity: {filter: [{domain: [sensor]}]}}}
+    max_age: {name: Maximum reading age, default: 90, selector: {number: {min: 5, max: 86400, step: 1, mode: box, unit_of_measurement: s}}}
+    cooldown: {name: Minimum time between similar alerts, default: 10, selector: {number: {min: 0, max: 10080, step: 1, mode: box, unit_of_measurement: min}}}
+    label: {name: Appliance name, default: '', selector: {text: {}}}
+    link: {name: Analyzer detail path, default: '', selector: {text: {}}}
+    starts: {name: Starts to alert on (0 disables), default: 6, selector: {number: {min: 0, max: 100, step: 1, mode: box}}}
+    window: {name: Rolling window, default: 5, selector: {number: {min: 1, max: 1440, step: 1, mode: box, unit_of_measurement: min}}}
+    runtime: {name: Run without flow (0 disables), default: 10, selector: {number: {min: 0, max: 10080, step: 1, mode: box, unit_of_measurement: min}}}
+    adaptive: {name: Use Analyzer running detection, default: false, selector: {boolean: {}}}
+    activity: {name: Analyzer activity summary or running sensor, default: '', selector: {entity: {filter: [{domain: [sensor, binary_sensor]}]}}}
+    start: {name: Start above, default: 0, selector: {number: {min: 0, max: 100000, step: 0.01, mode: box, unit_of_measurement: W}}}
+    stop: {name: Stop below, default: 0, selector: {number: {min: 0, max: 100000, step: 0.01, mode: box, unit_of_measurement: W}}}
+    on_delay: {name: Confirm start after, default: 2, selector: {number: {min: 0, max: 600, step: 1, mode: box, unit_of_measurement: s}}}
+    off_delay: {name: Confirm stop after, default: 15, selector: {number: {min: 0, max: 600, step: 1, mode: box, unit_of_measurement: s}}}
+    factor: {name: Power factor for a shared circuit, default: '', selector: {entity: {filter: [{domain: [sensor]}]}}}
+    min_pf: {name: Minimum power factor, default: 0, selector: {number: {min: 0, max: 1, step: 0.01, mode: box}}}
+    split: {name: Upper band starts at (0 disables), default: 0, selector: {number: {min: 0, max: 100000, step: 1, mode: box, unit_of_measurement: W}}}
+    upper_pf: {name: Minimum power factor in upper band, default: 0, selector: {number: {min: 0, max: 1, step: 0.01, mode: box}}}
+    bypass: {name: Ignore power factor at or above (0 disables), default: 0, selector: {number: {min: 0, max: 100000, step: 1, mode: box, unit_of_measurement: W}}}
+    flow: {name: Flow rate or flowing sensor, default: '', selector: {entity: {filter: [{domain: [sensor, binary_sensor]}]}}}
+    flowing: {name: Also require this flow indicator to be off, default: '', selector: {entity: {filter: [{domain: [binary_sensor]}]}}}
+    flow_age: {name: Maximum flow reading age, default: 180, selector: {number: {min: 5, max: 86400, step: 1, mode: box, unit_of_measurement: s}}}
+    pressure: {name: Water pressure, default: '', selector: {entity: {filter: [{domain: [sensor]}]}}}
+    valve: {name: Valve status (view only), default: '', selector: {entity: {filter: [{domain: [switch, valve, binary_sensor]}]}}}
+    mismatch: {name: Analyzer flow mismatch, default: '', selector: {entity: {filter: [{domain: [binary_sensor]}]}}}
+    recipients:
+      name: Companion App notification actions (without notify. prefix)
+      default: []
+      selector: {text: {multiple: true}}
+    targets:
+      name: Notification entities or groups (plain message)
+      default: []
+      selector: {entity: {multiple: true, filter: [{domain: notify}]}}
+    follow_up:
+      name: Additional actions
+      default: []
+      selector: {action: {}}
+mode: queued
+variables:
+  targets: !input targets
+triggers:
+  - trigger: circuitsetup_energy_analyzer
+    phones: !input recipients
+    kind: pressure_pump
+    settings:
+      source: !input source
+      health: !input health
+      max_age: !input max_age
+      cooldown: !input cooldown
+      label: !input label
+      link: !input link
+      starts: !input starts
+      window: !input window
+      runtime: !input runtime
+      adaptive: !input adaptive
+      activity: !input activity
+      start: !input start
+      stop: !input stop
+      on_delay: !input on_delay
+      off_delay: !input off_delay
+      factor: !input factor
+      min_pf: !input min_pf
+      split: !input split
+      upper_pf: !input upper_pf
+      bypass: !input bypass
+      flow: !input flow
+      flowing: !input flowing
+      flow_age: !input flow_age
+      pressure: !input pressure
+      valve: !input valve
+      mismatch: !input mismatch
+conditions:
+  - condition: template
+    value_template: "{{ trigger is defined and trigger.message is defined }}"
+actions:
+  - repeat:
+      for_each: "{{ trigger.phones }}"
+      sequence:
+        - action: "{{ 'notify.' ~ repeat.item }}"
+          continue_on_error: true
+          data:
+            title: "{{ trigger.title }}"
+            message: "{{ trigger.message }}"
+            data: "{{ dict(trigger.data, tag=this.entity_id ~ '-' ~ trigger.reason) }}"
+  - if:
+      - condition: template
+        value_template: "{{ targets | length > 0 }}"
+    then:
+      - action: notify.send_message
+        continue_on_error: true
+        target:
+          entity_id: !input targets
+        data:
+          title: "{{ trigger.title }}"
+          message: "{{ trigger.message }}"
+  - choose: []
+    default: !input follow_up

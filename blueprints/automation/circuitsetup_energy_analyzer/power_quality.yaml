@@ -1,0 +1,79 @@
+blueprint:
+  name: "CircuitSetup \u2022 Power quality"
+  description: Sustained high or low voltage, or imbalance between two legs. Requires
+    CircuitSetup Energy Analyzer. Choose recipients or additional actions. Timers
+    restart on reload.
+  domain: automation
+  author: CircuitSetup
+  source_url: https://github.com/CircuitSetup/CircuitSetup-Energy-Analyzer/blob/master/blueprints/automation/circuitsetup_energy_analyzer/power_quality.yaml
+  homeassistant:
+    min_version: 2025.1.0
+  input:
+    source: {name: Voltage (V), selector: {entity: {filter: [{domain: [sensor]}]}}}
+    health: {name: Analyzer health summary (maintenance and data quality), default: '', selector: {entity: {filter: [{domain: [sensor]}]}}}
+    max_age: {name: Maximum reading age, default: 90, selector: {number: {min: 5, max: 86400, step: 1, mode: box, unit_of_measurement: s}}}
+    cooldown: {name: Minimum time between similar alerts, default: 10, selector: {number: {min: 0, max: 10080, step: 1, mode: box, unit_of_measurement: min}}}
+    label: {name: Appliance name, default: '', selector: {text: {}}}
+    link: {name: Analyzer detail path, default: '', selector: {text: {}}}
+    low: {name: Minimum voltage, default: 110, selector: {number: {min: 0, max: 1000, step: 1, mode: box, unit_of_measurement: V}}}
+    high: {name: Maximum voltage, default: 130, selector: {number: {min: 0, max: 1000, step: 1, mode: box, unit_of_measurement: V}}}
+    second_leg: {name: Second voltage sensor, default: '', selector: {entity: {filter: [{domain: [sensor]}]}}}
+    imbalance: {name: Difference from mean between legs, default: 5, selector: {number: {min: 0.1, max: 100, step: 0.1, mode: box, unit_of_measurement: '%'}}}
+    hold: {name: Sustained for, default: 1, selector: {number: {min: 1, max: 1440, step: 1, mode: box, unit_of_measurement: min}}}
+    recipients:
+      name: Companion App notification actions (without notify. prefix)
+      default: []
+      selector: {text: {multiple: true}}
+    targets:
+      name: Notification entities or groups (plain message)
+      default: []
+      selector: {entity: {multiple: true, filter: [{domain: notify}]}}
+    follow_up:
+      name: Additional actions
+      default: []
+      selector: {action: {}}
+mode: queued
+variables:
+  targets: !input targets
+triggers:
+  - trigger: circuitsetup_energy_analyzer
+    phones: !input recipients
+    kind: power_quality
+    settings:
+      source: !input source
+      health: !input health
+      max_age: !input max_age
+      cooldown: !input cooldown
+      label: !input label
+      link: !input link
+      low: !input low
+      high: !input high
+      second_leg: !input second_leg
+      imbalance: !input imbalance
+      hold: !input hold
+conditions:
+  - condition: template
+    value_template: "{{ trigger is defined and trigger.message is defined }}"
+actions:
+  - repeat:
+      for_each: "{{ trigger.phones }}"
+      sequence:
+        - action: "{{ 'notify.' ~ repeat.item }}"
+          continue_on_error: true
+          data:
+            title: "{{ trigger.title }}"
+            message: "{{ trigger.message }}"
+            data: "{{ dict(trigger.data, tag=this.entity_id ~ '-' ~ trigger.reason) }}"
+  - if:
+      - condition: template
+        value_template: "{{ targets | length > 0 }}"
+    then:
+      - action: notify.send_message
+        continue_on_error: true
+        target:
+          entity_id: !input targets
+        data:
+          title: "{{ trigger.title }}"
+          message: "{{ trigger.message }}"
+  - choose: []
+    default: !input follow_up
