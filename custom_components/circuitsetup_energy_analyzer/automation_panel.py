@@ -1,9 +1,11 @@
 """Admin-only discovery and per-meter notification defaults for the library."""
 
+from collections import Counter
 from datetime import UTC, datetime
 from hashlib import sha256
 
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import slugify
 
 from .alert_links import appliance_detail_path
 from .automation_blueprints import bundled_blueprint
@@ -44,8 +46,55 @@ def _single(items):
     return items[0] if len(items) == 1 else ""
 
 
-def circuit_choices(meter, registry):
+def _running_helpers(circuit):
+    """Standalone running helpers often have no device registry link."""
+    return {
+        f"binary_sensor.{slugify(value)}_running"
+        for value in (circuit.circuit_id, circuit.name)
+        if value
+    }
+
+
+def _running_signal(states, entity_id):
+    """Only offer signals that the automation's running detector can read."""
+    state = states.get(entity_id)
+    if state is None:
+        return False
+    if entity_id.startswith("binary_sensor."):
+        return state.attributes.get("device_class") in {None, "running"}
+    return entity_id.startswith("sensor.") and (
+        state.state in {"on", "off"}
+        or isinstance(state.attributes.get("is_running"), bool)
+    )
+
+
+def _activity_options(meter, circuit, helper_counts, status, summary):
+    """Offer confirmed status mappings and unambiguous helpers, never raw loads."""
+    candidates = {key for key in _running_helpers(circuit) if helper_counts[key] == 1}
+    for row in meter.associations.rows(circuit.circuit_id):
+        if row["decision"] == "confirm" and row["relationship"] == "sustained":
+            candidates.add(row["entity_id"])
+        elif row["decision"] == "ignore":
+            candidates.discard(row["entity_id"])
+    if status:
+        candidates.add(status)
+    options = {key for key in candidates if _running_signal(meter.hass.states, key)}
+    if summary:
+        options.add(summary)
+    return sorted(options)
+
+
+def circuit_choices(meters, selected, registry):
     """Resolve renamed entities by unique ID and preserve entry identity."""
+    meter = meters[selected]
+    states = meter.hass.states
+    # A matching name alone is ambiguous if another meter has the same circuit.
+    helper_counts = Counter(
+        entity_id
+        for owner in meters.values()
+        for config in owner.circuit_configs
+        for entity_id in _running_helpers(config)
+    )
     result = []
     for circuit in meter.circuit_configs:
         cid = circuit.circuit_id
@@ -87,12 +136,21 @@ def circuit_choices(meter, registry):
                 sources[key], sources["second_leg"] = ids
             else:
                 sources[key] = _single(ids)
+        if sources["activity"] and states.get(sources["activity"]) is None:
+            sources["activity"] = ""
         identity = sha256(f"{meter.entry_id}\0{cid}".encode()).hexdigest()[:20]
         result.append(
             {
                 "circuit_id": cid,
                 "name": circuit.name,
                 "sources": sources,
+                "activity_options": _activity_options(
+                    meter,
+                    circuit,
+                    helper_counts,
+                    settings.get("watch_status_entity"),
+                    sources["activity"],
+                ),
                 "kind": _PROFILES.get(circuit.appliance_profile, "left_on"),
                 "id_prefix": f"csea_{identity}_",
             }
@@ -132,7 +190,7 @@ async def library_payload(hass, meters, selected):
             for key in meters
         ],
         "entry_id": selected,
-        "circuits": circuit_choices(meter, er.async_get(hass)),
+        "circuits": circuit_choices(meters, selected, er.async_get(hass)),
         "catalog": await hass.async_add_executor_job(_catalog),
         "phones": _phones(hass),
         "defaults": meter.store_data.automation_defaults,

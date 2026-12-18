@@ -444,6 +444,8 @@ def test_meter_mapping_uses_registry_and_never_guesses_between_sources():
         circuit_configs=[circuit],
         options={},
         entry_data={"rain_sensor_entity": "binary_sensor.rain"},
+        hass=SimpleNamespace(states={"sensor.renamed": SimpleNamespace()}),
+        associations=SimpleNamespace(rows=lambda _: []),
         settings_controller=SimpleNamespace(
             advanced_settings_for_circuit=lambda _: {
                 "linked_flow_sensor_entities": ["sensor.a", "sensor.b"],
@@ -456,10 +458,81 @@ def test_meter_mapping_uses_registry_and_never_guesses_between_sources():
             "m2_pump_activity_summary": "sensor.renamed",
         }.get(uid)
     )
-    row = circuit_choices(meter, registry)[0]
+    row = circuit_choices({"m2": meter}, "m2", registry)[0]
     assert row["kind"] == "pressure_pump"
     assert row["sources"]["activity"] == "sensor.renamed"
+    assert row["activity_options"] == ["sensor.renamed"]
     assert not row["sources"].get("flow")
     assert row["sources"]["factor"] == "sensor.pf"
     assert row["sources"]["pressure"] == "sensor.psi"
     assert "entry_id=m2" in row["sources"]["link"]
+
+
+def test_activity_choices_require_a_related_running_signal():
+    from custom_components.circuitsetup_energy_analyzer.automation_panel import (
+        circuit_choices,
+    )
+
+    circuit = SimpleNamespace(
+        circuit_id="well",
+        name="Pressure pump",
+        appliance_profile="well_pump",
+        sensors=[],
+    )
+    off = SimpleNamespace(state="off", attributes={})
+    states = {
+        "binary_sensor.well_running": off,
+        "binary_sensor.pressure_pump_running": off,
+        "binary_sensor.basement_motor": off,
+        "binary_sensor.ignored": off,
+        "binary_sensor.suggested": off,
+        "binary_sensor.door": off,
+        "binary_sensor.fault": SimpleNamespace(
+            state="off", attributes={"device_class": "problem"}
+        ),
+        "sensor.custom": SimpleNamespace(
+            state="Idle", attributes={"is_running": False}
+        ),
+        "sensor.raw_status": SimpleNamespace(state="rinsing", attributes={}),
+        "switch.power": off,
+    }
+    associations = [
+        {"entity_id": key, "decision": decision, "relationship": relationship}
+        for key, decision, relationship in (
+            ("binary_sensor.basement_motor", "confirm", "sustained"),
+            ("binary_sensor.ignored", "ignore", "sustained"),
+            ("binary_sensor.suggested", None, "sustained"),
+            ("binary_sensor.door", "confirm", "associated"),
+            ("binary_sensor.fault", "confirm", "sustained"),
+            ("switch.power", "confirm", "sustained"),
+            ("sensor.raw_status", "confirm", "sustained"),
+        )
+    ]
+    settings = {"watch_status_entity": "sensor.custom"}
+    meter = SimpleNamespace(
+        entry_id="m1",
+        circuit_configs=[circuit],
+        options={},
+        entry_data={},
+        hass=SimpleNamespace(states=states),
+        associations=SimpleNamespace(rows=lambda _: associations),
+        settings_controller=SimpleNamespace(
+            advanced_settings_for_circuit=lambda _: settings
+        ),
+    )
+    registry = SimpleNamespace(async_get_entity_id=lambda *args: None)
+    meters = {"m1": meter}
+    row = circuit_choices(meters, "m1", registry)[0]
+    assert not row["sources"]["activity"]  # Never auto-select a helper.
+    assert row["activity_options"] == [
+        "binary_sensor.basement_motor",
+        "binary_sensor.pressure_pump_running",
+        "binary_sensor.well_running",
+        "sensor.custom",
+    ]
+    # Ambiguous helper names require an explicit mapping. Do not offer duplicates.
+    meters["m2"] = SimpleNamespace(circuit_configs=[circuit])
+    settings["watch_status_entity"] = "binary_sensor.basement_motor"
+    assert circuit_choices(meters, "m1", registry)[0]["activity_options"] == [
+        "binary_sensor.basement_motor"
+    ]
