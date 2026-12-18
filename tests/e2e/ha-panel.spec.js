@@ -86,11 +86,27 @@ test("real Home Assistant loads panel routes and accepts a reversible mutation",
   await expect(library.locator("h1")).toHaveText("Automation library");
   await expect(library.locator("[data-recipe]")).toHaveValue("refrigeration");
   await expect(library.locator('[name="source"]')).toHaveValue("sensor.kitchen_fridge_power");
+  const activity = library.locator('[name="activity"]');
+  const checkActivity = async (helper) => {
+    await activity.focus();
+    const summary = await activity.inputValue();
+    expect(summary).toMatch(/^sensor\./);
+    expect(await activity.locator("option").evaluateAll(opts => opts.map(o => o.value)))
+      .toEqual(["", summary, helper]);
+    return summary;
+  };
+  // Both meters have a "fridge". Only the name specific to this meter is safe.
+  const fridgeSummary = await checkActivity("binary_sensor.kitchen_fridge_running");
   await library.locator("[data-circuit]").selectOption("sump");
   await expect(library.locator('[name="starts"]')).toHaveValue("3");
   await expect(library.locator('[name="source"]')).toHaveValue("sensor.sump_amps");
+  const sumpSummary = await checkActivity("binary_sensor.sump_pump_running");
+  expect(sumpSummary).not.toBe(fridgeSummary);
   await library.locator("[data-circuit]").selectOption("well");
   await expect(library.locator('[name="starts"]')).toHaveValue("6");
+  const wellSummary = await checkActivity("binary_sensor.well_running");
+  expect(wellSummary).not.toBe(sumpSummary);
+  await activity.selectOption("binary_sensor.well_running");
   await library.locator('[name="runtime"]').fill("0");
   await expect(library.locator('[name="adaptive"]')).not.toBeChecked();
   const advanced = library.locator("details[data-advanced]");
@@ -107,16 +123,25 @@ test("real Home Assistant loads panel routes and accepts a reversible mutation",
   await library.locator("[data-save-automation]").click();
   await expect(library.locator("[data-notice]")).toContainText("Automation saved");
   const editPath = await library.locator("[data-edit-automation]").getAttribute("href");
+  // Editing another field must preserve a saved helper even after it disappears.
+  const removed = await page.request.delete("/api/states/binary_sensor.well_running", {headers: authHeaders});
+  expect(removed.ok()).toBeTruthy();
   await page.reload();
   await library.locator("[data-circuit]").selectOption("well");
   await expect(library.locator('[name="runtime"]')).toHaveValue("0");
+  await expect(activity).toHaveValue("binary_sensor.well_running");
+  await activity.focus();
+  expect(await activity.locator("option").evaluateAll(opts => opts.map(o => o.value)))
+    .toEqual(["", "binary_sensor.well_running", wellSummary]);
   await expect(library.locator('[value="mobile_app_phone_one"]')).toBeChecked();
   await library.locator('[name="starts"]').fill("4");
   await library.locator("[data-save-automation]").click();
   await expect(library.locator("[data-notice]")).toContainText("reloading the updated settings");
   await expect(library.locator("[data-edit-automation]")).toHaveAttribute("href", editPath);
   const saved = await page.request.get("/api/config/automation/config/" + editPath.split("/").pop(), {headers: authHeaders});
-  expect((await saved.json()).use_blueprint.input.starts).toBe(4);
+  expect((await saved.json()).use_blueprint.input).toMatchObject({
+    starts: 4, activity: "binary_sensor.well_running",
+  });
   await library.locator("[data-toggle-automation]").click();
   await expect(library.locator("[data-toggle-automation]")).toHaveText("Enable");
   await library.locator("[data-toggle-automation]").click();

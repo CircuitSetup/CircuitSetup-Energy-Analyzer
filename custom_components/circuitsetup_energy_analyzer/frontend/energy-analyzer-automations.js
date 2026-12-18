@@ -203,7 +203,10 @@ export class AutomationMethods {
     const loadOptions = select => {
       if (select.dataset.ready) return;
       const domains = recipe.fields[select.name].selector.entity.filter[0].domain;
-      const items = Object.keys(states).filter(key => domains.includes(key.split(".")[0]));
+      // The selected value already has an option, including a saved custom helper.
+      const items = select.name === "activity"
+        ? (circuit.activity_options ?? [circuit.sources.activity]).filter(key => states[key])
+        : Object.keys(states).filter(key => domains.includes(key.split(".")[0]));
       const current = select.value;
       const fragment = document.createDocumentFragment();
       for (const key of items.sort()) {

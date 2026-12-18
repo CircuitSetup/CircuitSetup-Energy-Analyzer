@@ -71,6 +71,9 @@ async def test_disposable_home_assistant_panel(
     hass.states.async_set(
         "binary_sensor.outdoor_rain", "off", {"friendly_name": "Outdoor rain sensor"}
     )
+    for helper in ("fridge", "kitchen_fridge", "well", "sump_pump", "backup_well"):
+        hass.states.async_set(f"binary_sensor.{helper}_running", "off")
+    hass.states.async_set("binary_sensor.well_load_pattern", "off")
     hass.states.async_set(
         "sensor.well_power",
         "0",

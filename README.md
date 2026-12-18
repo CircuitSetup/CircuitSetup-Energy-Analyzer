@@ -336,7 +336,7 @@ As a Home Assistant administrator, open **Automation library** from the Analyzer
 ![Sump pump automation with two phones selected, a three-start limit in ten minutes, a two-minute run alert, and rain and moisture sensors](docs/images/readme/automation-library.png)
 
 1. Choose a meter and circuit. The library suggests a rule and fills in unambiguous sensor mappings. Check the measurement, units and any water or weather sensors. For a split circuit, choose a suitable measurement for the whole appliance.
-2. Set the limits and open **Detection and advanced settings** to adjust thresholds, debounce times, reading age and cooldown. **Use Analyzer running detection** uses the activity summary or a running binary sensor. Fixed detection uses the measured current or power. On a shared pump circuit, tune the power factor bands to your own equipment.
+2. Set the limits and open **Detection and advanced settings** to adjust thresholds, debounce times, reading age and cooldown. With **Use Analyzer running detection**, choose the circuit’s Activity Summary or a related running sensor. Fixed detection uses the measured current or power. On a shared pump circuit, tune the power factor bands to your own equipment.
 3. Choose one or more Companion App phones, notification entities or groups. Direct phone notifications can open the appliance and show pump-specific buttons. Groups receive plain text. Avoid choosing a phone both directly and through a group. **Save as meter defaults** applies to new automations only.
 4. **Send test notification** checks the selected destinations without running additional actions. Add optional follow-up actions, then **Create automation**. Saving creates a normal Home Assistant automation. Selecting the same meter, circuit and rule again updates that automation. Use **Open in Home Assistant** to see traces, disable it or remove it.
 
@@ -348,6 +348,8 @@ As a Home Assistant administrator, open **Automation library** from the Analyzer
 | [Refrigeration](blueprints/automation/circuitsetup_energy_analyzer/refrigeration.yaml), [HVAC](blueprints/automation/circuitsetup_energy_analyzer/hvac.yaml), [water heater](blueprints/automation/circuitsetup_energy_analyzer/water_heater.yaml) and [left on](blueprints/automation/circuitsetup_energy_analyzer/left_on.yaml) | Long runs, compressor inactivity, rapid starts or activity at specified hours. |
 | [Power quality](blueprints/automation/circuitsetup_energy_analyzer/power_quality.yaml), [energy budget](blueprints/automation/circuitsetup_energy_analyzer/energy_budget.yaml) and [standby](blueprints/automation/circuitsetup_energy_analyzer/standby.yaml) | Voltage limits, leg imbalance, daily energy, billing cycle forecast or excess standby watts. |
 | [Recovery](blueprints/automation/circuitsetup_energy_analyzer/recovery.yaml) | A previously confirmed health warning clears. |
+
+The running sensor list includes compatible operating status sensors you mapped or confirmed for this circuit. It also finds helpers such as `binary_sensor.sump_pump_running` when the name before `_running` matches just one circuit name or ID across your meters. Existing automations keep their saved selection.
 
 The pump rules count confirmed off-to-on transitions. Repeated readings and interrupted stop delays do not add starts. Both pumps default to fixed detection. When you opt into Analyzer detection for a pressure pump, power alone can raise a sustained load warning without counting a pump start.
 
