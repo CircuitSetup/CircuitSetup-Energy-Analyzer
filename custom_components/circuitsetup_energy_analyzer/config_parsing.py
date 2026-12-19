@@ -1013,6 +1013,7 @@ _REAL_POWER_METRIC_SUFFIXES = (
     "w",
 )
 _SOURCE_METRIC_SUFFIXES = (
+    "_harmonic",
     "_phase_angle",
     "_peak_current",
     "_peak_amps",

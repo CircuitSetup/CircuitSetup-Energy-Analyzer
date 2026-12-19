@@ -2447,14 +2447,14 @@ def _refinement_deltas(
 ) -> tuple[tuple[str, float], ...]:
     """Compare only fresh observations of the same channel across the watt step."""
 
-    def channels(sample: CircuitSample) -> dict[str, tuple[float, datetime]]:
+    def channels(sample: CircuitSample) -> dict[str, tuple[str, float, datetime]]:
         # Direct single-channel samples already carry normalized measurements.
         # Aggregated samples must use the per-source readings below.
         if not getattr(sample, "source_entity_ids", ()) and not getattr(
             sample, "refinement_readings", ()
         ):
             return {
-                role.value: (value, _source_updated_at(sample, role))
+                role.value: ("", value, _source_updated_at(sample, role))
                 for role in (
                     SensorRole.CURRENT,
                     SensorRole.PHASE_ANGLE,
@@ -2465,33 +2465,45 @@ def _refinement_deltas(
             }
         readings = {}
         seen = set()
-        for key, value, stamp in getattr(sample, "refinement_readings", ()):
+        for key, entity_id, value, stamp in getattr(sample, "refinement_readings", ()):
             if key in seen:
                 # Multiple unlabelled sensors cannot be safely paired.
                 readings.pop(key, None)
                 continue
             seen.add(key)
-            readings[key] = (value, stamp)
+            readings[key] = (entity_id, value, stamp)
         return readings
 
     after = channels(current)
     if not after:
         return ()
     before = channels(previous)
-    previous_watts = _source_updated_at(previous, SensorRole.REAL_POWER)
-    current_watts = _source_updated_at(current, SensorRole.REAL_POWER)
+
+    def watt_times(sample: CircuitSample) -> dict[str, datetime]:
+        times = {"": _source_updated_at(sample, SensorRole.REAL_POWER)}
+        for role, left, right in getattr(sample, "dual_source_times", ()):
+            if role is SensorRole.REAL_POWER:
+                times.update(a=left, b=right)
+                break
+        return times
+
+    previous_watts = watt_times(previous)
+    current_watts = watt_times(current)
     result = []
-    for key, (value, stamp) in after.items():
-        if key not in before or stamp <= before[key][1]:
+    for key, (entity_id, value, stamp) in after.items():
+        if key not in before:
             continue
-        prior, prior_stamp = before[key]
+        prior_id, prior, prior_stamp = before[key]
+        if entity_id != prior_id or stamp <= prior_stamp:
+            continue
+        leg = key.partition("_")[0]
         status = _electrical_dimension_status(
             value,
             prior,
             stamp,
             prior_stamp,
-            current_watts,
-            previous_watts,
+            current_watts.get(leg, current_watts[""]),
+            previous_watts.get(leg, previous_watts[""]),
             current.timestamp,
             previous.timestamp,
             window or timedelta(seconds=15),
@@ -3091,12 +3103,6 @@ def score_nilm_transition_breakdown(
     electrical_fit = real_fit
     if optional_electrical_fit is not None and isfinite(optional_electrical_fit):
         electrical_fit = 0.70 * real_fit + 0.30 * _nilm_unit(optional_electrical_fit)
-    if prototype.refinement_profile and edge.refinement_deltas:
-        electrical_fit = refine_nilm_score(
-            electrical_fit,
-            prototype.refinement_profile,
-            edge.refinement_deltas,
-        )
     helper = _nilm_optional_unit(helper_score)
     duration = _nilm_optional_unit(duration_state_score)
     validation = _nilm_optional_unit(validation_score)
@@ -3110,8 +3116,18 @@ def score_nilm_transition_breakdown(
         if value is not None
     ]
     available_weight = sum(weight for weight, _ in terms)
+    total = sum(weight * value for weight, value in terms) / available_weight
+    if prototype.refinement_profile and edge.refinement_deltas:
+        # Discount the final rank so equal helper evidence cannot dilute the
+        # tie-break. Charge only the electrical contribution in the breakdown.
+        refined = refine_nilm_score(
+            total, prototype.refinement_profile, edge.refinement_deltas
+        )
+        discount = min(total - refined, 0.55 * electrical_fit / available_weight)
+        electrical_fit = max(0.0, electrical_fit - discount * available_weight / 0.55)
+        total -= discount
     return NilmScoreBreakdown(
-        total=sum(weight * value for weight, value in terms) / available_weight,
+        total=total,
         electrical_fit=electrical_fit,
         helper_score=helper,
         duration_state_score=duration,
@@ -4746,7 +4762,10 @@ class NilmEdgeDetector:
         known = [
             s for s in signatures if (_model_number(s.get("median_delta_w")) or 0) > 0
         ]
-        if any(_nilm_signature_edge_score(aggregate, s) is not None for s in known):
+        if any(
+            _nilm_signature_edge_score(aggregate, s, refine=False) is not None
+            for s in known
+        ):
             return False
         separate_legs = {first.dominant_leg, second.dominant_leg} == {"a", "b"}
         if not separate_legs:
@@ -4755,7 +4774,7 @@ class NilmEdgeDetector:
                     i
                     for i, s in enumerate(known)
                     if not s.get("ignored")
-                    and (_nilm_signature_edge_score(e, s) or 0) >= 0.8
+                    and (_nilm_signature_edge_score(e, s, refine=False) or 0) >= 0.8
                 }
                 for e in (first, second)
             ]
@@ -8432,6 +8451,8 @@ def _nilm_signature_pair_score(
 def _nilm_signature_edge_score(
     edge: NilmEdge,
     spec: Mapping[str, Any],
+    *,
+    refine: bool = True,
 ) -> float | None:
     scores: list[float] = []
     expected_watts = _nilm_number(
@@ -8488,6 +8509,8 @@ def _nilm_signature_edge_score(
             scores.append(1.0)
 
     base = sum(scores) / len(scores) if scores else 1.0
+    if not refine:
+        return base
     profile = spec.get("refinement_profile")
     if (
         not profile

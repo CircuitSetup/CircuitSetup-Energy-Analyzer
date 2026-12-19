@@ -36,7 +36,10 @@ from custom_components.circuitsetup_energy_analyzer.processors.nilm_sample impor
 NOW = datetime(2026, 12, 1, tzinfo=UTC)
 
 
-def test_mains_preserves_per_leg_changes_without_counting_harmonics_as_watts():
+@pytest.mark.parametrize("steady_leg_age", [0, 30])
+def test_mains_preserves_per_leg_changes_without_counting_harmonics_as_watts(
+    steady_leg_age,
+):
     states = {}
     hass = SimpleNamespace(states=states)
     builder = SourceSampleBuilder(hass)
@@ -56,6 +59,7 @@ def test_mains_preserves_per_leg_changes_without_counting_harmonics_as_watts():
                 attributes={"unit_of_measurement": unit},
                 last_updated=NOW,
             )
+    states["sensor.mains_l1_watts"].last_updated -= timedelta(seconds=steady_leg_age)
     (config,) = circuit_configs_from_entry_data(
         {"mains_source_entities": list(states)},
         mains_sensor_roles=discovered_sensor_roles(hass, states),
@@ -149,7 +153,8 @@ def test_learning_is_robust_and_does_not_split_or_rename_a_cluster():
     assert not sparse.refinement_profile
 
 
-def test_running_assignment_refines_only_legal_matching_transitions():
+@pytest.mark.parametrize("other_evidence", [None, 1.0, 0.9])
+def test_running_assignment_refines_only_legal_matching_transitions(other_evidence):
     def model(name, harmonic):
         return _runtime_assignment_model(
             {"assignment_id": name, "signature_fingerprints": [name]},
@@ -167,9 +172,10 @@ def test_running_assignment_refines_only_legal_matching_transitions():
     models = [model("machine", -7), model("pump", 5)]
     states = {"machine": 0, "pump": 0}
     edge = NilmEdge(NOW, 500)
-    assert not reconcile_nilm_edge(edge, models, states, {}, {}, {}).accepted
+    scores = {key: other_evidence for key in states}
+    assert not reconcile_nilm_edge(edge, models, states, scores, {}, scores).accepted
     observed = replace(edge, refinement_deltas=(("harmonic_active_power", -7),))
-    decision = reconcile_nilm_edge(observed, models, states, {}, {}, {})
+    decision = reconcile_nilm_edge(observed, models, states, scores, {}, scores)
     assert decision.accepted
     assert decision.transitions[0].assignment_id == "machine"
     # A motor may coast down from a different stage. Start evidence alone
@@ -185,6 +191,71 @@ def test_running_assignment_refines_only_legal_matching_transitions():
     assert not reconcile_nilm_edge(
         observed, models, {"machine": 500, "pump": 500}, {}, {}, {}
     ).accepted
+
+
+def test_refinement_cannot_change_adjacent_start_recovery():
+    first = NilmEdge(NOW, 390, refinement_deltas=(("current", 4),))
+    second = NilmEdge(NOW + timedelta(seconds=5), 600)
+    aggregate = NilmEdge(NOW, 990)
+    for profile in ({}, {"current": [1, 0.1]}):
+        detector = NilmEdgeDetector()
+        detector._adjacent_starts = (aggregate, first, second)
+        edges = [
+            aggregate,
+            NilmEdge(NOW + timedelta(minutes=1), -390, direction="off"),
+            NilmEdge(NOW + timedelta(minutes=2), -600, direction="off"),
+        ]
+        assert detector.separate_adjacent_starts(
+            edges,
+            (
+                {"median_delta_w": 400, "refinement_profile": profile},
+                {"median_delta_w": 600},
+            ),
+        )
+        assert edges[:2] == [first, second]
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_harmonic_deltas_require_matching_leg_and_source(swap):
+    first = "sensor.mains_harmonic_a"
+    second = "sensor.mains_harmonic_b"
+    if swap:
+        second = "sensor.backup_l1_harmonic"
+        first = "sensor.mains_l1_harmonic"
+    states = {
+        key: SimpleNamespace(
+            entity_id=key,
+            state=value,
+            last_updated=NOW,
+            attributes={"unit_of_measurement": "W"},
+        )
+        for key, value in [
+            ("sensor.mains_watts", "100"), (first, "4"),
+            (second, "unavailable" if swap else "2"),
+        ]
+    }
+    hass = SimpleNamespace(states=states)
+    (config,) = circuit_configs_from_entry_data(
+        {"mains_source_entities": list(states)},
+        mains_sensor_roles=discovered_sensor_roles(hass, states),
+    )
+    builder = SourceSampleBuilder(hass)
+    before = builder.sample_for_config(config, NOW)
+    later = NOW + timedelta(seconds=10)
+    for state in states.values():
+        state.last_updated = later
+    states["sensor.mains_watts"].state = "400"
+    states[first].state = "unavailable" if swap else "-1"
+    states[second].state = "8"
+    after = builder.sample_for_config(config, later)
+    (edge,) = NilmEdgeDetector().process_many([before, after])
+    assert edge.delta_w == 300
+    if swap:
+        assert not edge.refinement_deltas
+    else:
+        assert dict(edge.refinement_deltas) == {
+            "a_harmonic_active_power": -5, "b_harmonic_active_power": 6,
+        }
 
 
 def test_stale_or_incompatible_optional_channels_cannot_inflate_the_total():

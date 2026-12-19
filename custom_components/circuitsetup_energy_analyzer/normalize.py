@@ -91,7 +91,7 @@ class NormalizedCircuitSample(CircuitSample):
     dual_source_times: tuple[tuple[SensorRole, datetime, datetime], ...] = ()
     operating_match: str | None = None
     # Keep individual channel timestamps through mains and split-phase aggregation.
-    refinement_readings: tuple[tuple[str, float, datetime], ...] = ()
+    refinement_readings: tuple[tuple[str, str, float, datetime], ...] = ()
 
     @property
     def real_power_w(self) -> float | None:
@@ -217,7 +217,9 @@ def build_circuit_sample(
         ):
             leg = normalized_leg(sensor.leg)
             key = f"{leg}_{effective_role.value}" if leg else effective_role.value
-            refinement_readings.append((key, value, source_last_updated))
+            refinement_readings.append(
+                (key, sensor.entity_id, value, source_last_updated)
+            )
         values[effective_role] = value
         source_by_role[effective_role] = sensor.entity_id
         source_updated_at_by_role[effective_role] = source_last_updated
