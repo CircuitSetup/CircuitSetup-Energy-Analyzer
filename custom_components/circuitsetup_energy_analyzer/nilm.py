@@ -2429,6 +2429,74 @@ class NilmEdge:
     )
 
 
+def retain_established_patterns(
+    previous: Iterable[Mapping[str, Any]],
+    current: Iterable[Mapping[str, Any]],
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """Carry forward distinct recurring states without evicting recent edges.
+
+    Each size class has eight slots per direction. Never extend its lifetime
+    because it was carried forward. Reviewed entries have their own lifecycle.
+    """
+    present = list(current)
+    retained: list[dict[str, Any]] = []
+    slots = {(large, start): 8 for large in (False, True) for start in (False, True)}
+    eligible = []
+    for item in previous:
+        stamp = _nilm_datetime(item.get("last_observed_at"))
+        watts = _nilm_number(item.get("median_delta_w"))
+        if (
+            stamp is None
+            or not timedelta(0) <= now - stamp <= timedelta(days=7)
+            or watts is None
+            or not isfinite(watts)
+            or (_nilm_number(item.get("occurrence_count")) or 0) < 3
+            or not item.get("feedback_fingerprint")
+            or any(
+                item.get(k)
+                for k in (
+                    "ignored",
+                    "merged_into",
+                    "user_label",
+                    "review_state",
+                    "assignment_id",
+                    "migration_status",
+                )
+            )
+        ):
+            continue
+        eligible.append((stamp, watts, item))
+    for _, watts, item in sorted(eligible, key=lambda row: row[0], reverse=True):
+        band = (abs(watts) >= 1000, watts > 0)
+        if not slots[band]:
+            continue
+        key = str(item["feedback_fingerprint"])
+        if any(
+            row.get("feedback_fingerprint") == key
+            or (
+                row.get("dominant_leg") == item.get("dominant_leg")
+                and (other := _nilm_number(row.get("median_delta_w"))) is not None
+                and (other > 0) == (watts > 0)
+                and abs(other - watts) <= max(50, abs(watts) * 0.25)
+            )
+            for row in present
+        ):
+            continue
+        direction = "on" if watts > 0 else "off"
+        saved = dict(
+            item,
+            retained_pattern=True,
+            signature_id=f"{direction}-retained-{sha256(key.encode()).hexdigest()[:16]}",
+        )
+        # Helper matches are time-local, not a persistent label.
+        saved.pop("helper_candidates", None)
+        retained.append(saved)
+        present.append(saved)
+        slots[band] -= 1
+    return retained
+
+
 # Minimum useful change in A, degrees or W. No extra dimensions participate
 # in clustering, fingerprint identity, or the initial candidate filters.
 _REFINEMENT_FLOORS = {
@@ -2574,11 +2642,12 @@ def refine_nilm_score(
     profile: tuple[tuple[str, float, float], ...],
     observed: tuple[tuple[str, float], ...],
 ) -> float:
-    """Discount contradictions only after watts, electrical and topology checks."""
+    """Refine surviving candidates, leaving missing or noisy evidence neutral."""
     if not profile or not observed:
         return score
     readings = dict(observed)
     penalties = []
+    agreement: set[str] = set()
     for key, center, spread in profile:
         if key not in readings or abs(center) < max(
             _REFINEMENT_FLOORS[key], 3 * spread
@@ -2589,6 +2658,12 @@ def refine_nilm_score(
             error = (error + 180.0) % 360.0 - 180.0
         tolerance = max(_REFINEMENT_FLOORS[key], 3 * spread, 0.25 * abs(center))
         penalties.append(min(1.0, max(0.0, abs(error) / tolerance - 1.0)))
+        if abs(error) <= 0.5 * tolerance:
+            agreement.add(key.removeprefix("a_").removeprefix("b_"))
+    # Correlated current readings on two legs are only one vote. Never
+    # outweigh a contradiction or promote a weak match by more than 0.05.
+    if len(agreement) >= 2 and not any(penalties):
+        return score + min(0.05, 0.25 * (1.0 - score))
     # The maximum discount narrowly exceeds the runtime ambiguity margin (0.15).
     # It can break an otherwise exact tie but cannot rescue a rejected load.
     return (
@@ -3118,14 +3193,16 @@ def score_nilm_transition_breakdown(
     available_weight = sum(weight for weight, _ in terms)
     total = sum(weight * value for weight, value in terms) / available_weight
     if prototype.refinement_profile and edge.refinement_deltas:
-        # Discount the final rank so equal helper evidence cannot dilute the
-        # tie-break. Charge only the electrical contribution in the breakdown.
+        # Attribute the adjustment only to the electrical term, keeping
+        # both the breakdown and the total in their original ranges.
         refined = refine_nilm_score(
             total, prototype.refinement_profile, edge.refinement_deltas
         )
-        discount = min(total - refined, 0.55 * electrical_fit / available_weight)
-        electrical_fit = max(0.0, electrical_fit - discount * available_weight / 0.55)
-        total -= discount
+        adjusted = _nilm_unit(
+            electrical_fit + (refined - total) * available_weight / 0.55
+        )
+        total += (adjusted - electrical_fit) * 0.55 / available_weight
+        electrical_fit = adjusted
     return NilmScoreBreakdown(
         total=total,
         electrical_fit=electrical_fit,
@@ -4021,6 +4098,7 @@ class NilmSignature:
     confidence_kind: str = "evidence_strength"
     confidence_semantics_version: int = NILM_CONFIDENCE_SEMANTICS_VERSION
     refinement_profile: tuple[tuple[str, float, float], ...] = ()
+    last_observed_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -4516,6 +4594,67 @@ class _SmallLoadCycles:
         )
 
 
+def common_gain_change(previous: CircuitSample, current: CircuitSample) -> float | None:
+    """Recognize a simultaneous 2:1 gain step on two dissimilar loaded legs.
+
+    A balanced 240 V transition can look proportional on both legs. Require
+    independent current, apparent and substantial reactive evidence as well.
+    """
+    if (
+        not timedelta(0)
+        < current.timestamp - previous.timestamp
+        <= timedelta(seconds=30)
+    ):
+        return None
+    a = getattr(previous, "leg_a_real_power", None)
+    b = getattr(previous, "leg_b_real_power", None)
+    if (
+        a is None
+        or b is None
+        or min(abs(a), abs(b)) < 200
+        or abs(a - b) < 0.12 * max(abs(a), abs(b))
+    ):
+        return None
+    new_a = getattr(current, "leg_a_real_power", None)
+    if new_a is None:
+        return None
+    factor = 0.5 if abs(new_a) < abs(a) else 2.0
+    if not isclose(new_a, a * factor, rel_tol=0.02):
+        return None
+
+    def measurement(sample, field):
+        value = getattr(sample, field, None)
+        if value is not None or not field.endswith("_current"):
+            return value
+        # Mains aggregate samples keep per-leg amps in the timestamped
+        # refinement readings. Require a recent observation for each leg.
+        for key, _, reading, stamp in getattr(sample, "refinement_readings", ()):
+            if key == field.removeprefix("leg_") and abs(
+                sample.timestamp - stamp
+            ) <= timedelta(seconds=6):
+                return reading
+        return None
+
+    for field, minimum, tolerance in (
+        ("leg_a_real_power", 200, 0.02),
+        ("leg_b_real_power", 200, 0.02),
+        ("leg_a_current", 1, 0.02),
+        ("leg_b_current", 1, 0.02),
+        ("apparent_power", 400, 0.02),
+        ("reactive_power", 100, 0.04),
+    ):
+        old = measurement(previous, field)
+        new = measurement(current, field)
+        if (
+            old is None
+            or new is None
+            or abs(old) < minimum
+            or not isclose(new, old * factor, rel_tol=tolerance)
+        ):
+            return None
+    return factor
+
+
 class NilmEdgeDetector:
     """Detect significant mains real-power transitions."""
 
@@ -4539,6 +4678,7 @@ class NilmEdgeDetector:
         )
         self.confirmation_max_interval = confirmation_max_interval
         self._previous: CircuitSample | None = None
+        self.last_gain_change_at: datetime | None = None
         self._pending: tuple[CircuitSample, CircuitSample, int, str] | None = None
         self._ramp_baseline: CircuitSample | None = None
         self._ramp_direction = 0
@@ -4599,8 +4739,16 @@ class NilmEdgeDetector:
                 and not _real_power_observation_advanced(self._previous, sample)
             ):
                 return []
-        if sample.real_power is None or not isfinite(sample.real_power):
-            self._previous = None
+        missing = sample.real_power is None or not isfinite(sample.real_power)
+        if missing or (
+            self._previous is not None
+            and common_gain_change(self._previous, sample) is not None
+        ):
+            if not missing:
+                self.last_gain_change_at = sample.timestamp
+                self._stable_changes_w.clear()
+                self._noise_spread_w = None
+            self._previous = None if missing else sample
             self._pending = None
             self._small = _SmallLoadCycles()
             self._middle_step = None
@@ -6683,6 +6831,13 @@ _MISSING_FEATURE_DISTANCE_PENALTY = 0.10
 
 def cluster_recurring_signatures(edges: Iterable[NilmEdge]) -> list[NilmSignature]:
     """Cluster recurring edges without allowing transitive similarity bridges."""
+    return [signature for signature, _ in recurring_signature_groups(edges)]
+
+
+def recurring_signature_groups(
+    edges: Iterable[NilmEdge],
+) -> list[tuple[NilmSignature, tuple[NilmEdge, ...]]]:
+    """Keep training membership available for independent history validation."""
     policy = NilmClusteringPolicy()
     clusters = _cluster_recurring_edges(
         edges,
@@ -6690,7 +6845,7 @@ def cluster_recurring_signatures(edges: Iterable[NilmEdge]) -> list[NilmSignatur
         day_key=lambda value: value.astimezone(UTC).date(),
     )
     support = _cluster_on_off_support(clusters, policy=policy)
-    signatures: list[NilmSignature] = []
+    signatures: list[tuple[NilmSignature, tuple[NilmEdge, ...]]] = []
     for cluster in clusters:
         if len(cluster.members) < policy.min_occurrences:
             continue
@@ -6702,7 +6857,7 @@ def cluster_recurring_signatures(edges: Iterable[NilmEdge]) -> list[NilmSignatur
             paired_occurrence_count=support.get(id(cluster), (0, 0.0))[0],
             on_off_support=support.get(id(cluster), (0, 0.0))[1],
         )
-        signatures.append(signature)
+        signatures.append((signature, tuple(cluster.members)))
     return signatures
 
 
@@ -7327,6 +7482,7 @@ def _signature_from_cluster(
         split_phase_type=cluster.split_phase_type,
         unique_day_count=day_count,
         observation_span_seconds=round(span_seconds, 3),
+        last_observed_at=max(edge.timestamp for edge in members),
         dispersion_w=round(stats["delta_w"].mad or 0.0, 3),
         dispersion_var=_round_optional(stats["delta_var"].mad),
         dispersion_va=_round_optional(stats["delta_va"].mad),

@@ -48,6 +48,7 @@ NILM_DETECTION_MIN_DELTA_W_BY_SENSITIVITY = {
     "quiet": 150.0,
     "balanced": 100.0,
     "sensitive": 50.0,
+    "adaptive": 25.0,
 }
 SENSITIVITY_LABELS = {
     key: _ux_text("sensitivity_labels", key)
@@ -94,7 +95,8 @@ def alert_policy_name_for_sensitivity(value: Any) -> str:
 
 def normalize_nilm_detection_sensitivity(value: Any) -> str:
     """Return a supported NILM detection sensitivity preset."""
-    return normalize_sensitivity(value or DEFAULT_NILM_DETECTION_SENSITIVITY)
+    preset = str(value or DEFAULT_NILM_DETECTION_SENSITIVITY).strip().lower()
+    return preset if preset in NILM_DETECTION_MIN_DELTA_W_BY_SENSITIVITY else "balanced"
 
 
 def nilm_detection_min_delta_w(value: Any) -> float:

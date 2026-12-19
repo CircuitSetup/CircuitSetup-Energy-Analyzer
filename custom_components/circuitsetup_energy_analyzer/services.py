@@ -24,7 +24,7 @@ from .nilm_interval_evidence import (
     extract_reference_intervals,
     normalize_power_samples,
 )
-from .ux import SENSITIVITY_VALUES
+from .ux import NILM_DETECTION_MIN_DELTA_W_BY_SENSITIVITY, SENSITIVITY_VALUES
 
 SERVICE_RELEARN_BASELINE = "relearn_baseline"
 SERVICE_MARK_CIRCUIT_MIXED = "mark_circuit_mixed"
@@ -237,7 +237,7 @@ SENSITIVITY_SERVICE_SCHEMA = _schema(
 )
 NILM_DETECTION_SENSITIVITY_SERVICE_SCHEMA = _schema(
     required=(ATTR_PRESET,),
-    optional=(ATTR_CIRCUIT_ID, ATTR_ENTITY_ID),
+    optional=(ATTR_CIRCUIT_ID, ATTR_ENTRY_ID, ATTR_ENTITY_ID),
 )
 ENERGY_USAGE_SETTINGS_SERVICE_SCHEMA = _schema(
     optional=(
@@ -1682,7 +1682,7 @@ async def _dispatch_service(hass: Any, service: str, data: dict[str, Any]) -> No
                 "async_set_nilm_detection_sensitivity",
                 circuit_id,
                 _service_sensitivity_preset(
-                    data.get(ATTR_PRESET),
+                    data.get(ATTR_PRESET), nilm=True,
                 ),
             )
         elif service == SERVICE_SET_ENERGY_USAGE_SETTINGS:
@@ -1863,12 +1863,20 @@ def _service_circuit_id(
 
 def _service_sensitivity_preset(
     value: Any,
+    *,
+    nilm: bool = False,
 ) -> str:
     normalized = str(value or "").strip().lower()
-    if normalized in SENSITIVITY_VALUES:
+    if normalized in (
+        NILM_DETECTION_MIN_DELTA_W_BY_SENSITIVITY if nilm else SENSITIVITY_VALUES
+    ):
         return normalized
 
-    choices = ", ".join(_SENSITIVITY_SERVICE_OPTIONS)
+    choices = ", ".join(
+        NILM_DETECTION_MIN_DELTA_W_BY_SENSITIVITY
+        if nilm
+        else _SENSITIVITY_SERVICE_OPTIONS
+    )
     raise ServiceValidationError(
         translation_domain=DOMAIN,
         translation_key="invalid_sensitivity",

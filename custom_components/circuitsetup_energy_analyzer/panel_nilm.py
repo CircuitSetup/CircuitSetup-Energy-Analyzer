@@ -132,7 +132,7 @@ from .services import (
     SERVICE_VALIDATE_NILM_SESSION,
 )
 from .unknown_loads import nilm_session_shutoff_id
-from .ux import friendly_feature_name
+from .ux import NILM_DETECTION_MIN_DELTA_W_BY_SENSITIVITY, friendly_feature_name
 
 MAX_NILM_PANEL_SIGNATURES = 5
 MAX_NILM_MERGE_TARGET_OPTIONS = 5
@@ -401,6 +401,11 @@ def _nilm_workspace_read_snapshot(
             ),
             store_data=snapshot_store,
             state=snapshot_state,
+            _nilm_detectors={
+                selected_circuit_id: SimpleNamespace(
+                    last_gain_change_at=sensitivity.get("last_gain_change_at")
+                )
+            },
             _nilm_unmatched_edges={
                 selected_circuit_id: _nilm_workspace_snapshot_value(
                     getattr(coordinator, "_nilm_unmatched_edges", {}).get(
@@ -1826,9 +1831,15 @@ def _nilm_workspace_sensitivity(
     }
     if recommendation is not None:
         action["data"][ATTR_PRESET] = recommendation
+    detector = getattr(coordinator, "_nilm_detectors", {}).get(circuit_id)
+    change = getattr(detector, "last_gain_change_at", None)
+    if isinstance(change, datetime):
+        change = change.isoformat()
     return {
+        **({"last_gain_change_at": change} if change else {}),
         "current": current,
         "effective_minimum_edge_w": threshold,
+        "presets": dict(NILM_DETECTION_MIN_DELTA_W_BY_SENSITIVITY),
         "recommendation": recommendation,
         "action": action,
     }

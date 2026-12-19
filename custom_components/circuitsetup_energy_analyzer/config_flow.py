@@ -1115,6 +1115,13 @@ def _text_selector() -> Any:
     return _selector({"text": {"multiple": False}}, str)
 
 
+def nilm_sensitivity_options() -> list[dict[str, str]]:
+    return [
+        *sensitivity_options(),
+        {"value": "adaptive", "label": "Adaptive (25 W minimum)"},
+    ]
+
+
 def sensitivity_options() -> list[dict[str, str]]:
     return [
         {"value": value, "label": _SENSITIVITY_LABELS[value]}
@@ -1385,7 +1392,7 @@ def _assignment_schema(group: Mapping[str, Any]) -> Any:
                         DEFAULT_NILM_DETECTION_SENSITIVITY,
                     )
                 ),
-            ): _select_selector(sensitivity_options()),
+            ): _select_selector(nilm_sensitivity_options()),
             vol.Required(
                 FIELD_CIRCUIT_RETENTION_MODE,
                 default=str(group.get("retention_mode") or DEFAULT_RETENTION_MODE),
@@ -1480,7 +1487,7 @@ def _mains_schema(
         vol.Optional(
             CONF_NILM_DETECTION_SENSITIVITY,
             default=_mains_nilm_detection_sensitivity_from_config(config),
-        ): _select_selector(sensitivity_options()),
+        ): _select_selector(nilm_sensitivity_options()),
     }
     known_load_options = _known_load_circuit_options_from_config(config)
     if _config_has_enabled_nilm_detection_source(config) and known_load_options:
@@ -1735,7 +1742,7 @@ def _nilm_schema(
                 vol.Optional(
                     CONF_NILM_DETECTION_SENSITIVITY,
                     default=_mains_nilm_detection_sensitivity_from_config(config),
-                ): _select_selector(sensitivity_options()),
+                ): _select_selector(nilm_sensitivity_options()),
             }
         )
     known_load_options = _known_load_circuit_options_from_config(config)

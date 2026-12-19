@@ -265,6 +265,21 @@ Enable **NILM Detection** for the sources you want to review under **Configure >
 The two scores answer different questions. The **97% association score** describes how closely door movements and power changes line up. The **60% evidence strength** describes the recurring electrical pattern. Compare another run before you accept the suggested name.
 
 <details>
+<summary>Compare detection settings and check mains calibration</summary>
+
+As a Home Assistant administrator, open **Load Separation** on a mains source and choose **Compare identification with circuit meters**. The Analyzer uses 48 hours of Recorder history from the same meter and up to 16 separately measured circuits. The first day supplies initial training. During the second day each test uses only earlier events for learning.
+
+Compare **Quiet** (150 W), **Balanced** (100 W), **Sensitive** (50 W) and **Adaptive** (25 W) under **Advanced: detection sensitivity**. Meter noise can raise each minimum. A comparison leaves the setting unchanged. Check another period before using **Apply minimum**.
+
+- **Identified correctly** counts correct circuit matches across all isolated, stable increases of at least 50 W. A circuit can contain several appliances, and one appliance run can produce several increases.
+- **Precision** considers only named predictions with a matching reference. Check unidentified starts and unverified predictions as well.
+- The replay tests mains detection before subtracting known loads. It estimates how well the system can separate patterns. It does not certify appliance identities or energy totals.
+
+If repeated large changes suggest a calibration issue, check the meter and CT settings. When the ratio returns to normal and the Analyzer can verify the old two-leg events, it offers a preview for rebuilding unreviewed fingerprints. Check the exclusion count and confirm the old gain affected both legs, with harmonic watts already at the correct scale. Applying a preview leaves Recorder readings and meter calibration unchanged. Reviewed or assigned data blocks replacement.
+
+</details>
+
+<details>
 <summary>Label a time interval or validate it against another sensor</summary>
 
 Drag across the measured graph and choose **Label appliance interval**. **Save** or **Save Changes** commits the edit. **Cancel** discards it. On a shared circuit with a primary appliance, **Confirm primary appliance** preserves its identity. **Expected** keeps the load in the model without publishing it.

@@ -486,7 +486,7 @@ def test_panel_module_version_advances_combined_frontend() -> None:
         PANEL_MODULE_VERSION,
     )
 
-    assert PANEL_MODULE_VERSION == "20261217-4"
+    assert PANEL_MODULE_VERSION == "20261219-1"
 
 
 def test_nilm_finished_alert_exposes_completion_decisions() -> None:
@@ -1953,6 +1953,12 @@ def test_nilm_workspace_payload_includes_label_interval_actions_and_is_bounded()
     assert payload["sensitivity"] == {
         "current": "balanced",
         "effective_minimum_edge_w": 100.0,
+        "presets": {
+            "quiet": 150.0,
+            "balanced": 100.0,
+            "sensitive": 50.0,
+            "adaptive": 25.0,
+        },
         "recommendation": "sensitive",
         "action": {
             "domain": DOMAIN,

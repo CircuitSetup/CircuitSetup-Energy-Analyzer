@@ -5987,7 +5987,7 @@ async def test_set_nilm_detection_sensitivity_service_rejects_unknown_preset() -
     assert exc_info.value.translation_key == "invalid_sensitivity"
     assert exc_info.value.translation_placeholders == {
         "value": "noisy",
-        "choices": "quiet, balanced, sensitive",
+        "choices": "quiet, balanced, sensitive, adaptive",
     }
 
     assert coordinator.calls == []

@@ -1219,6 +1219,10 @@ export class PanelShellMethods {
           color: var(--primary-color, #0b6bcb);
           font-size: 12px;
         }
+        .nilm-comparison { border-collapse: collapse; width: 100%; }
+        .nilm-comparison th, .nilm-comparison td { padding: 8px; text-align: right; border-bottom: 1px solid var(--divider-color); font-variant-numeric: tabular-nums; }
+        .nilm-comparison th:first-child { text-align: left; }
+        [data-nilm-comparison] summary { cursor: pointer; padding: 8px 0; }
         .nilm-workspace {
           display: grid;
           gap: 18px;
@@ -1786,6 +1790,10 @@ export class PanelShellMethods {
       this._loadNilmWorkspace(this._evidenceRequestId, this._loadedRouteKey || this._routeKey())
     ));
     this._listen("[data-nilm-sensitivity-action]", () => this._applyNilmSensitivity());
+    this._listen("[data-nilm-apply-minimum]", () => this._applyNilmSensitivity(
+      this.shadowRoot.querySelector("[data-nilm-minimum]").value));
+    this._listen("[data-nilm-evaluate]", () => this._compareNilmHistory());
+    this._listen("[data-nilm-rebuild]", () => this._compareNilmHistory(true));
     for (const select of this.shadowRoot.querySelectorAll("[data-nilm-source-picker]")) {
       select.addEventListener("change", () => this._navigate(select.value));
     }
