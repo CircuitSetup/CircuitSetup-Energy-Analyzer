@@ -2153,7 +2153,10 @@ def _signature_electrical_score(
         and (right.delta_w < 0) == (left.median_delta_w < 0)
     ):
         score = refine_nilm_score(
-            score, left.refinement_profile, right.refinement_deltas
+            score,
+            left.refinement_profile,
+            right.refinement_deltas,
+            reward_agreement=False,
         )
     return round(score, 6)
 

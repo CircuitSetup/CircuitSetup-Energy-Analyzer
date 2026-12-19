@@ -4025,7 +4025,7 @@
           "note": "Precision counts named predictions on matched circuits. Unverified predictions fall outside the reference set. Noise can raise each minimum.",
           "recommended": "The replay favors {preset}. Check a fresh period before changing settings.",
           "ratio": "Median mains change was {ratio}× the branch change across {count} large transitions.",
-          "warning": "Check CT calibration. This replay compensates for the estimated ratio on watts, amps, VA and VAR. Harmonic watts and phase angle keep their recorded scale.",
+          "warning": "Check CT calibration. Replay adjusts watts, amps, VA and VAR only when the training period supports a correction. Harmonic watts and phase angle keep their recorded scale.",
           "unknown": "Insufficient independent high-load changes to check calibration.",
           "preview": "Rebuild {profiles} fingerprints from {events} retained events and exclude {excluded} transitions between calibration periods.",
           "apply": "Rebuild unreviewed fingerprints",

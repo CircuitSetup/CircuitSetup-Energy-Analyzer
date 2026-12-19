@@ -2429,6 +2429,30 @@ class NilmEdge:
     )
 
 
+def _same_learning_pattern(
+    left: Mapping[str, Any], right: Mapping[str, Any], policy: NilmClusteringPolicy
+) -> bool:
+    """Use the clustering limits for shared evidence, even at low wattage."""
+    if left.get("feedback_fingerprint") == right.get("feedback_fingerprint"):
+        return True
+    if any(left.get(k) != right.get(k) for k in ("dominant_leg", "split_phase_type")):
+        return False
+    for _, attr, ratio, floor in _CLUSTER_FEATURES:
+        key = attr if attr == "leg_balance_ratio" else f"median_{attr}"
+        a, b = _nilm_number(left.get(key)), _nilm_number(right.get(key))
+        if a is None or b is None:
+            if attr == "delta_w":
+                return False
+            continue
+        if attr == "delta_w" and (a > 0) != (b > 0):
+            return False
+        if _nilm_normalized_feature_distance(
+            a, b, ratio=getattr(policy, ratio), floor=getattr(policy, floor)
+        ) > policy.max_centroid_distance:
+            return False
+    return True
+
+
 def retain_established_patterns(
     previous: Iterable[Mapping[str, Any]],
     current: Iterable[Mapping[str, Any]],
@@ -2439,6 +2463,7 @@ def retain_established_patterns(
     Each size class has eight slots per direction. Never extend its lifetime
     because it was carried forward. Reviewed entries have their own lifecycle.
     """
+    policy = NilmClusteringPolicy()
     present = list(current)
     retained: list[dict[str, Any]] = []
     slots = {(large, start): 8 for large in (False, True) for start in (False, True)}
@@ -2472,16 +2497,7 @@ def retain_established_patterns(
         if not slots[band]:
             continue
         key = str(item["feedback_fingerprint"])
-        if any(
-            row.get("feedback_fingerprint") == key
-            or (
-                row.get("dominant_leg") == item.get("dominant_leg")
-                and (other := _nilm_number(row.get("median_delta_w"))) is not None
-                and (other > 0) == (watts > 0)
-                and abs(other - watts) <= max(50, abs(watts) * 0.25)
-            )
-            for row in present
-        ):
+        if any(_same_learning_pattern(row, item, policy) for row in present):
             continue
         direction = "on" if watts > 0 else "off"
         saved = dict(
@@ -2641,6 +2657,8 @@ def refine_nilm_score(
     score: float,
     profile: tuple[tuple[str, float, float], ...],
     observed: tuple[tuple[str, float], ...],
+    *,
+    reward_agreement: bool = True,
 ) -> float:
     """Refine surviving candidates, leaving missing or noisy evidence neutral."""
     if not profile or not observed:
@@ -2662,7 +2680,7 @@ def refine_nilm_score(
             agreement.add(key.removeprefix("a_").removeprefix("b_"))
     # Correlated current readings on two legs are only one vote. Never
     # outweigh a contradiction or promote a weak match by more than 0.05.
-    if len(agreement) >= 2 and not any(penalties):
+    if reward_agreement and len(agreement) >= 2 and not any(penalties):
         return score + min(0.05, 0.25 * (1.0 - score))
     # The maximum discount narrowly exceeds the runtime ambiguity margin (0.15).
     # It can break an otherwise exact tie but cannot rescue a rejected load.
@@ -3196,7 +3214,10 @@ def score_nilm_transition_breakdown(
         # Attribute the adjustment only to the electrical term, keeping
         # both the breakdown and the total in their original ranges.
         refined = refine_nilm_score(
-            total, prototype.refinement_profile, edge.refinement_deltas
+            total,
+            prototype.refinement_profile,
+            edge.refinement_deltas,
+            reward_agreement=total >= 0.70,
         )
         adjusted = _nilm_unit(
             electrical_fit + (refined - total) * available_weight / 0.55
@@ -7994,6 +8015,20 @@ def pair_nilm_sessions_for_signatures(
         [_nilm_signature_edge_score(edge, spec) for spec in specs]
         for edge in on_edges
     ]
+
+    # Penalize conflicts before applying the confidence gate. Only rank
+    # qualified candidates with positive agreement, once per start and spec.
+    ranked_scores: dict[tuple[int, int], float] = {}
+
+    def rank_score(i: int, j: int, base: float) -> float:
+        if not on_edges[i].refinement_deltas or not specs[j].get("refinement_profile"):
+            return base
+        if (i, j) not in ranked_scores:
+            ranked_scores[i, j] = _nilm_signature_edge_score(
+                on_edges[i], specs[j], reward_agreement=True
+            ) or base
+        return ranked_scores[i, j]
+
     # A saved start can age out before its stop or lose its signature. If
     # replay cannot even reopen that start, only it may use the stop. Apply
     # this before scoring so another start can match its own alternative.
@@ -8145,6 +8180,8 @@ def pair_nilm_sessions_for_signatures(
                 score = _clamp((pair_score + (2.0 * on_signature_score)) / 3.0)
                 if score <= min_confidence:
                     continue
+                ranked = rank_score(on_index, spec_index, on_signature_score)
+                score = _clamp((pair_score + (2.0 * ranked)) / 3.0)
                 spec = specs[spec_index]
                 candidates.append(
                     _NilmSessionCandidate(
@@ -8297,9 +8334,9 @@ def pair_nilm_sessions_for_signatures(
             continue
         ranked_specs = sorted(
             (
-                (score, spec)
-                for spec in specs
-                if (score := _nilm_signature_edge_score(on_edge, spec)) is not None
+                (rank_score(on_index, j, score), spec)
+                for j, spec in enumerate(specs)
+                if (score := on_signature_scores[on_index][j]) is not None
                 and score > min_confidence
             ),
             key=lambda item: (
@@ -8609,6 +8646,7 @@ def _nilm_signature_edge_score(
     spec: Mapping[str, Any],
     *,
     refine: bool = True,
+    reward_agreement: bool = False,
 ) -> float | None:
     scores: list[float] = []
     expected_watts = _nilm_number(
@@ -8675,7 +8713,10 @@ def _nilm_signature_edge_score(
     ):
         return base
     return refine_nilm_score(
-        base, nilm_refinement_profile(profile), edge.refinement_deltas
+        base,
+        nilm_refinement_profile(profile),
+        edge.refinement_deltas,
+        reward_agreement=reward_agreement,
     )
 
 

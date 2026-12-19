@@ -37,7 +37,7 @@ class ScalePeriod:
     count: int
 
 
-def stable_steps(rows: list[Power]) -> list[Power]:
+def stable_steps(rows: list[Power], *, minimum_w: float = 50) -> list[Power]:
     """Require two stable readings on either side, excluding stale gaps."""
     result = []
     for i in range(2, len(rows) - 1):
@@ -50,7 +50,7 @@ def stable_steps(rows: list[Power]) -> list[Power]:
         low, left, right, high = before[1], prev[1], now[1], after[1]
         change = (right + high - low - left) / 2
         if (
-            change >= 50
+            change >= minimum_w
             and right - left >= 0.55 * change
             and min(right, high) - max(low, left) >= 0.5 * change
             and max(abs(left - low), abs(high - right)) <= max(30, 0.35 * change)
@@ -339,6 +339,9 @@ def rebuild_edges(
     dropped = changed = 0
     for edge in retained:
         t = edge.timestamp
+        if t < periods[0].first:
+            # An even earlier gain is unknown. Never rewrite or drop those events.
+            return None
         ratio = scale_at(t, periods)
         if ratio == 1:
             result.append(edge)

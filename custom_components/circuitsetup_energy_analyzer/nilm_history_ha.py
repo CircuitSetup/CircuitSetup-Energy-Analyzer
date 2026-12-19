@@ -165,18 +165,33 @@ def _consume_chunk(rows, configs, samples, branches, start, end):
 
 
 def _analyse(samples, branches, refs, current, start, stop):
-    steps = sorted(
-        (t, key, w) for key, values in branches.items() for t, w in stable_steps(values)
-    )
+    # Every preset is scored against the same independently metered starts.
+    minimum = min(NILM_DETECTION_MIN_DELTA_W_BY_SENSITIVITY.values())
+
+    def references(until):
+        return sorted(
+            (t, key, w)
+            for key, values in branches.items()
+            for t, w in stable_steps(
+                [row for row in values if row[0] < until], minimum_w=minimum
+            )
+        )
+
+    steps = references(stop)
     if not steps or len(samples) < 4:
         return {"status": "insufficient_history"}, []
     powers = [(s.timestamp, s.real_power) for s in samples if s.real_power is not None]
     periods = scale_periods(steps, stable_steps(powers))
-    # Reserve the first half for training. Never train on the current test batch.
+    # Full-window ratios are diagnostic only. Fit the correction before
+    # the holdout, including the stable reading after each reference step.
     test_start = start + (stop - start) / 2
+    training = scale_periods(
+        references(test_start), stable_steps([r for r in powers if r[0] < test_start])
+    )
+    gain_changed = [p.ratio for p in training] != [p.ratio for p in periods]
     scores = {}
     for name, floor in NILM_DETECTION_MIN_DELTA_W_BY_SENSITIVITY.items():
-        events = detect(samples, periods, floor)
+        events = detect(samples, training, floor)
         if len(events) > 5000:
             raise ValueError("Too many transitions to replay")
         scores[name] = dict(evaluate(events, steps, test_start), floor_w=floor)
@@ -184,7 +199,7 @@ def _analyse(samples, branches, refs, current, start, stop):
         "status": "ready",
         "current": current,
         "results": scores,
-        "recommended": recommend(scores, current),
+        "recommended": None if gain_changed else recommend(scores, current),
         "hours": (stop - start).total_seconds() / 3600,
         "test_start": test_start.isoformat(),
         "end": stop.isoformat(),

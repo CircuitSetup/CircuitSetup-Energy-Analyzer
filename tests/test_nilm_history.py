@@ -1,5 +1,6 @@
 """NILM learning and independently metered history replay contracts."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from custom_components.circuitsetup_energy_analyzer import nilm, ux
@@ -36,6 +37,41 @@ def test_established_patterns_expire_without_displacing_recent_learning():
         [old], [dict(recent, median_delta_w=2550)], NOW
     )
     assert not nilm.retain_established_patterns([dict(old, ignored=True)], [], NOW)
+    assert nilm.retain_established_patterns(
+        [dict(old, median_delta_w=35)], [dict(recent, median_delta_w=70)], NOW
+    )
+    assert nilm.retain_established_patterns(
+        [dict(old, median_delta_var=500)],
+        [dict(recent, median_delta_w=2550, median_delta_var=10)],
+        NOW,
+    )
+
+
+def test_agreement_only_ranks_eligible_matches():
+    start = nilm.NilmEdge(
+        NOW, 1090, refinement_deltas=(("a_current", 7), ("a_phase_angle", 30))
+    )
+    spec = {
+        "signature_fingerprint": "motor",
+        "median_delta_w": 1000,
+        "refinement_profile": {"a_current": [7, 0.1], "a_phase_angle": [30, 1]},
+    }
+
+    def match(cutoff, specs):
+        return nilm.pair_nilm_sessions_for_signatures(
+            [start],
+            mains_circuit_id="mains",
+            signature_specs=specs,
+            min_confidence=cutoff,
+            ambiguity_margin=0.01,
+        )
+
+    # A 90 W residual scores 0.64 before considering optional evidence.
+    assert not match(0.66, [spec])
+    other = dict(spec, signature_fingerprint="other", refinement_profile={})
+    (winner,) = match(0.6, [other, spec])
+    assert not winner.ambiguous
+    assert winner.signature_fingerprint == "motor"
 
 
 def test_electrical_agreement_requires_independent_reliable_measurements():
@@ -154,6 +190,8 @@ def test_backfill_only_corrects_confirmed_transitions_and_never_twice():
     assert [e.delta_w for e in rebuilt] == [1500, 400]
     assert a.delta_w == 3000
     assert h.rebuild_edges(rebuilt, rows, periods) is None
+    earlier = replace(a, timestamp=NOW - timedelta(seconds=1))
+    assert h.rebuild_edges([earlier, a, b, c], rows, periods) is None
     assert h.rebuild_edges([a, b, c], rows, periods[:1]) is None
 
 
@@ -341,7 +379,7 @@ def test_branch_groups_do_not_swallow_one_second_reporting():
     assert [w for _, w in ha.branch_power(data, ["a", "b"])] == [0, 2, 4, 6, 8]
 
 
-def test_history_analysis_runs_all_presets_without_mixing_circuits():
+def test_history_analysis_runs_all_presets_without_mixing_circuits(monkeypatch):
     from types import SimpleNamespace
 
     from custom_components.circuitsetup_energy_analyzer import nilm_history_ha as ha
@@ -392,6 +430,40 @@ def test_history_analysis_runs_all_presets_without_mixing_circuits():
         assert report["results"][preset]["references"] == 10
         assert report["results"][preset]["correct"] == 10
     assert report["recommended"] is None
+
+    small, _ = ha._analyse(
+        [
+            replace(s, real_power=200 + (35 if w else 0))
+            for s, (_, w) in zip(samples, powers, strict=True)
+        ],
+        {"branch": [(t, 35 if w else 0) for t, w in powers]},
+        [reference],
+        "sensitive",
+        NOW,
+        NOW + timedelta(seconds=2400),
+    )
+    assert all(row["references"] == 10 for row in small["results"].values())
+    assert small["results"]["adaptive"]["correct"] > 0
+
+    # Calibration visible only in the holdout may warn, never tune the replay.
+    seen = []
+
+    def record(samples, periods, floor):
+        seen.append(periods)
+        return []
+
+    monkeypatch.setattr(ha, "detect", record)
+    late, _ = ha._analyse(
+        samples,
+        {"branch": [(t, w / 2) for t, w in powers[120:]]},
+        [reference],
+        "sensitive",
+        NOW,
+        NOW + timedelta(seconds=2400),
+    )
+    assert late["calibration"][0]["ratio"] == 2
+    assert seen == [[], [], [], []]
+    assert late["recommended"] is None
 
 
 def test_common_gain_jump_does_not_learn_a_shutoff():
