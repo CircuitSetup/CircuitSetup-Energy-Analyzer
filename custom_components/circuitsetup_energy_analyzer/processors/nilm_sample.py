@@ -46,12 +46,14 @@ from ..nilm import (
     known_load_attribution_records,
     nilm_helper_candidate_to_dict,
     nilm_known_load_attribution_to_dict,
+    nilm_refinement_profile,
     nilm_residual_point_quality_key,
     nilm_session_to_dict,
     nilm_signature_fingerprint,
     nilm_signature_fingerprint_v1,
     nilm_signature_is_assignable,
     nilm_signature_is_off_direction,
+    nilm_stored_deltas,
     nilm_transition_tolerance_w,
     normalize_nilm_assignment_model,
     pair_nilm_sessions_for_signatures,
@@ -1720,6 +1722,11 @@ class NilmSampleProcessor:
                 "legacy_feedback_fingerprint": legacy_feedback_fingerprint,
                 "fingerprint_revision": 2,
             }
+            if signature.refinement_profile:
+                payload["refinement_profile"] = {
+                    key: [center, spread]
+                    for key, center, spread in signature.refinement_profile
+                }
             assignment = next(
                 (
                     item
@@ -3034,8 +3041,8 @@ def _runtime_assignment_model(
 ) -> NilmAssignmentModel:
     assignment_id = str(assignment.get("assignment_id") or "").strip()
     normalized = normalize_nilm_assignment_model(assignment)
+    signatures = tuple(signature_specs)
     if not normalized["transition_prototypes"]:
-        signatures = tuple(signature_specs)
         by_key = _nilm_signatures_by_key(signatures)
         provisional = []
         legacy_provisional = []
@@ -3136,6 +3143,25 @@ def _runtime_assignment_model(
         if component_eligible
         if item["direction"] == ("on" if item["delta_w"] > 0 else "off")
     )
+    # A linked start cannot describe a later stage or shutoff of a multi-stage load.
+    if len(fingerprints) == 1 and prototypes:
+        linked = [
+            s
+            for s in signatures
+            if _nilm_signature_session_fingerprint(s) == fingerprints[0]
+        ]
+        if len(linked) == 1 and linked[0].get("refinement_profile"):
+            profile = nilm_refinement_profile(linked[0]["refinement_profile"])
+            watts = _finite_float(linked[0].get("median_delta_w"))
+            if profile and watts is not None and watts > 0:
+                prototypes = tuple(
+                    replace(p, refinement_profile=profile)
+                    if p.from_state_id == "off"
+                    and p.direction == "on"
+                    and abs(p.delta_w - watts) <= nilm_transition_tolerance_w(p)
+                    else p
+                    for p in prototypes
+                )
     return _RuntimeAssignmentModel(
         assignment_id=assignment_id,
         power_states_w=tuple(normalized["power_states_w"]),
@@ -4380,6 +4406,8 @@ def _nilm_edge_to_storage(edge: NilmEdge) -> dict[str, Any] | None:
         payload["electrical_dimension_statuses"] = dict(
             edge.electrical_dimension_statuses
         )
+    if edge.refinement_deltas:
+        payload["refinement_deltas"] = dict(edge.refinement_deltas)
     return payload
 
 
@@ -4413,6 +4441,7 @@ def _nilm_edges_from_storage(
                 delta_var=_finite_float(value.get("delta_var")),
                 delta_va=_finite_float(value.get("delta_va")),
                 delta_pf=_finite_float(value.get("delta_pf")),
+                refinement_deltas=nilm_stored_deltas(value.get("refinement_deltas")),
                 direction=direction,
                 transition_kind=transition_kind,
                 leg_a_delta_w=_finite_float(value.get("leg_a_delta_w")),

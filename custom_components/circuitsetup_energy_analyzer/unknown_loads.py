@@ -11,10 +11,12 @@ from .nilm import (
     NILM_AMBIGUITY_CANDIDATE_MAX_ITEMS,
     NilmEdge,
     NilmSignature,
+    nilm_refinement_profile,
     nilm_signature_fingerprint,
     nilm_signature_fingerprint_v1,
     nilm_signature_is_assignable,
     nilm_signature_is_off_direction,
+    refine_nilm_score,
 )
 from .nilm_load_identification import identify_estimated_load
 
@@ -1733,6 +1735,7 @@ def _signature_from_payload(payload: Mapping[str, Any]) -> NilmSignature | None:
         median_delta_var=_optional_float(payload.get("median_delta_var")),
         median_delta_va=_optional_float(payload.get("median_delta_va")),
         median_delta_pf=_optional_float(payload.get("median_delta_pf")),
+        refinement_profile=nilm_refinement_profile(payload.get("refinement_profile")),
         occurrence_count=_nonnegative_int(payload.get("occurrence_count")),
         confidence=_finite_or_zero(payload.get("confidence")),
         dominant_leg=str(payload.get("dominant_leg") or "unknown"),
@@ -2143,7 +2146,16 @@ def _signature_electrical_score(
         if left_value != right_value:
             return None
         scores.append(1.0)
-    return round(sum(scores) / len(scores), 6)
+    score = sum(scores) / len(scores)
+    if (
+        isinstance(right, NilmEdge)
+        and left.refinement_profile
+        and (right.delta_w < 0) == (left.median_delta_w < 0)
+    ):
+        score = refine_nilm_score(
+            score, left.refinement_profile, right.refinement_deltas
+        )
+    return round(score, 6)
 
 
 def _tolerance_score(

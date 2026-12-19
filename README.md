@@ -282,7 +282,8 @@ Set reference thresholds in watts. The importer converts the recorded units. If 
 
 - The default pairing logic requires at least 30 seconds between a start and stop. A sensor association can still flag a briefer change that the meter captures.
 - On a low-noise circuit, **Balanced** and **Sensitive** can learn steps as small as 40 W after two similar confirmed cycles lasting at least 30 seconds each. A gap or restart resets this small-step learning. **Quiet** keeps its usual threshold.
-- VA, VAR, current and power factor can distinguish similar watt changes. The Analyzer can separate starts one reading apart after two matching stops when different legs or recurring patterns support the split.
+- VA, VAR and power factor help distinguish similar watt changes. The Analyzer can separate starts one reading apart after two matching stops when different legs or recurring patterns support the split.
+- Optional RMS current, phase angle and harmonic active power readings help rank plausible matches. For split-phase mains, select the available L1 and L2 sensors in **Mains Source Entities**. Each channel learns independently from at least three measured changes. Missing, stale or inconsistent patterns carry no weight. Harmonic watts never add to the real-power total.
 - Duration and reactive power changes help distinguish completed runs. Timing alone cannot identify a running appliance. Reviewed multi-stage runs teach which stages mark the start and stop. Your labels take precedence.
 - Known-load masking and overlays apply only to mains. Helper circuits provide supporting evidence without subtracting their power. After a restart the Analyzer waits for fresh source readings.
 

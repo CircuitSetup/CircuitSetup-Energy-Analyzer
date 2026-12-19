@@ -126,6 +126,9 @@ class SourceSampleBuilder:
                 (left_sample, right_sample)
             ),
             real_power_source_timestamps=_real_power_source_times(leg_samples),
+            refinement_readings=tuple(
+                item for leg in leg_samples for item in leg.refinement_readings
+            ),
             dual_source_times=tuple(
                 (role, stamp, right_times[role])
                 for role, stamp in left_sample.source_updated_at_by_role
@@ -263,6 +266,9 @@ class SourceSampleBuilder:
             ),
             source_updated_at_by_role=_merge_source_update_times(samples),
             real_power_source_timestamps=_real_power_source_times(samples),
+            refinement_readings=tuple(
+                item for part in samples for item in part.refinement_readings
+            ),
         )
         return suppress_inactive_stale_current_issues(
             config,
