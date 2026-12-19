@@ -90,6 +90,8 @@ class NormalizedCircuitSample(CircuitSample):
     # Keep both contributing timestamps for synchronized split-phase features.
     dual_source_times: tuple[tuple[SensorRole, datetime, datetime], ...] = ()
     operating_match: str | None = None
+    # Keep individual channel timestamps through mains and split-phase aggregation.
+    refinement_readings: tuple[tuple[str, str, float, datetime], ...] = ()
 
     @property
     def real_power_w(self) -> float | None:
@@ -115,6 +117,7 @@ def build_circuit_sample(
     max_leg_current = None
     source_by_role: dict[SensorRole, str] = {}
     source_updated_at_by_role: dict[SensorRole, datetime] = {}
+    refinement_readings = []
     quality_issues: list[str] = []
     source_entity_ids = tuple(sensor.entity_id for sensor in config.sensors)
 
@@ -140,6 +143,12 @@ def build_circuit_sample(
             configured_role=sensor.role,
         )
         effective_role = metadata_role or sensor.role
+        if (
+            sensor.role in (SensorRole.PHASE_ANGLE, SensorRole.HARMONIC_ACTIVE_POWER)
+            and effective_role != sensor.role
+        ):
+            quality_issues.append(f"{sensor.entity_id} unsupported_metadata")
+            continue
         if source is None:
             values.setdefault(effective_role, None)
             quality_issues.append(f"{sensor.entity_id} missing")
@@ -201,6 +210,16 @@ def build_circuit_sample(
             max_leg_current = max(abs(value), max_leg_current or 0.0)
         if effective_role is SensorRole.PEAK_CURRENT:
             value = max(abs(value), values.get(effective_role) or 0.0)
+        if effective_role in (
+            SensorRole.CURRENT,
+            SensorRole.PHASE_ANGLE,
+            SensorRole.HARMONIC_ACTIVE_POWER,
+        ):
+            leg = normalized_leg(sensor.leg)
+            key = f"{leg}_{effective_role.value}" if leg else effective_role.value
+            refinement_readings.append(
+                (key, sensor.entity_id, value, source_last_updated)
+            )
         values[effective_role] = value
         source_by_role[effective_role] = sensor.entity_id
         source_updated_at_by_role[effective_role] = source_last_updated
@@ -235,6 +254,7 @@ def build_circuit_sample(
         power_flow=config.power_flow,
         power_flow_direction=power_flow_direction,
         source_updated_at_by_role=tuple(source_updated_at_by_role.items()),
+        refinement_readings=tuple(refinement_readings),
     )
     return suppress_inactive_stale_current_issues(
         config,

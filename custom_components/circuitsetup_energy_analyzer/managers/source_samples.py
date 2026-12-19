@@ -126,6 +126,9 @@ class SourceSampleBuilder:
                 (left_sample, right_sample)
             ),
             real_power_source_timestamps=_real_power_source_times(leg_samples),
+            refinement_readings=tuple(
+                item for leg in leg_samples for item in leg.refinement_readings
+            ),
             dual_source_times=tuple(
                 (role, stamp, right_times[role])
                 for role, stamp in left_sample.source_updated_at_by_role
@@ -203,6 +206,11 @@ class SourceSampleBuilder:
             SensorRole.REAL_POWER,
         )
         leg_a_sample, leg_b_sample = _parallel_leg_samples(sensor_samples)
+        leg_times = (
+            _real_power_source_times((leg_a_sample, leg_b_sample))
+            if leg_a_sample is not None and leg_b_sample is not None
+            else ()
+        )
         sample = NormalizedCircuitSample(
             timestamp=max(sample.timestamp for sample in samples),
             circuit_id=config.circuit_id,
@@ -263,6 +271,14 @@ class SourceSampleBuilder:
             ),
             source_updated_at_by_role=_merge_source_update_times(samples),
             real_power_source_timestamps=_real_power_source_times(samples),
+            dual_source_times=(
+                ((SensorRole.REAL_POWER, leg_times[0], leg_times[1]),)
+                if len(leg_times) == 2
+                else ()
+            ),
+            refinement_readings=tuple(
+                item for part in samples for item in part.refinement_readings
+            ),
         )
         return suppress_inactive_stale_current_issues(
             config,

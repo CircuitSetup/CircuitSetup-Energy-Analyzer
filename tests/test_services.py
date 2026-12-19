@@ -1864,6 +1864,72 @@ def test_manual_evidence_omits_opposite_direction_boundary_transition(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("inside_w, expected", [(30, None), (99, 0.0)])
+async def test_manual_save_below_baseline_preserves_interval(
+    monkeypatch: pytest.MonkeyPatch, inside_w: int, expected: float | None
+) -> None:
+    """Off periods and small meter noise must both survive the actual batch save."""
+    from custom_components.circuitsetup_energy_analyzer import services
+    from custom_components.circuitsetup_energy_analyzer.managers import nilm_controller
+
+    start = datetime(2026, 8, 1, 0, 1, tzinfo=UTC)
+    end = start + timedelta(minutes=2)
+    rows = [
+        {
+            "entity_id": "sensor.mains",
+            "state": str(inside_w if 0 <= offset <= 120 else 100),
+            "last_changed": (start + timedelta(seconds=offset)).isoformat(),
+        }
+        for offset in range(-60, 181, 5)
+    ]
+    monkeypatch.setattr(
+        services, "_async_nilm_sensor_history_rows", AsyncMock(return_value=[rows])
+    )
+    coordinator = SimpleNamespace(
+        current_time=lambda: end + timedelta(days=1),
+        store_data=FeatureStoreData(),
+        store_persistence=SimpleNamespace(
+            mark_dirty=lambda: None, async_save_if_dirty=AsyncMock()
+        ),
+        async_set_updated_data=lambda _: None,
+        state=SimpleNamespace(),
+        circuit_configs=[
+            _manual_evidence_config(
+                SensorRef("sensor.mains", SensorRole.REAL_POWER, unit="W")
+            )
+        ],
+        has_circuit=lambda circuit_id: circuit_id == "mains",
+    )
+    controller = nilm_controller.NilmController(
+        coordinator, label_interval_max_items=10, assignment_max_items=10
+    )
+    coordinator.async_save_nilm_interval_changes = (
+        controller.async_save_nilm_interval_changes
+    )
+    await services._dispatch_service(
+        SimpleNamespace(data={DOMAIN: {"entry-1": coordinator}}),
+        services.SERVICE_SAVE_NILM_INTERVAL_CHANGES,
+        {
+            "entry_id": "entry-1",
+            "circuit_id": "mains",
+            "label": "Pump",
+            "intervals": [{"start": start.isoformat(), "end": end.isoformat()}],
+        },
+    )
+    (saved,) = coordinator.store_data.nilm_label_intervals_by_circuit["mains"]
+    assert (saved["start"], saved["end"]) == (start.isoformat(), end.isoformat())
+    assert ("material_negative_net_power" in saved["quality_flags"]) is (
+        expected is None
+    )
+    assert saved["plateau_eligible"] is (expected is not None)
+    assert saved["energy_complete"] is (expected is not None)
+    for key in (
+        "median_power_w", "average_power_w", "measured_energy_kwh", "partial_energy_kwh"
+    ):
+        assert saved.get(key) == expected
+
+
+@pytest.mark.asyncio
 async def test_manual_batch_fetches_each_configured_source_once_for_union_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

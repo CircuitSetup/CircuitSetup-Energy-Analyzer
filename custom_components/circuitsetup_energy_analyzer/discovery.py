@@ -196,6 +196,17 @@ def infer_sensor_role(
         unit=normalized_unit,
     ):
         return None
+    # Harmonic active power shares the HA power device class with real watts.
+    # Require both a specific channel name and compatible units.
+    if normalized_unit in {"w", "kw", "mw"} and re.search(
+        r"(?:^|_)harmonic(?:_(?:active_)?power|_watts?)?(?:_[ab])?$",
+        entity_id.casefold(),
+    ):
+        return SensorRole.HARMONIC_ACTIVE_POWER
+    if normalized_unit in {"°", "deg", "rad", "degrees"} and re.search(
+        r"(?:^|_)phase_angle(?:_[ab])?$", entity_id.casefold()
+    ):
+        return SensorRole.PHASE_ANGLE
     if role := sensor_role_from_metadata(
         device_class=normalized_device_class,
         unit=normalized_unit,

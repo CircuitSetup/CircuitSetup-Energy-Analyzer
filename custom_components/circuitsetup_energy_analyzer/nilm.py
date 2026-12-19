@@ -2423,6 +2423,177 @@ class NilmEdge:
     electrical_dimension_statuses: tuple[tuple[str, str], ...] = dataclass_field(
         default=(), compare=False
     )
+    # Keep identity stable when an optional sensor is added or temporarily missing.
+    refinement_deltas: tuple[tuple[str, float], ...] = dataclass_field(
+        default=(), compare=False
+    )
+
+
+# Minimum useful change in A, degrees or W. No extra dimensions participate
+# in clustering, fingerprint identity, or the initial candidate filters.
+_REFINEMENT_FLOORS = {
+    prefix + metric: floor
+    for prefix in ("", "a_", "b_")
+    for metric, floor in (
+        ("current", 0.15),
+        ("phase_angle", 2.0),
+        ("harmonic_active_power", 1.0),
+    )
+}
+
+
+def _refinement_deltas(
+    previous: CircuitSample, current: CircuitSample, window: timedelta | None
+) -> tuple[tuple[str, float], ...]:
+    """Compare only fresh observations of the same channel across the watt step."""
+
+    def channels(sample: CircuitSample) -> dict[str, tuple[str, float, datetime]]:
+        # Direct single-channel samples already carry normalized measurements.
+        # Aggregated samples must use the per-source readings below.
+        if not getattr(sample, "source_entity_ids", ()) and not getattr(
+            sample, "refinement_readings", ()
+        ):
+            return {
+                role.value: ("", value, _source_updated_at(sample, role))
+                for role in (
+                    SensorRole.CURRENT,
+                    SensorRole.PHASE_ANGLE,
+                    SensorRole.HARMONIC_ACTIVE_POWER,
+                )
+                if (value := getattr(sample, role.value, None)) is not None
+                and isfinite(value)
+            }
+        readings = {}
+        seen = set()
+        for key, entity_id, value, stamp in getattr(sample, "refinement_readings", ()):
+            if key in seen:
+                # Multiple unlabelled sensors cannot be safely paired.
+                readings.pop(key, None)
+                continue
+            seen.add(key)
+            readings[key] = (entity_id, value, stamp)
+        return readings
+
+    after = channels(current)
+    if not after:
+        return ()
+    before = channels(previous)
+
+    def watt_times(sample: CircuitSample) -> dict[str, datetime]:
+        times = {"": _source_updated_at(sample, SensorRole.REAL_POWER)}
+        for role, left, right in getattr(sample, "dual_source_times", ()):
+            if role is SensorRole.REAL_POWER:
+                times.update(a=left, b=right)
+                break
+        return times
+
+    previous_watts = watt_times(previous)
+    current_watts = watt_times(current)
+    result = []
+    for key, (entity_id, value, stamp) in after.items():
+        if key not in before:
+            continue
+        prior_id, prior, prior_stamp = before[key]
+        if entity_id != prior_id or stamp <= prior_stamp:
+            continue
+        leg = key.partition("_")[0]
+        status = _electrical_dimension_status(
+            value,
+            prior,
+            stamp,
+            prior_stamp,
+            current_watts.get(leg, current_watts[""]),
+            previous_watts.get(leg, previous_watts[""]),
+            current.timestamp,
+            previous.timestamp,
+            window or timedelta(seconds=15),
+        )
+        if status != "measured":
+            continue
+        delta = value - prior
+        if key.endswith("phase_angle"):
+            delta = (delta + 180.0) % 360.0 - 180.0
+        if isfinite(delta):
+            result.append((key, round(delta, 3)))
+    return tuple(sorted(result))
+
+
+def nilm_stored_deltas(raw: Any) -> tuple[tuple[str, float], ...]:
+    if not isinstance(raw, Mapping):
+        return ()
+    return tuple(
+        sorted(
+            (key, value)
+            for key in _REFINEMENT_FLOORS
+            if (value := _nilm_number(raw.get(key))) is not None and isfinite(value)
+        )
+    )
+
+
+def _learn_refinement_profile(
+    members: tuple[NilmEdge, ...],
+) -> tuple[tuple[str, float, float], ...]:
+    """Summarize recurring measurements once after the existing clusters settle."""
+    observed = defaultdict(list)
+    for edge in members:
+        for key, value in edge.refinement_deltas:
+            observed[key].append(value)
+    result = []
+    for key, values in observed.items():
+        if len(values) < 3 or len(values) * 2 < len(members):
+            continue
+        center = median(values)
+        spread = median(abs(value - center) for value in values)
+        result.append((key, round(center, 3), round(spread, 3)))
+    return tuple(sorted(result))
+
+
+def nilm_refinement_profile(raw: Any) -> tuple[tuple[str, float, float], ...]:
+    """Accept only known, finite stored channel medians and absolute deviations."""
+    if not isinstance(raw, Mapping):
+        return ()
+    result = []
+    for key in _REFINEMENT_FLOORS:
+        pair = raw.get(key)
+        if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+            continue
+        center, spread = map(_nilm_number, pair)
+        if (
+            center is not None
+            and spread is not None
+            and isfinite(center)
+            and isfinite(spread)
+            and spread >= 0
+        ):
+            result.append((key, center, spread))
+    return tuple(result)
+
+
+def refine_nilm_score(
+    score: float,
+    profile: tuple[tuple[str, float, float], ...],
+    observed: tuple[tuple[str, float], ...],
+) -> float:
+    """Discount contradictions only after watts, electrical and topology checks."""
+    if not profile or not observed:
+        return score
+    readings = dict(observed)
+    penalties = []
+    for key, center, spread in profile:
+        if key not in readings or abs(center) < max(
+            _REFINEMENT_FLOORS[key], 3 * spread
+        ):
+            continue
+        error = readings[key] - center
+        if key.endswith("phase_angle"):
+            error = (error + 180.0) % 360.0 - 180.0
+        tolerance = max(_REFINEMENT_FLOORS[key], 3 * spread, 0.25 * abs(center))
+        penalties.append(min(1.0, max(0.0, abs(error) / tolerance - 1.0)))
+    # The maximum discount narrowly exceeds the runtime ambiguity margin (0.15).
+    # It can break an otherwise exact tie but cannot rescue a rejected load.
+    return (
+        score * (1.0 - 0.16 * sum(penalties) / len(penalties)) if penalties else score
+    )
 
 
 class NilmComponentStatus(StrEnum):
@@ -2453,6 +2624,7 @@ class NilmTransitionPrototype:
     to_state_id: str = ""
     prototype_aliases: tuple[str, ...] = ()
     effective_support: float | None = None
+    refinement_profile: tuple[tuple[str, float, float], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2944,8 +3116,18 @@ def score_nilm_transition_breakdown(
         if value is not None
     ]
     available_weight = sum(weight for weight, _ in terms)
+    total = sum(weight * value for weight, value in terms) / available_weight
+    if prototype.refinement_profile and edge.refinement_deltas:
+        # Discount the final rank so equal helper evidence cannot dilute the
+        # tie-break. Charge only the electrical contribution in the breakdown.
+        refined = refine_nilm_score(
+            total, prototype.refinement_profile, edge.refinement_deltas
+        )
+        discount = min(total - refined, 0.55 * electrical_fit / available_weight)
+        electrical_fit = max(0.0, electrical_fit - discount * available_weight / 0.55)
+        total -= discount
     return NilmScoreBreakdown(
-        total=sum(weight * value for weight, value in terms) / available_weight,
+        total=total,
         electrical_fit=electrical_fit,
         helper_score=helper,
         duration_state_score=duration,
@@ -3838,6 +4020,7 @@ class NilmSignature:
     validated_precision: float | None = None
     confidence_kind: str = "evidence_strength"
     confidence_semantics_version: int = NILM_CONFIDENCE_SEMANTICS_VERSION
+    refinement_profile: tuple[tuple[str, float, float], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -4579,7 +4762,10 @@ class NilmEdgeDetector:
         known = [
             s for s in signatures if (_model_number(s.get("median_delta_w")) or 0) > 0
         ]
-        if any(_nilm_signature_edge_score(aggregate, s) is not None for s in known):
+        if any(
+            _nilm_signature_edge_score(aggregate, s, refine=False) is not None
+            for s in known
+        ):
             return False
         separate_legs = {first.dominant_leg, second.dominant_leg} == {"a", "b"}
         if not separate_legs:
@@ -4588,7 +4774,7 @@ class NilmEdgeDetector:
                     i
                     for i, s in enumerate(known)
                     if not s.get("ignored")
-                    and (_nilm_signature_edge_score(e, s) or 0) >= 0.8
+                    and (_nilm_signature_edge_score(e, s, refine=False) or 0) >= 0.8
                 }
                 for e in (first, second)
             ]
@@ -4857,6 +5043,7 @@ class NilmEdgeDetector:
             electrical_dimension_statuses=(
                 electrical_dimension_statuses if has_electrical_evidence else ()
             ),
+            refinement_deltas=_refinement_deltas(previous, sample, confirmation_window),
         )
 
     def process_many(self, samples: Iterable[CircuitSample]) -> list[NilmEdge]:
@@ -7127,6 +7314,7 @@ def _signature_from_cluster(
     return NilmSignature(
         signature_id=f"{cluster.direction}-{index}",
         median_delta_w=round(stats["delta_w"].median or 0.0, 3),
+        refinement_profile=_learn_refinement_profile(members),
         median_delta_var=_round_optional(stats["delta_var"].median),
         median_delta_va=_round_optional(stats["delta_va"].median),
         median_delta_pf=_round_optional(stats["delta_pf"].median),
@@ -8263,6 +8451,8 @@ def _nilm_signature_pair_score(
 def _nilm_signature_edge_score(
     edge: NilmEdge,
     spec: Mapping[str, Any],
+    *,
+    refine: bool = True,
 ) -> float | None:
     scores: list[float] = []
     expected_watts = _nilm_number(
@@ -8318,7 +8508,19 @@ def _nilm_signature_edge_score(
                 return None
             scores.append(1.0)
 
-    return sum(scores) / len(scores) if scores else 1.0
+    base = sum(scores) / len(scores) if scores else 1.0
+    if not refine:
+        return base
+    profile = spec.get("refinement_profile")
+    if (
+        not profile
+        or not edge.refinement_deltas
+        or (edge.delta_w < 0) != ((expected_watts or 0) < 0)
+    ):
+        return base
+    return refine_nilm_score(
+        base, nilm_refinement_profile(profile), edge.refinement_deltas
+    )
 
 
 def unmatched_load_percentage(total_events: int, unmatched_events: int) -> float:

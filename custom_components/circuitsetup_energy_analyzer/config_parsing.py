@@ -442,7 +442,10 @@ def _mains_sensor_ref(
     existing: SensorRef | None = None,
 ) -> SensorRef | None:
     if _harmonic_source_entity_excluded(entity_id):
-        return None
+        if existing and existing.role is SensorRole.HARMONIC_ACTIVE_POWER:
+            return existing
+        if (sensor_roles or {}).get(entity_id) != SensorRole.HARMONIC_ACTIVE_POWER:
+            return None
     if sensor_roles is not None and entity_id in sensor_roles:
         if sensor_roles[entity_id] is None:
             return None
@@ -456,6 +459,16 @@ def _mains_sensor_ref(
         if untyped_source_entity_excluded(entity_id):
             return None
         role = sensor_role_from_entity_id(entity_id)
+    if role == SensorRole.CURRENT and (
+        explicit_sensor_role_from_entity_id(entity_id) == SensorRole.PEAK_CURRENT
+        or (existing and existing.role == SensorRole.PEAK_CURRENT)
+    ):
+        role = SensorRole.PEAK_CURRENT
+    if (
+        explicit_sensor_role_from_entity_id(entity_id) == SensorRole.PHASE_ANGLE
+        and role != SensorRole.PHASE_ANGLE
+    ):
+        return None
     if existing is not None:
         return replace(existing, role=role)
     return SensorRef(
@@ -1000,6 +1013,8 @@ _REAL_POWER_METRIC_SUFFIXES = (
     "w",
 )
 _SOURCE_METRIC_SUFFIXES = (
+    "_harmonic",
+    "_phase_angle",
     "_peak_current",
     "_peak_amps",
     "_peak_amp",
@@ -1087,6 +1102,8 @@ def sensor_role_from_entity_id(entity_id: str) -> SensorRole:
 def explicit_sensor_role_from_entity_id(entity_id: str) -> SensorRole | None:
     """Return a role only when the entity ID exposes a terminal metric."""
     object_id = _strip_terminal_phase_letter(_entity_object_id(entity_id))
+    if _has_metric_suffix(object_id, ("phase_angle",)):
+        return SensorRole.PHASE_ANGLE
     if _has_metric_suffix(
         object_id,
         ("peak_current", "peak_amps", "peak_amp", "peak_a"),

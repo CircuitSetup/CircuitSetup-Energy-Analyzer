@@ -3189,6 +3189,14 @@ def _manual_evidence_mapping(
         )
         start_transition_w = derived.start_transition_w
         stop_transition_w = derived.stop_transition_w
+
+        def usable_measurement(value: float | None) -> float | None:
+            # Keep the labelled interval and boundary evidence even when the
+            # baseline exceeds the load. Only numerical noise can round to zero.
+            if value is None or "material_negative_net_power" in derived.quality_flags:
+                return None
+            return max(value, 0.0)
+
         result = {
             "start_transition_w": (
                 start_transition_w
@@ -3200,10 +3208,10 @@ def _manual_evidence_mapping(
                 if stop_transition_w is not None and stop_transition_w < 0.0
                 else None
             ),
-            "median_power_w": derived.net_plateau_power_w,
-            "average_power_w": derived.average_power_w,
-            "measured_energy_kwh": derived.measured_energy_kwh,
-            "partial_energy_kwh": derived.partial_energy_kwh,
+            "median_power_w": usable_measurement(derived.net_plateau_power_w),
+            "average_power_w": usable_measurement(derived.average_power_w),
+            "measured_energy_kwh": usable_measurement(derived.measured_energy_kwh),
+            "partial_energy_kwh": usable_measurement(derived.partial_energy_kwh),
             "source_coverage": derived.source_coverage,
             "power_coverage": derived.power_coverage,
             "maximum_source_skew_seconds": derived.maximum_source_skew_seconds,
