@@ -36,6 +36,52 @@ from custom_components.circuitsetup_energy_analyzer.processors.nilm_sample impor
 NOW = datetime(2026, 12, 1, tzinfo=UTC)
 
 
+@pytest.mark.parametrize("startup", ["missing", "unavailable"])
+def test_configured_mains_channels_survive_cold_start(monkeypatch, startup):
+    """Resolve auxiliary roles before ESPHome publishes its first states."""
+    from custom_components.circuitsetup_energy_analyzer import discovery
+    from custom_components.circuitsetup_energy_analyzer.models import SensorRole
+
+    registry = {}
+    states = {}
+    for leg in ("l1", "l2"):
+        for field, unit in (("watts", "W"), ("harmonic", "W"), ("phase_angle", "deg")):
+            entity = f"sensor.mains_{leg}_{field}"
+            registry[entity] = SimpleNamespace(
+                entity_id=entity,
+                unit_of_measurement=unit,
+                original_device_class="power" if unit == "W" else None,
+            )
+            if startup == "unavailable":
+                states[entity] = SimpleNamespace(state="unavailable", attributes={})
+    monkeypatch.setattr(discovery, "_get_entity_registry_entries", lambda _: registry)
+    hass = SimpleNamespace(states=states)
+
+    def configured():
+        (config,) = circuit_configs_from_entry_data(
+            {"mains_source_entities": list(registry)},
+            mains_sensor_roles=discovered_sensor_roles(hass, registry),
+        )
+        return {(s.leg, s.role) for s in config.sensors}
+
+    assert configured() == {
+        (leg, role)
+        for leg in ("a", "b")
+        for role in (
+            SensorRole.REAL_POWER,
+            SensorRole.HARMONIC_ACTIVE_POWER,
+            SensorRole.PHASE_ANGLE,
+        )
+    }
+    # Current state metadata must override stale registry units. A name
+    # without a compatible unit cannot establish a harmonic power channel.
+    states["sensor.mains_l1_harmonic"] = SimpleNamespace(
+        state="1", attributes={"unit_of_measurement": "%"}
+    )
+    registry["sensor.mains_l2_harmonic"].unit_of_measurement = None
+    assert not any(role == SensorRole.HARMONIC_ACTIVE_POWER for _, role in configured())
+
+
 @pytest.mark.parametrize("steady_leg_age", [0, 30])
 def test_mains_preserves_per_leg_changes_without_counting_harmonics_as_watts(
     steady_leg_age,
