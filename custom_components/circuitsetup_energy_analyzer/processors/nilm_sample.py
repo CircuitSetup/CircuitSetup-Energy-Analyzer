@@ -6,6 +6,7 @@ from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, MutableSet
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from math import isfinite
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -21,6 +22,7 @@ from ..nilm import (
     NILM_DURATION_MAX_CENTRAL_RATIO,
     NILM_DURATION_MIN_DISTINCT_DAYS,
     NILM_DURATION_MIN_EFFECTIVE_SUPPORT,
+    NILM_RESIDUAL_TRACE_POST_CONTEXT,
     NILM_RESIDUAL_TRACE_REQUIRED_HORIZON,
     KnownLoadTopology,
     NilmAssignmentModel,
@@ -130,10 +132,16 @@ class _NilmCircuitRevisions:
 class _NilmTrackedDict(dict[str, Any]):
     """Stored mapping that reports external mutations to its owning list."""
 
+    __slots__ = ("_changed",)
+
     def __init__(self, value: Mapping[str, Any], changed: Callable[[], None]) -> None:
         self._changed = changed
+        # Session rows are mostly scalar fields. Copy those in bulk, then
+        # bind mutable descendants to this snapshot's revision counter.
+        dict.__init__(self, value)
         for key, item in value.items():
-            dict.__setitem__(self, key, _nilm_tracked_value(item, changed))
+            if item is not None and type(item) not in (str, float, int, bool):
+                dict.__setitem__(self, key, _nilm_tracked_value(item, changed))
 
     def __setitem__(self, key: str, value: Any) -> None:
         dict.__setitem__(self, key, _nilm_tracked_value(value, self._changed))
@@ -181,18 +189,41 @@ class _NilmTrackedDict(dict[str, Any]):
         return self
 
 
+@dataclass(slots=True)
+class _MutationCounter:
+    """A callback that does not keep its owning list alive through every row."""
+
+    revision: int = 0
+
+    def __call__(self) -> None:
+        self.revision += 1
+
+
+# Boundaries outlive the input lists, so a recycled object address is unsafe.
+_collection_identities = count()
+
+
 class _NilmTrackedList(list[Any]):
     """Stored collection with an exact O(1) runtime mutation revision."""
 
     def __init__(self, values: Iterable[Any]) -> None:
-        self.mutation_revision = 0
+        self._identity = next(_collection_identities)
+        self._mark_changed = _MutationCounter()
         list.__init__(
             self,
             (_nilm_tracked_value(item, self._mark_changed) for item in values),
         )
 
-    def _mark_changed(self) -> None:
-        self.mutation_revision += 1
+    @property
+    def mutation_revision(self) -> int:
+        return self._mark_changed.revision
+
+    def worker_copy(self) -> _NilmTrackedList:
+        """Preserve the input revision only for an exact, isolated worker copy."""
+        result = _NilmTrackedList(self)
+        result._identity = self._identity
+        result._mark_changed.revision = self.mutation_revision
+        return result
 
     def __setitem__(self, index: Any, value: Any) -> None:
         if isinstance(index, slice):
@@ -253,8 +284,8 @@ class _NilmTrackedList(list[Any]):
 
 
 def _nilm_tracked_value(value: Any, changed: Callable[[], None]) -> Any:
-    if isinstance(value, _NilmTrackedDict):
-        return _NilmTrackedDict(value, changed)
+    if type(value) in (str, float, int, bool) or value is None:
+        return value
     if isinstance(value, Mapping):
         return _NilmTrackedDict(value, changed)
     if isinstance(value, (list, tuple)):
@@ -264,6 +295,8 @@ def _nilm_tracked_value(value: Any, changed: Callable[[], None]) -> Any:
 
 class _NilmTrackedNestedList(list[Any]):
     """Nested list that forwards mutations to the top-level owner."""
+
+    __slots__ = ("_changed",)
 
     def __init__(self, values: Iterable[Any], changed: Callable[[], None]) -> None:
         self._changed = changed
@@ -332,7 +365,7 @@ def _nilm_collection_boundary(value: object) -> tuple[int, int, int, int]:
     if not isinstance(value, (list, tuple)):
         return (id(value), -1, 0, 0)
     return (
-        id(value),
+        value._identity if isinstance(value, _NilmTrackedList) else id(value),
         len(value),
         value.mutation_revision if isinstance(value, _NilmTrackedList) else -1,
         0,
@@ -781,6 +814,7 @@ class NilmSampleProcessor:
         """Retain a sorted bounded trace with an O(1) monotonic append path."""
         trace = self._residual_power_trace_by_circuit.setdefault(circuit_id, deque())
         if not trace or point.timestamp > trace[-1].timestamp:
+            previous_size = len(trace)
             trace.append(point)
             cutoff = point.timestamp - self._residual_power_trace_horizon
             while trace and trace[0].timestamp < cutoff:
@@ -792,7 +826,18 @@ class NilmSampleProcessor:
             self._update_residual_trace_metadata(
                 circuit_id, point, point_retained=True, cap_removed=cap_removed
             )
-            self._revisions(circuit_id).residual_trace += 1
+            # A new point can affect a closed pair only through its inclusive
+            # post-shutoff window. Keep every point for future pairs. A new
+            # edge forces pairing independently, and evictions can affect old
+            # pairs and coverage even when the appended point is too late.
+            if len(trace) <= previous_size or any(
+                edge.direction == "off"
+                and point.timestamp - edge.timestamp <= NILM_RESIDUAL_TRACE_POST_CONTEXT
+                for edge in reversed(
+                    self.unmatched_edges_by_circuit.get(circuit_id, ())
+                )
+            ):
+                self._revisions(circuit_id).residual_trace += 1
             return
 
         if point.timestamp == trace[-1].timestamp:

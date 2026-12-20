@@ -37,6 +37,7 @@ from ..nilm_validation import (
     match_nilm_validation_intervals,
     nilm_validation_interval_id,
 )
+from ..processors.nilm_sample import _NilmTrackedList
 from ..profiles import nilm_source_kind, supports_direct_appliance_analysis
 
 _NILM_VALIDATION_OUTCOME_MAX_ITEMS = 64
@@ -95,14 +96,18 @@ def _serialized_review_change[**ReviewParams, ReviewResult](
 
 def _nilm_worker_storage_snapshot(value: Any) -> Any:
     """Copy JSON-like retained NILM data without one long C-level deepcopy."""
+    if value is None or type(value) in (str, int, float, bool):
+        return value
+    if isinstance(value, list):
+        if isinstance(value, _NilmTrackedList):
+            return value.worker_copy()
+        return [_nilm_worker_storage_snapshot(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_nilm_worker_storage_snapshot(item) for item in value)
     if isinstance(value, Mapping):
         return {
             key: _nilm_worker_storage_snapshot(item) for key, item in value.items()
         }
-    if isinstance(value, list):
-        return [_nilm_worker_storage_snapshot(item) for item in value]
-    if isinstance(value, tuple):
-        return tuple(_nilm_worker_storage_snapshot(item) for item in value)
     return value
 
 
@@ -416,6 +421,23 @@ class NilmController:
                 copied_events = copy(value)
                 copied_events.update({key: list(items) for key, items in value.items()})
                 setattr(worker, name, copied_events)
+                continue
+            # Edges and trace points are frozen records. Detach both levels
+            # of mutable containers while sharing only the immutable leaves.
+            if name in {
+                "unmatched_edges_by_circuit",
+                "_residual_power_trace_by_circuit",
+            }:
+                detached = copy(value)
+                detached.update({key: items.copy() for key, items in value.items()})
+                setattr(worker, name, detached)
+                continue
+            if name in {
+                "_session_history_coverage_by_circuit",
+                "_inventory_context_by_circuit",
+            }:
+                # Frozen coverage records and tuples of scalar window facts.
+                setattr(worker, name, value.copy())
                 continue
             setattr(worker, name, deepcopy(value))
 

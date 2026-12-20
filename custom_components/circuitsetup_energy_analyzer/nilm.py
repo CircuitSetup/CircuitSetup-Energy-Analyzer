@@ -7874,28 +7874,32 @@ def _select_nilm_session_candidates(
         bit_nodes = sorted(component_on if bitmask_on else component_off)
         other_nodes = sorted(component_off if bitmask_on else component_on)
         bit_position = {node: position for position, node in enumerate(bit_nodes)}
-        candidates_by_other: dict[int, list[_NilmSessionCandidate]] = defaultdict(list)
+        candidates_by_other: dict[
+            int, list[tuple[int, _NilmSessionCandidate]]
+        ] = defaultdict(list)
         for candidate in ordered_candidates:
             other = candidate.off_index if bitmask_on else candidate.on_index
-            candidates_by_other[other].append(candidate)
+            bit_node = candidate.on_index if bitmask_on else candidate.off_index
+            candidates_by_other[other].append((1 << bit_position[bit_node], candidate))
         states: dict[int, tuple[float, tuple[_NilmSessionCandidate, ...]]] = {
             0: (0.0, ())
         }
         for other in other_nodes:
             next_states = dict(states)
             for mask, selection in states.items():
-                for candidate in candidates_by_other[other]:
-                    bit_node = candidate.on_index if bitmask_on else candidate.off_index
-                    bit = 1 << bit_position[bit_node]
+                for bit, candidate in candidates_by_other[other]:
                     if mask & bit:
                         continue
-                    proposal = (
-                        selection[0] + candidate.score - (2.0 * unmatched_penalty),
-                        (*selection[1], candidate),
-                    )
+                    score = selection[0] + candidate.score - (2.0 * unmatched_penalty)
                     existing = next_states.get(mask | bit)
-                    if existing is None or selection_key(proposal) < selection_key(
-                        existing
+                    # Only equal scores need the deterministic secondary keys.
+                    if existing is not None and score < existing[0]:
+                        continue
+                    proposal = (score, (*selection[1], candidate))
+                    if (
+                        existing is None
+                        or score > existing[0]
+                        or selection_key(proposal) < selection_key(existing)
                     ):
                         next_states[mask | bit] = proposal
             states = next_states
