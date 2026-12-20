@@ -306,6 +306,26 @@ def discovered_sensor_roles(
                 ) is not None:
                     roles[entity_id] = role
                 continue
+            # ESPHome can publish its first state after the coordinator has
+            # fixed the configured mains roles for this run. Only recover
+            # auxiliary channels identified by both name and registry unit.
+            if not sensor.unit and (
+                state is None
+                or getattr(state, "state", None) in {"unavailable", "unknown"}
+            ):
+                auxiliary = infer_sensor_role(
+                    entity_id,
+                    sensor.name,
+                    device_class=sensor.device_class
+                    or getattr(entry, "original_device_class", None),
+                    unit=getattr(entry, "unit_of_measurement", None),
+                )
+                if auxiliary in {
+                    SensorRole.HARMONIC_ACTIVE_POWER,
+                    SensorRole.PHASE_ANGLE,
+                }:
+                    roles[entity_id] = auxiliary
+                    continue
             if sensor.role is not None or _sensor_role_known_unsupported(sensor):
                 roles[entity_id] = sensor.role
         return roles
