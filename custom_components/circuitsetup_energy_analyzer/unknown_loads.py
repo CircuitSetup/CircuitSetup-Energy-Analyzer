@@ -446,8 +446,22 @@ def _nilm_session_history_identity_component_closure(
         if first_rank == second_rank:
             ranks[first_root] += 1
 
-    for raw_group in alias_groups:
-        group = tuple(dict.fromkeys(raw_group))
+    # Most retained sessions already have disjoint identities. Avoid
+    # building the union-find tables unless two groups share an alias.
+    groups = [tuple(sorted(set(group))) for group in alias_groups]
+    seen: set[tuple[str, str]] = set()
+    for group in groups:
+        if not seen.isdisjoint(group):
+            break
+        seen.update(group)
+    else:
+        return tuple(
+            _NilmSessionHistoryIdentityComponent(group)
+            for group in sorted(groups)
+            if group
+        )
+
+    for group in groups:
         if not group:
             continue
         for alias in group:
