@@ -9,7 +9,7 @@ This repository uses GitHub Flow.
   - `feature/<short-name>` for user-facing features.
   - `fix/<short-name>` for bug fixes.
   - `chore/<short-name>` for process, docs, or maintenance work.
-  - `release/vX.Y.Z` only when preparing a release-only version bump.
+  - `release/vX.Y.Z` for a substantive change carrying the release version.
 - Do not commit directly to `master` except for a documented emergency hotfix.
 
 ## Pull Requests

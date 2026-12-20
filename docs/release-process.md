@@ -21,7 +21,13 @@ The tag must be `vX.Y.Z` and must match those file versions.
 
 ## Release PR
 
-Create a release PR for planned releases:
+Include at least two substantive code PRs merged into `master` since the
+previous release. Carry the version bump in one of those PRs. If the
+target version is already on `master`, proceed to tagging after the
+batch qualifies. Only an explicit release exception permits a single
+change or a separate version-only PR.
+
+When preparing the change that carries the version, use a release branch.
 
 ```powershell
 git switch -c release/vX.Y.Z
@@ -60,19 +66,23 @@ git tag -a vX.Y.Z -m "Release vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-The `Publish Release` GitHub Actions workflow validates that the tag matches
-`pyproject.toml` and `manifest.json`, then creates a GitHub Release with generated
-release notes.
+The `Publish Release` workflow checks both versions and the PR batch before
+publishing. It counts distinct PRs merged into `master` within the tagged
+range that changed integration code, blueprints or project scripts.
+Changes limited to documentation, tests or version metadata do not qualify.
+Confirm the substance of the changes during review.
 
 ## Manual Release Fallback
 
-If GitHub Actions cannot publish the release, create or update the release manually:
+If publication fails after validation, verify the same release batch
+before publishing manually.
 
 ```powershell
-gh release create vX.Y.Z --title vX.Y.Z --generate-notes
+.\.codex\scripts\verify-release.ps1 -Tag vX.Y.Z
+if ($LASTEXITCODE -eq 0) { gh release create vX.Y.Z --title vX.Y.Z --generate-notes }
 ```
 
-If `gh` is unavailable or unauthenticated, use the GitHub web UI for the pushed tag.
+Use the GitHub web UI for a pushed tag only after the same checks have passed.
 
 ## Post-Release Checks
 

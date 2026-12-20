@@ -229,16 +229,51 @@ def _load_release_batch_module():
     return module
 
 
-def test_release_batch_guard_counts_distinct_associated_prs() -> None:
+def test_release_batch_counts_only_code_merged_into_master_in_range(
+    monkeypatch,
+) -> None:
     guard = _load_release_batch_module()
+    monkeypatch.setattr(guard, "previous_version_tag", lambda _: "v1.0.0")
+    monkeypatch.setattr(guard, "release_commit_shas", lambda *_: ["a", "b", "c", "d"])
+    merged = {
+        "number": 66,
+        "merged_at": "2026-06-01T12:00:00Z",
+        "merge_commit_sha": "a",
+        "base": {"ref": "master"},
+    }
+    associated = {
+        "a": [
+            merged,
+            merged,
+            dict(merged, number=67, merged_at=None),
+            dict(merged, number=68, merged_at=None, state="closed"),
+            dict(merged, number=69, base={"ref": "feature/unreleased"}),
+            dict(merged, number=70, merge_commit_sha="outside"),
+        ],
+        "b": [dict(merged, number=71, merge_commit_sha="b")],
+        "c": [dict(merged, number=72, merge_commit_sha="c")],
+        "d": [dict(merged, number=73, merge_commit_sha="d")],
+    }
+    monkeypatch.setattr(
+        guard, "pull_requests_for_commit", lambda repo, sha: associated[sha]
+    )
+    files = {
+        66: "custom_components/circuitsetup_energy_analyzer/sensor.py",
+        71: "docs/release-process.md\nREADME.md",
+        72: "pyproject.toml\n"
+        "custom_components/circuitsetup_energy_analyzer/manifest.json",
+        73: "README.md\nblueprints/automation/circuitsetup_energy_analyzer/hvac.yaml",
+    }
 
-    assert guard.distinct_pull_request_numbers(
-        [
-            [{"number": 66}, {"number": 66}],
-            [{"number": 68}, {"number": "not-an-int"}],
-            [],
-        ]
-    ) == {66, 68}
+    def github_files(args):
+        endpoint = next(arg for arg in args if arg.endswith("/files"))
+        return files[int(endpoint.split("/")[-2])]
+
+    monkeypatch.setattr(guard, "_run", github_files)
+    assert guard.verify_release_batch("v1.1.0", repository="org/repo") == {66, 73}
+    associated["d"] = []
+    with pytest.raises(SystemExit):
+        guard.verify_release_batch("v1.1.0", repository="org/repo")
 
 
 def test_release_batch_guard_requires_more_than_one_pr(capsys) -> None:

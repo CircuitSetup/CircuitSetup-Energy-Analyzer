@@ -1,7 +1,52 @@
+import shutil
 import subprocess
 from pathlib import Path, PurePosixPath
 
+import pytest
+
 ROOT = Path(__file__).parents[1]
+
+
+@pytest.mark.skipif(shutil.which("powershell") is None, reason="PowerShell unavailable")
+def test_setup_stops_when_project_install_fails() -> None:
+    helper = ROOT / ".codex/scripts/setup-windows.ps1"
+    # Redirect the interpreter lookup so this can never install packages.
+    script = r"""
+        function git { (Get-Location).Path }
+        function Test-Path { $true }
+        function Join-Path { 'Invoke-StubPython' }
+        function Invoke-StubPython {
+            $global:LASTEXITCODE = 0
+            if ($args -contains '-e') {
+                Write-Output 'project install failed'
+                $global:LASTEXITCODE = 17
+            }
+        }
+        function rtk {}
+        function rg {}
+        function sg {}
+        function jq {}
+        function yq {}
+        function gh {}
+    """
+    result = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script + f"& '{str(helper).replace("'", "''")}'",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "project install failed" in result.stdout, result.stderr
+    assert "Setup complete" not in result.stdout
+    assert result.returncode != 0
 
 
 def test_ast_grep_is_wired_into_codex_workflow() -> None:
