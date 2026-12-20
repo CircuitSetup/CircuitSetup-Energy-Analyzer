@@ -597,6 +597,71 @@ class NilmController:
             if config is not None and supports_direct_appliance_analysis(config):
                 yield event
 
+    def can_rebuild_history(self, circuit_id: str) -> bool:
+        """Never replace reviewed, assigned or manually labelled learning data."""
+        store = self._coordinator.store_data
+        return not (
+            store.nilm_appliance_assignments_by_circuit.get(circuit_id)
+            or store.nilm_label_intervals_by_circuit.get(circuit_id)
+            or any(
+                item.get(key)
+                for item in store.nilm_signatures.get(circuit_id, ())
+                for key in (
+                    "user_label",
+                    "ignored",
+                    "merged_into",
+                    "review_state",
+                    "assignment_id",
+                )
+            )
+        )
+
+    @_serialized_review_change
+    async def async_rebuild_history(
+        self, circuit_id: str, expected: list, rebuilt: list, signatures: list
+    ) -> bool:
+        """Commit exactly the reviewed preview, serialized with sample workers."""
+        from ..processors.nilm_sample import _nilm_edge_to_storage
+
+        coordinator = self._coordinator
+        store = coordinator.store_data
+        current = store.nilm_unmatched_edges_by_circuit.get(circuit_id, [])
+        if (
+            not self.can_rebuild_history(circuit_id)
+            or current != expected
+            or not signatures
+        ):
+            return False
+        rows = [_nilm_edge_to_storage(edge) for edge in rebuilt]
+        if not rows or None in rows:
+            return False
+        old = store.nilm_signatures.get(circuit_id, [])
+        processor = self._sample_processor
+        bucket = processor.unmatched_edges_by_circuit
+        previous = bucket.get(circuit_id, [])
+        try:
+            # Do not carry over patterns trained at the old gain.
+            store.nilm_signatures[circuit_id] = []
+            bucket[circuit_id] = rebuilt
+            store.nilm_unmatched_edges_by_circuit[circuit_id] = rows
+            store.nilm_signatures[circuit_id] = self.signature_payloads(
+                circuit_id, signatures
+            )
+            coordinator.store_persistence.mark_dirty()
+            await coordinator.store_persistence.async_save_if_dirty(
+                coordinator.current_time()
+            )
+        except BaseException:
+            store.nilm_signatures[circuit_id] = old
+            bucket[circuit_id] = previous
+            store.nilm_unmatched_edges_by_circuit[circuit_id] = current
+            coordinator.store_persistence.mark_dirty()
+            raise
+        processor._evaluated_signature_circuits.discard(circuit_id)
+        processor.detectors.pop(circuit_id, None)
+        self._refresh_nilm_review_state(circuit_id)
+        return True
+
     def signature_payloads(
         self,
         circuit_id: str,

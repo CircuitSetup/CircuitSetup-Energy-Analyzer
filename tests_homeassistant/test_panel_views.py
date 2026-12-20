@@ -5,17 +5,62 @@ from homeassistant.exceptions import Unauthorized
 
 from custom_components.circuitsetup_energy_analyzer.panel_views import (
     ApplianceDetailView,
+    NilmWorkspaceHistoryView,
     SetupHealthView,
 )
 
 
-@pytest.mark.parametrize("view_type", [ApplianceDetailView, SetupHealthView])
+@pytest.mark.parametrize(
+    "view_type", [ApplianceDetailView, SetupHealthView, NilmWorkspaceHistoryView]
+)
 @pytest.mark.asyncio
 async def test_mutating_panel_views_require_admin(view_type: type) -> None:
     request = {"hass_user": SimpleNamespace(is_admin=False)}
 
     with pytest.raises(Unauthorized):
         await view_type().post(request)
+
+
+@pytest.mark.asyncio
+async def test_nilm_comparison_runs_on_selected_entry_only(hass) -> None:
+    import json
+
+    from homeassistant.components.http import KEY_HASS
+
+    from custom_components.circuitsetup_energy_analyzer.const import DOMAIN
+    from custom_components.circuitsetup_energy_analyzer.models import (
+        ApplianceProfile,
+        CircuitConfig,
+        CircuitMode,
+    )
+
+    source = CircuitConfig(
+        "main", "Main", ApplianceProfile.MIXED, CircuitMode.MAINS_NILM,
+        nilm_detection_enabled=True,
+    )
+    meters = hass.data[DOMAIN] = {
+        key: SimpleNamespace(entry_id=key, circuit_configs=[source])
+        for key in ("one", "two")
+    }
+
+    class Request(dict):
+        app = {KEY_HASS: hass}
+
+        async def json(self):
+            return self["payload"]
+
+    async def submit(action, **args):
+        payload = dict(entry_id="two", circuit_id="main", action=action, **args)
+        request = Request(hass_user=SimpleNamespace(is_admin=True), payload=payload)
+        response = await NilmWorkspaceHistoryView().post(request)
+        assert response.status == 200
+        return json.loads(response.body)
+
+    initial = await submit("start")
+    await hass.async_block_till_done()
+    assert not hasattr(meters["one"], "_nilm_history_job")
+    result = await submit("status", token=initial["token"])
+    assert result["status"] == "no_references"
 
 
 @pytest.mark.asyncio

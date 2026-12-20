@@ -3176,6 +3176,10 @@ export function createNilmWorkspaceMethods({
       <div class="nilm-workspace">
         ${this._nilmRouteItemError ? `<p class="muted" data-nilm-deep-link-feedback role="status" aria-live="polite">${this._escape(this._nilmRouteItemError)}</p>` : ""}
         ${this._renderNilmWorkspaceSummary(workspace)}
+        ${workspace.sensitivity?.last_gain_change_at ? `<p role="status">${this._escape(this._panelTextFormat("nilm_workspace.comparison.gain_change", {
+          time:new Date(workspace.sensitivity.last_gain_change_at).toLocaleString()
+        }))}</p>` : ""}
+        ${this._renderNilmComparison(workspace)}
         ${this._renderNilmConfiguredPrimary(workspace)}
         ${this._renderSensorAssociations(workspace.sensor_associations, true)}
         <section class="workspace-section nilm-graph-section section-surface">${this._renderNilmGraph(workspace, graphWindow, graphBands)}</section>
@@ -3188,6 +3192,79 @@ export function createNilmWorkspaceMethods({
         ${this._renderNilmSecondaryCollections(workspace)}
       </div>
     `;
+  }
+
+  _renderNilmComparison({source}) {
+    if (!this._hass?.user?.is_admin || source?.source_kind !== "mains" || !source.entry_id) return "";
+    const escape = value => this._escape(String(value));
+    const text = (key, values = {}) => escape(this._panelTextFormat(`nilm_workspace.comparison.${key}`, values));
+    const result = this._nilmComparison;
+    const active = result && result.entry_id === source.entry_id && result.circuit_id === source.circuit_id;
+    const status = active ? result.status : "";
+    const table = (keys, rows) => `<div style="overflow-x:auto"><table class="nilm-comparison">
+      <thead><tr>${keys.map(key => `<th scope="col">${text(key)}</th>`).join("")}</tr></thead>
+      <tbody>${rows.map(row => `<tr>${row.map((cell,i) => i
+        ? `<td>${escape(cell)}</td>` : `<th scope="row">${escape(cell)}</th>`).join("")}</tr>`).join("")}</tbody>
+    </table></div>`;
+    let body = "";
+    if (status === "ready") {
+      const presets = Object.entries(result.results);
+      const reasons = ["correct", "wrong", "unmatched", "ambiguous", "unlabelled", "no_match"];
+      const preset = key => key === "adaptive" ? this._panelText("nilm_workspace.comparison.adaptive") : this._friendlyFeature(key);
+      const calibration = result.calibration.map(p => text("ratio", {ratio:p.median, count:p.count})).join(" ");
+      const warning = result.calibration.some(p => p.ratio !== 1);
+      body = `<p>${text("window", {start:new Date(result.test_start).toLocaleString(), end:new Date(result.end).toLocaleString()})}</p>
+        <p>${calibration || text("unknown")} ${warning ? `<strong>${text("warning")}</strong>` : ""}</p>
+        ${result.results[result.current]?.references ? table(
+          ["preset","references","correct","wrong","unidentified","rate","precision","outside"],
+          presets.map(([name,r]) => [`${preset(name)} (${r.floor_w} W)`, r.references, r.correct, r.wrong, r.unidentified,
+            `${r.correct_pct}%`,
+            r.precision_pct == null ? "—" : `${r.precision_pct}%`, r.outside])
+        ) : text("empty")}
+        <p class="muted">${text("note")}</p>
+        ${result.recommended ? `<strong>${text("recommended",{preset:preset(result.recommended)})}</strong>` : ""}
+        ${presets.map(([key,r]) => `<details><summary>${text("detail",{preset:preset(key)})}</summary>
+          ${table(["circuit",...reasons], Object.entries(r.by_circuit).map(([id,counts]) =>
+            [result.circuits[id] || id,...reasons.map(reason => counts[reason] || 0)]))}
+        </details>`).join("")}
+        ${result.preview ? `<p>${text("preview",result.preview)}</p>
+          <button type="button" data-nilm-rebuild>${text("apply")}</button>` : ""}`;
+    } else if (status) {
+      body = `<p role="status">${text(status)}</p>`;
+    }
+    return `<details data-nilm-comparison class="workspace-section section-surface" ${this._nilmAdvancedOpen("data-nilm-comparison") ? "open" : ""}>
+      <summary>${text("title")}</summary><p class="muted">${text("intro")}</p>
+      <button type="button" class="secondary" data-nilm-evaluate ${status === "running" ? "disabled" : ""}>${text("run")}</button>
+      ${body}</details>`;
+  }
+
+  async _compareNilmHistory(apply = false) {
+    const source = this._nilmWorkspace?.source;
+    if (!source?.entry_id || !this._hass?.user?.is_admin) return;
+    const {entry_id, circuit_id} = source;
+    const current = () => this._nilmWorkspace?.source?.entry_id === entry_id
+      && this._nilmWorkspace?.source?.circuit_id === circuit_id && this.isConnected !== false;
+    if (apply && !window.confirm(this._panelText("nilm_workspace.comparison.confirm"))) return;
+    const job = {entry_id, circuit_id, status:"running", token:apply ? this._nilmComparison?.token : undefined};
+    this._nilmComparison = job;
+    this._render();
+    let action = apply ? "apply" : "start";
+    try {
+      while (current() && this._nilmComparison === job) {
+        const response = await this._hass.callApi("POST", `${NILM_WORKSPACE_CALL_API_PATH}_history`,
+          {entry_id, circuit_id, action, token:job.token});
+        if (!current() || this._nilmComparison !== job) break;
+        Object.assign(job,response);
+        if (job.status !== "running") break;
+        action = "status";
+        await new Promise(resolve => setTimeout(resolve, 2500));
+      }
+      if (job.status === "applied" && current()) await this._refreshNilmWorkspaceData();
+    } catch {
+      job.status = "error";
+    }
+    if (current() && this._nilmComparison === job) this._render();
+    else if (this._nilmComparison === job && job.status === "running") this._nilmComparison = null;
   }
 
   _renderNilmWorkspaceSummary(workspace) {
@@ -3222,6 +3299,12 @@ export function createNilmWorkspaceMethods({
           <span>${this._escape(this._panelText("nilm_workspace.sensitivity"))}</span>
           <strong>${this._escape(this._friendlyFeature(sensitivity.current || "balanced"))} Â· ${this._escape(this._formatMetricValue(sensitivity.effective_minimum_edge_w))} W</strong>
           ${sensitivityAction}
+          ${this._hass?.user?.is_admin && sensitivity.action ? `
+            <select data-nilm-minimum aria-label="${this._escape(this._panelText("nilm_workspace.comparison.choose"))}">
+              ${Object.entries(sensitivity.presets || {}).map(([name,w]) =>
+                `<option value="${this._escape(name)}" ${name === sensitivity.current ? "selected" : ""}>${this._escape(this._friendlyFeature(name))} (${this._escape(String(w))} W)</option>`).join("")}
+            </select>
+            <button type="button" data-nilm-apply-minimum>${this._escape(this._panelText("nilm_workspace.comparison.set"))}</button>` : ""}
         </details>
         <label class="workspace-progress">
           <span>${this._escape(this._panelText("nilm_workspace.review_progress"))}</span>
@@ -3598,10 +3681,12 @@ export function createNilmWorkspaceMethods({
     </section>`;
   }
 
-  async _applyNilmSensitivity() {
+  async _applyNilmSensitivity(preset = null) {
     const action = this._nilmWorkspace && this._nilmWorkspace.sensitivity && this._nilmWorkspace.sensitivity.action;
     if (!this._guardActionCall(action, "NILM detection sensitivity", "nilm-sensitivity")) return;
-    await this._hass.callService(action.domain || "circuitsetup_energy_analyzer", action.service, { ...(action.data || {}) });
+    const entry = this._nilmWorkspace.source?.entry_id;
+    await this._hass.callService(action.domain || "circuitsetup_energy_analyzer", action.service,
+      { ...(action.data || {}), ...(entry ? {entry_id:entry} : {}), ...(preset ? {preset} : {}) });
     await this._refreshNilmWorkspaceData();
     this._render();
   }

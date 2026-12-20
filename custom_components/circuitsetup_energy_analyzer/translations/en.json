@@ -839,6 +839,10 @@
       "name": "Set NILM detection sensitivity",
       "description": "Advanced/script action: set the NILM edge detection sensitivity preset for one configured Load Separation circuit. The normal user path is the NILM workspace.",
       "fields": {
+        "entry_id": {
+          "name": "Entry ID",
+          "description": "Select the analyzer entry when more than one meter uses the same circuit ID."
+        },
         "circuit_id": {
           "name": "Circuit ID",
           "description": "Optional configured Load Separation circuit identifier, such as mains. You can choose an analyzer entity instead."
@@ -849,7 +853,7 @@
         },
         "preset": {
           "name": "Preset",
-          "description": "NILM detection sensitivity preset for the circuit."
+          "description": "Choose Quiet (150 W), Balanced (100 W), Sensitive (50 W) or Adaptive (25 W)."
         }
       }
     },
@@ -3991,6 +3995,46 @@
         "preview_alert_selected_history": "A reliable preview is unavailable because retained history contains only alerts selected by the current setting."
       },
       "nilm_workspace": {
+        "comparison": {
+          "title": "Compare identification with circuit meters",
+          "intro": "Run a 48-hour Recorder replay. The first day trains NILM. The next day tests against isolated power increases on configured branch circuits. Circuit matches are estimates of appliance identity.",
+          "run": "Compare sensitivity settings",
+          "running": "Reading history and comparing fingerprints…",
+          "busy": "Another source is being evaluated on this meter.",
+          "error": "The comparison could not finish. Check Recorder access, sample volume and the integration logs.",
+          "insufficient_history": "There are too few stable changes to compare. Check history on the mains and circuit watt sensors.",
+          "no_references": "Configure independent branch watt sensors on this meter to compare identification.",
+          "expired": "The preview is out of date. Run the comparison again.",
+          "applied": "Rebuilt the unreviewed fingerprints. Recorder history is unchanged.",
+          "adaptive": "Adaptive",
+          "preset": "Minimum change",
+          "references": "Circuit starts",
+          "rate": "Identified correctly",
+          "window": "Test period from {start} to {end}",
+          "correct": "Correct",
+          "wrong": "Wrong",
+          "unidentified": "Unidentified",
+          "precision": "Precision",
+          "outside": "Unverified predictions",
+          "circuit": "Circuit",
+          "unmatched": "No aligned step",
+          "ambiguous": "Ambiguous",
+          "unlabelled": "No circuit label",
+          "no_match": "No match",
+          "detail": "Results by circuit at {preset}",
+          "note": "Precision counts named predictions on matched circuits. Unverified predictions fall outside the reference set. Noise can raise each minimum.",
+          "recommended": "The replay favors {preset}. Check a fresh period before changing settings.",
+          "ratio": "Median mains change was {ratio}× the branch change across {count} large transitions.",
+          "warning": "Check CT calibration. Replay adjusts watts, amps, VA and VAR only when the training period supports a correction. Harmonic watts and phase angle keep their recorded scale.",
+          "unknown": "Insufficient independent high-load changes to check calibration.",
+          "preview": "Rebuild {profiles} fingerprints from {events} retained events and exclude {excluded} transitions between calibration periods.",
+          "apply": "Rebuild unreviewed fingerprints",
+          "confirm": "Replace unreviewed NILM learning data using this preview? Confirm the old gain applied to both mains legs and harmonic watts already had the correct scale. Recorder readings will stay unchanged.",
+          "empty": "No isolated circuit starts in the test period.",
+          "choose": "Select the detection minimum",
+          "set": "Apply minimum",
+          "gain_change": "Both mains legs changed scale together at {time}. Check CT calibration and run the circuit comparison."
+        },
         "average_power": "Average power",
         "source_picker_label": "Load Separation source",
         "sensitivity": "NILM detection sensitivity and base threshold",

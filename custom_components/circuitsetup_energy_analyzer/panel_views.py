@@ -418,6 +418,33 @@ class NilmWorkspaceHistoryView(HomeAssistantView):
         )
         return web.json_response(payload)
 
+    @require_admin
+    async def post(self, request: Any) -> Any:
+        """Schedule a bounded comparison, read progress or approve a preview."""
+        from . import panel
+        from .models import CircuitMode
+        from .nilm_history_ha import history_action
+
+        hass = request.app[KEY_HASS]
+        data = await request.json()
+        if not isinstance(data, Mapping) or not all(
+            isinstance(data.get(k), str) and data[k].strip()
+            for k in ("entry_id", "circuit_id", "action")
+        ):
+            return web.json_response({"status": "invalid"}, status=400)
+        target = panel._nilm_workspace_target(
+            panel._loaded_coordinators(hass),
+            data["circuit_id"],
+            entry_id=data["entry_id"],
+        )
+        if target is None or target[1].mode is not CircuitMode.MAINS_NILM:
+            return web.json_response({"status": "missing"}, status=404)
+        coordinator, config, _ = target
+        result = await history_action(
+            hass, coordinator, config, data["action"], data.get("token")
+        )
+        return web.json_response(result)
+
 
 class NilmIntervalEvidenceView(HomeAssistantView):
     """Authenticated bounded preview of manual NILM interval evidence."""

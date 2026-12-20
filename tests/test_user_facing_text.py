@@ -432,7 +432,7 @@ def test_service_copy_is_owned_by_the_translation_catalog() -> None:
             sort_keys=True,
             separators=(",", ":"),
         ).encode()
-    ).hexdigest() == "873f9ef8b50b1dfc843fbfa3155f43fcd4d69b40d88d3c399c6e94c4d8888965"
+    ).hexdigest() == "405ecff4adf09931454f4e705907e65a29ab2b500ef847dd484e64e6f8fa2ee2"
     for service_id, service in services.items():
         assert "name" not in service
         assert "description" not in service
@@ -9837,5 +9837,27 @@ for (const missing of [null, undefined, "", true]) {
 }
 assert.equal(panel._nilmSessionDuration({ duration_seconds: 0 }), "0s");
 assert.equal(panel._formatNilmWatts(0), "0");
+"""
+    )
+
+
+def test_nilm_history_results_are_admin_only_and_source_scoped() -> None:
+    _run_panel_node_script(
+        r"""
+const panel = new context.Panel();
+{
+const source = { entry_id:"test", circuit_id:"grid", source_kind:"mains" };
+panel._hass = {user:{is_admin:false}};
+if (panel._renderNilmComparison({source})) throw new Error("admin only");
+panel._hass = {user:{is_admin:true}};
+if (!panel._renderNilmComparison({source}).includes("data-nilm-evaluate")) throw new Error("missing evaluation");
+panel._nilmComparison = { entry_id:"test", circuit_id:"grid", status:"ready",
+  circuits:{heater:"<unsafe>"}, current:"sensitive", calibration:[],
+  results:{sensitive:{floor_w:50,correct:10,wrong:1,unidentified:3,references:14,correct_pct:71.43,precision_pct:90.91,
+    by_circuit:{heater:{correct:10,wrong:1,ambiguous:3}}}} };
+const html=panel._renderNilmComparison({source});
+if (html.includes("<unsafe>") || !html.includes("&lt;unsafe&gt;") || !html.includes("90.91")) throw new Error("missing safe results");
+if (panel._renderNilmComparison({source:{...source,entry_id:"other"}}).includes("90.91")) throw new Error("leaked result");
+}
 """
     )

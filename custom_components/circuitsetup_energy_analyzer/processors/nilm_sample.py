@@ -59,6 +59,7 @@ from ..nilm import (
     pair_nilm_sessions_for_signatures,
     reconcile_nilm_edge,
     resolve_nilm_signature_fingerprint,
+    retain_established_patterns,
     unmatched_load_percentage,
 )
 from ..normalize import NormalizedCircuitSample
@@ -1722,6 +1723,8 @@ class NilmSampleProcessor:
                 "legacy_feedback_fingerprint": legacy_feedback_fingerprint,
                 "fingerprint_revision": 2,
             }
+            if signature.last_observed_at:
+                payload["last_observed_at"] = signature.last_observed_at.isoformat()
             if signature.refinement_profile:
                 payload["refinement_profile"] = {
                     key: [center, spread]
@@ -1856,6 +1859,10 @@ class NilmSampleProcessor:
                 payload = dict(signature)
                 payloads.append(payload)
 
+        if edges:
+            payloads.extend(
+                retain_established_patterns(existing, payloads, context.now)
+            )
         return payloads
 
 
