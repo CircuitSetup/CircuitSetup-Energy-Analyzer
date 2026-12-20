@@ -277,11 +277,6 @@ export function registerDashboardGraphs(CircuitSetupEnergyAnalyzerPanel) {
       return Number.isFinite(value) ? value : null;
     }
 
-    _sum(entityIds) {
-      const values = (entityIds || []).map((entityId) => this._number(entityId)).filter(Number.isFinite);
-      return values.length ? values.reduce((total, value) => total + value, 0) : null;
-    }
-
     _unit(entityId, fallback = "") {
       const state = this._state(entityId);
       return String((state && state.attributes && state.attributes.unit_of_measurement) || fallback || "");
@@ -428,10 +423,6 @@ export function registerDashboardGraphs(CircuitSetupEnergyAnalyzerPanel) {
       const digits = Math.abs(value) >= 100 ? 0 : Math.abs(value) >= 10 ? 1 : 2;
       const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: digits }).format(value);
       return unit ? `${number} ${unit}` : number;
-    }
-
-    _formatEntity(entityId, fallbackUnit = "") {
-      return this._formatValue(this._number(entityId), this._unit(entityId, fallbackUnit));
     }
 
     _applianceState(appliance, rangeTotals = null) {
@@ -2247,7 +2238,7 @@ export function registerDashboardGraphs(CircuitSetupEnergyAnalyzerPanel) {
         ${(config.secondary_mains || []).length ? `<section>
           <h3>${this._escape(this._label("additional_mains", "Additional mains channels"))}</h3>
           <div class="kpis">
-            ${(config.secondary_mains || []).map((item) => this._metricHtml(item.name, this._sum(this._powerEntityIds(item)), this._unit(this._powerEntityIds(item)[0], "W"))).join("")}
+            ${(config.secondary_mains || []).map((item) => this._metricHtml(item.name, this._circuitPower(item), "W")).join("")}
           </div>
         </section>` : ""}
       ` : "";

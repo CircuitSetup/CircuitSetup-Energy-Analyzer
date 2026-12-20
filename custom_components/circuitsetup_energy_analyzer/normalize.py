@@ -87,6 +87,7 @@ class NormalizedCircuitSample(CircuitSample):
     # Aggregate freshness uses the oldest leg, while a new observation can
     # arrive on any contributing real-power sensor.
     real_power_source_timestamps: tuple[datetime, ...] = ()
+    energy_source_timestamps: tuple[datetime, ...] = ()
     # Keep both contributing timestamps for synchronized split-phase features.
     dual_source_times: tuple[tuple[SensorRole, datetime, datetime], ...] = ()
     operating_match: str | None = None

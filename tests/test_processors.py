@@ -10214,32 +10214,49 @@ def test_nilm_processor_builds_inventory_after_refreshing_current_sessions(
     def unexpected_rebuild(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("stable NILM samples must not rebuild derived history")
 
-    monkeypatch.setattr(processor, "refresh_session_history", unexpected_rebuild)
-    monkeypatch.setattr(
-        "custom_components.circuitsetup_energy_analyzer.processors.nilm_sample"
-        ".cluster_recurring_signatures",
-        unexpected_rebuild,
-    )
-    monkeypatch.setattr(
-        "custom_components.circuitsetup_energy_analyzer.processors.nilm_sample"
-        ".build_unknown_load_inventory",
-        unexpected_rebuild,
-    )
-    monkeypatch.setattr(
-        "custom_components.circuitsetup_energy_analyzer.processors.nilm_sample"
-        ".migrate_unknown_load_inventory",
-        unexpected_rebuild,
-    )
-    later_sample = replace(sample, timestamp=sample.timestamp + timedelta(minutes=5))
-    second_result = processor.process(later_sample, config, context, events=())
-    current_inventory = {
-        update.path: update.value for update in second_result.state_updates
-    }[("nilm_unknown_loads_by_circuit", "mains")]
+    with monkeypatch.context() as patch:
+        patch.setattr(processor, "refresh_session_history", unexpected_rebuild)
+        patch.setattr(
+            "custom_components.circuitsetup_energy_analyzer.processors.nilm_sample"
+            ".cluster_recurring_signatures",
+            unexpected_rebuild,
+        )
+        patch.setattr(
+            "custom_components.circuitsetup_energy_analyzer.processors.nilm_sample"
+            ".build_unknown_load_inventory",
+            unexpected_rebuild,
+        )
+        patch.setattr(
+            "custom_components.circuitsetup_energy_analyzer.processors.nilm_sample"
+            ".migrate_unknown_load_inventory",
+            unexpected_rebuild,
+        )
+        later_sample = replace(
+            sample, timestamp=sample.timestamp + timedelta(minutes=5)
+        )
+        second_result = processor.process(later_sample, config, context, events=())
+        current_inventory = {
+            update.path: update.value for update in second_result.state_updates
+        }[("nilm_unknown_loads_by_circuit", "mains")]
 
-    assert not second_result.store_dirty
-    assert store_data.nilm_unknown_loads_by_circuit["mains"] == snapshot
-    assert feature_store_data_to_dict(store_data) == serialized_snapshot
-    assert current_inventory == snapshot
+        assert not second_result.store_dirty
+        assert store_data.nilm_unknown_loads_by_circuit["mains"] == snapshot
+        assert feature_store_data_to_dict(store_data) == serialized_snapshot
+        assert current_inventory == snapshot
+
+    midnight = (now + timedelta(days=1)).replace(hour=0)
+    for timestamp in (midnight, midnight + timedelta(seconds=5)):
+        result = processor.process(
+            replace(sample, timestamp=timestamp),
+            config,
+            replace(context, now=timestamp),
+            events=(),
+        )
+        live_inventory = {
+            update.path: update.value for update in result.state_updates
+        }[("nilm_unknown_loads_by_circuit", "mains")]
+        assert live_inventory["unknown_loads"][0]["runtime_today_minutes"] == 0.0
+        assert not result.store_dirty
 
 
 def test_nilm_processor_does_not_recluster_an_empty_signature_revision(
@@ -17838,6 +17855,41 @@ def test_power_measurement_upgrade_does_not_integrate_a_legacy_reading() -> None
     first = processing_pipeline._energy_sample(config, sample, history)
     assert first.energy == 3.0
     assert history["derived_energy_last_power_w"] == 100.0
+
+
+def test_derived_energy_uses_latest_split_power_observation() -> None:
+    from custom_components.circuitsetup_energy_analyzer.managers import (
+        processing_pipeline,
+    )
+
+    first = datetime(2026, 12, 1, 16, 55, tzinfo=UTC)
+    next_leg = first + timedelta(minutes=2)
+    config = CircuitConfig(
+        "fridge", "Fridge", ApplianceProfile.REFRIGERATOR, CircuitMode.DUAL_PHASE
+    )
+    history = {"energy_measurement_version": processing_pipeline.DERIVED_ENERGY_VERSION}
+
+    def sample_at(now: datetime, right_at: datetime) -> NormalizedCircuitSample:
+        return NormalizedCircuitSample(
+            circuit_id="fridge",
+            timestamp=now,
+            real_power=180.0,
+            source_updated_at_by_role=((SensorRole.REAL_POWER, first),),
+            real_power_source_timestamps=(first, right_at),
+        )
+
+    processing_pipeline._energy_sample(config, sample_at(first, first), history)
+    energy = processing_pipeline._energy_sample(
+        config, sample_at(next_leg + timedelta(seconds=2), next_leg), history
+    )
+    assert energy.energy == pytest.approx(0.006)
+    assert dict(energy.source_updated_at_by_role)[SensorRole.ENERGY] == next_leg
+
+    replayed = processing_pipeline._energy_sample(
+        config, sample_at(next_leg + timedelta(minutes=1), next_leg), history
+    )
+    assert replayed.energy == energy.energy
+    assert dict(replayed.source_updated_at_by_role)[SensorRole.ENERGY] == next_leg
 
 
 @pytest.mark.asyncio

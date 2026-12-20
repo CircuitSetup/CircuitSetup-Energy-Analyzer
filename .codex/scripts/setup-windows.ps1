@@ -57,6 +57,7 @@ if (-not (Test-Path -LiteralPath $pythonExe)) {
     else {
         py -3.12 -m venv .venv
     }
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
 $pipAvailable = $true
@@ -69,6 +70,7 @@ catch {
 }
 if (-not $pipAvailable) {
     & $pythonExe -m ensurepip --upgrade
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & $pythonExe -m pip --version
     if ($LASTEXITCODE -ne 0) {
         throw "pip is unavailable in $pythonExe."
@@ -76,8 +78,11 @@ if (-not $pipAvailable) {
 }
 
 & $pythonExe -m pip install --upgrade pip
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $pythonExe -m pip install -e ".[test]"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $pythonExe -m pip install ruff jinja2 PyYAML voluptuous-serialize
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 gh --version
 Invoke-Optional -Command { gh auth status } -Warning "GitHub CLI is not authenticated:"

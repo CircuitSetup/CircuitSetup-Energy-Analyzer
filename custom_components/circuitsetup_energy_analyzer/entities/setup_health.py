@@ -14,7 +14,14 @@ from ..const import (
     CONF_SOURCE_ENTITIES,
     CONF_UTILITY_COMPARISON_SETTINGS,
 )
-from ..entity import circuit_info_from_config
+from ..entity import (
+    circuit_appliance_profile,
+    circuit_id_for_config,
+    circuit_info_from_config,
+    circuit_mode,
+    circuit_sensor_roles,
+    coordinator_config_value,
+)
 from ..localized_text import translation_section
 from ..models import ApplianceProfile, CircuitMode, SensorRole
 from ..profiles import get_profile_definition, nilm_source_kind
@@ -1305,7 +1312,7 @@ def _setup_health_learning_guidance(
 
 
 def _minimum_learning_days_for_circuit(circuit: Any) -> int:
-    profile = _appliance_profile(circuit)
+    profile = circuit_appliance_profile(circuit)
     if profile is None:
         return 7
     try:
@@ -1315,7 +1322,7 @@ def _minimum_learning_days_for_circuit(circuit: Any) -> int:
 
 
 def _minimum_cycles_for_circuit(circuit: Any) -> int:
-    profile = _appliance_profile(circuit)
+    profile = circuit_appliance_profile(circuit)
     if profile is None:
         return 0
     try:
@@ -1325,9 +1332,9 @@ def _minimum_cycles_for_circuit(circuit: Any) -> int:
 
 
 def _setup_health_needs_capacity_settings(coordinator: Any, circuit: Any) -> bool:
-    roles = _sensor_roles(circuit)
-    profile = _appliance_profile(circuit)
-    mode = _circuit_mode(circuit)
+    roles = circuit_sensor_roles(circuit)
+    profile = circuit_appliance_profile(circuit)
+    mode = circuit_mode(circuit)
     has_capacity_input = bool(
         roles & {SensorRole.CURRENT, SensorRole.PEAK_CURRENT}
     ) or (
@@ -1515,78 +1522,15 @@ def _source_entities(circuit: Any) -> list[str]:
     return source_entities
 
 
-def _sensor_roles(circuit: Any) -> set[SensorRole]:
-    sensors = (
-        circuit.get("sensors", ())
-        if isinstance(circuit, Mapping)
-        else getattr(
-            circuit,
-            "sensors",
-            (),
-        )
-    )
-    roles: set[SensorRole] = set()
-    for sensor in sensors or ():
-        role = (
-            sensor.get("role")
-            if isinstance(sensor, Mapping)
-            else getattr(
-                sensor,
-                "role",
-                None,
-            )
-        )
-        try:
-            roles.add(SensorRole(role))
-        except (TypeError, ValueError):
-            continue
-    return roles
-
-
-def _appliance_profile(circuit: Any) -> ApplianceProfile | None:
-    raw_profile = (
-        circuit.get("appliance_profile")
-        if isinstance(circuit, Mapping)
-        else getattr(circuit, "appliance_profile", None)
-    )
-    raw_profile = str(raw_profile or "").strip().lower()
-    try:
-        return ApplianceProfile(raw_profile)
-    except (TypeError, ValueError):
-        return None
-
-
-def _circuit_mode(circuit: Any) -> CircuitMode | None:
-    raw_mode = (
-        circuit.get("mode")
-        if isinstance(circuit, Mapping)
-        else getattr(
-            circuit,
-            "mode",
-            None,
-        )
-    )
-    try:
-        return CircuitMode(raw_mode)
-    except (TypeError, ValueError):
-        return None
-
-
-def _circuit_id(circuit: Any) -> str:
-    if isinstance(circuit, Mapping):
-        return str(circuit.get("circuit_id") or circuit.get("id") or "")
-    return str(getattr(circuit, "circuit_id", "") or "")
-
-
 def _stored_settings(coordinator: Any, field_name: str, circuit: Any) -> bool:
     store_data = getattr(coordinator, "store_data", None)
     settings_by_circuit = getattr(store_data, field_name, {}) if store_data else {}
-    settings = settings_by_circuit.get(_circuit_id(circuit), {})
+    settings = settings_by_circuit.get(circuit_id_for_config(circuit), {})
     return isinstance(settings, Mapping) and bool(settings)
 
 
 def _has_mains_source(coordinator: Any) -> bool:
-    value = _coordinator_config_value(coordinator, CONF_MAINS_SOURCE_ENTITIES)
+    value = coordinator_config_value(coordinator, CONF_MAINS_SOURCE_ENTITIES)
     if isinstance(value, str):
         return bool(value.strip())
     if isinstance(value, (list, tuple, set)):
@@ -1604,27 +1548,10 @@ def _utility_comparison_configured(coordinator: Any, circuit_id: str) -> bool:
     if isinstance(stored_settings, Mapping) and stored_settings.get(circuit_id):
         return True
 
-    configured_settings = _coordinator_config_value(
+    configured_settings = coordinator_config_value(
         coordinator,
         CONF_UTILITY_COMPARISON_SETTINGS,
     )
     return isinstance(configured_settings, Mapping) and bool(
         configured_settings.get(circuit_id)
     )
-
-
-def _coordinator_config_value(coordinator: Any, key: str) -> Any:
-    if key == CONF_UTILITY_COMPARISON_SETTINGS:
-        merged: dict[str, Any] = {}
-        for field_name in ("entry_data", "options"):
-            container = getattr(coordinator, field_name, {})
-            value = container.get(key) if isinstance(container, Mapping) else None
-            if isinstance(value, Mapping):
-                merged.update(value)
-        if merged:
-            return merged
-    for field_name in ("options", "entry_data"):
-        container = getattr(coordinator, field_name, {})
-        if isinstance(container, Mapping) and container.get(key):
-            return container[key]
-    return None

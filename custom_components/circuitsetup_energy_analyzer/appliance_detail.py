@@ -19,7 +19,7 @@ from .appliance_detail_models import (
 )
 from .baseline import build_baseline
 from .cold_storage import COLD_STORAGE_SIGNATURE_FEATURE
-from .local_time import as_ha_local, local_date, local_day_time
+from .local_time import as_ha_local, local_date, local_day_time, mapping_datetime
 from .models import (
     AlertEvidence,
     ApplianceProfile,
@@ -538,8 +538,8 @@ def _nilm_session_baseline(
         session_id = str(session.get("session_id") or "").strip()
         if session_id not in state.confirmed_session_ids or not session.get("end"):
             continue
-        start = _datetime_or_none(session.get("start"))
-        end = _datetime_or_none(session.get("end"))
+        start = mapping_datetime(session.get("start"))
+        end = mapping_datetime(session.get("end"))
         if start is None or end is None:
             continue
         total_duration = max(
@@ -882,7 +882,7 @@ def metric_comparisons_for_circuit(
             current=current,
             baseline=baseline,
             comparison_mode=comparison_mode,
-            as_of=_datetime_or_none(evidence.get("as_of")),
+            as_of=mapping_datetime(evidence.get("as_of")),
             projection_value=_number_or_none(evidence.get("projection_value")),
             projection_low=_number_or_none(evidence.get("projection_low")),
             projection_high=_number_or_none(evidence.get("projection_high")),
@@ -2351,17 +2351,6 @@ def _iso_value(value: Any) -> str | None:
     if isinstance(value, str):
         return value or None
     return _iso(value)
-
-
-def _datetime_or_none(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
 
 
 def _iter_items(value: Any) -> tuple[Any, ...]:

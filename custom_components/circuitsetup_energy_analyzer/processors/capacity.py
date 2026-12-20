@@ -8,6 +8,7 @@ from typing import Any
 
 from ..alerting import Observation
 from ..capacity import CapacityResult, CapacitySettings, evaluate_circuit_capacity
+from ..local_time import mapping_datetime
 from ..models import AlertEvidence, CircuitConfig, CircuitMode
 from ..normalize import NormalizedCircuitSample
 from .base import AlertPolicy, FeatureResult, ProcessingContext, StateUpdate
@@ -210,7 +211,7 @@ def _drop_expired_capacity_samples(
     # exact sub-five-minute retention semantics become necessary.
     first_retained = 0
     while first_retained < len(samples):
-        sample_time = _datetime_or_none(samples[first_retained].get("timestamp"))
+        sample_time = mapping_datetime(samples[first_retained].get("timestamp"))
         if sample_time is not None and sample_time >= cutoff:
             break
         first_retained += 1
@@ -228,7 +229,7 @@ def _upsert_capacity_sample(
         "current_amps": round(current_amps, 2),
     }
     if samples:
-        last_time = _datetime_or_none(samples[-1].get("timestamp"))
+        last_time = mapping_datetime(samples[-1].get("timestamp"))
         if (
             last_time is not None
             and _capacity_bucket_start(last_time) == _capacity_bucket_start(timestamp)
@@ -254,17 +255,6 @@ def _capacity_bucket_start(timestamp: datetime) -> datetime:
         second=0,
         microsecond=0,
     )
-
-
-def _datetime_or_none(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
 
 
 def _format_percent(value: float) -> str:

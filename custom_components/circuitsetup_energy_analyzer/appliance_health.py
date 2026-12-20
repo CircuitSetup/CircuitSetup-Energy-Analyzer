@@ -73,10 +73,8 @@ class ApplianceHealthDay:
 class ApplianceHealthSession:
     """One normalized completed appliance run session."""
 
-    started_at: str
     stopped_at: str
     duration_seconds: float
-    gap_after_seconds: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,8 +320,11 @@ def build_appliance_health_sessions(
         event for event in events if event.circuit_id == circuit_id
     )
     ineligible_dates = _ineligible_event_dates(circuit_events, resolved_time_zone)
-    completed = [
-        session
+    return tuple(
+        ApplianceHealthSession(
+            stopped_at=session.stopped_at.isoformat(),
+            duration_seconds=session.duration_seconds,
+        )
         for session in build_normalized_run_sessions(
             circuit_events,
             circuit_id=circuit_id,
@@ -333,20 +334,6 @@ def build_appliance_health_sessions(
         if session.stopped_at is not None
         and local_date(session.started_at, resolved_time_zone) not in ineligible_dates
         and local_date(session.stopped_at, resolved_time_zone) not in ineligible_dates
-    ]
-    return tuple(
-        ApplianceHealthSession(
-            started_at=session.started_at.isoformat(),
-            stopped_at=session.stopped_at.isoformat(),
-            duration_seconds=session.duration_seconds,
-            gap_after_seconds=(
-                _elapsed_seconds(session.stopped_at, completed[index + 1].started_at)
-                if index + 1 < len(completed)
-                else None
-            ),
-        )
-        for index, session in enumerate(completed)
-        if session.stopped_at is not None
     )
 
 

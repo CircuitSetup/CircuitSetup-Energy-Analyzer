@@ -12,6 +12,7 @@ from typing import Any
 
 from ..activity_timeline import build_recent_activity_timeline, timeline_payload
 from ..appliance_notifications import mixed_circuit_allows_alert
+from ..local_time import mapping_datetime
 from ..models import SensorRole
 from ..processors.base import FeatureResult, StateUpdate
 from ..state import LatestCircuitPowerObservation
@@ -593,19 +594,8 @@ def _observation_within_cutoff(
     observation: Mapping[str, Any],
     cutoff: datetime,
 ) -> bool:
-    observed_at = _datetime_or_none(observation.get("timestamp"))
+    observed_at = mapping_datetime(observation.get("timestamp"))
     return observed_at is not None and observed_at >= cutoff
-
-
-def _datetime_or_none(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
 
 
 def _pop_circuit_state(

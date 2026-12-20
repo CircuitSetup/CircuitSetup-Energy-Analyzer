@@ -1049,10 +1049,6 @@ def _robust_power(points: Sequence[NilmAggregatePoint]) -> float | None:
     return median(values) if values else None
 
 
-def _difference(after: float | None, before: float | None) -> float | None:
-    return None if after is None or before is None else after - before
-
-
 @dataclass(frozen=True)
 class _WindowStats:
     power_w: float | None
@@ -1164,18 +1160,6 @@ def _timestamp_spread(timestamps: Sequence[datetime]) -> float:
     if not timestamps:
         return float("inf")
     return (max(timestamps) - min(timestamps)).total_seconds()
-
-
-def _material_changes(
-    points: Sequence[NilmAggregatePoint], threshold: float
-) -> list[float]:
-    return [
-        b.power_w - a.power_w
-        for a, b in zip(points, points[1:], strict=False)
-        if a.power_w is not None
-        and b.power_w is not None
-        and abs(b.power_w - a.power_w) >= threshold
-    ]
 
 
 def _material_changes_net(

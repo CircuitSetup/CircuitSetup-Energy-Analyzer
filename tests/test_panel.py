@@ -486,7 +486,7 @@ def test_panel_module_version_advances_combined_frontend() -> None:
         PANEL_MODULE_VERSION,
     )
 
-    assert PANEL_MODULE_VERSION == "20261219-1"
+    assert PANEL_MODULE_VERSION == "20261220-1"
 
 
 def test_nilm_finished_alert_exposes_completion_decisions() -> None:
@@ -5953,6 +5953,49 @@ async def test_nilm_workspace_async_read_retries_stale_snapshot() -> None:
         "session-1",
         "session-2",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("logical_change", [False, True])
+async def test_nilm_workspace_reads_finish_during_live_worker_updates(
+    logical_change: bool,
+) -> None:
+    from custom_components.circuitsetup_energy_analyzer.panel_nilm import (
+        async_nilm_workspace_collection_payload,
+    )
+
+    coordinator = _nilm_workspace_coordinator(
+        entry_id="entry-1", name="Mains", entity_id="sensor.mains_power"
+    )
+    histories = coordinator.store_data.nilm_session_history_by_circuit = {}
+    histories["mains"] = [{
+        "session_id": "session-1",
+        "signature_fingerprint": "signature-1",
+        "start": "2026-08-12T12:00:00+00:00",
+        "end": "2026-08-12T12:05:00+00:00",
+        "median_power_w": 100.0,
+    }]
+
+    class Hass:
+        executor_calls = 0
+
+        async def async_add_executor_job(self, job):
+            self.executor_calls += 1
+            assert self.executor_calls <= 3
+            payload = job()
+            updated = histories["mains"].worker_copy()
+            if logical_change:
+                updated[0]["median_power_w"] += 1
+            histories["mains"] = updated
+            return payload
+
+    hass = Hass()
+    payload = await async_nilm_workspace_collection_payload(
+        hass, [coordinator], collection="sessions", circuit_id="mains",
+        entry_id="entry-1", limit=50,
+    )
+    assert payload["items"][0]["session_id"] == "session-1"
+    assert hass.executor_calls == (3 if logical_change else 1)
 
 
 @pytest.mark.asyncio

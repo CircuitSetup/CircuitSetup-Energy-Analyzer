@@ -1222,6 +1222,72 @@ async def test_notification_preferences_gate_and_defer_alerts(monkeypatch) -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("queue", ["deferred", "daily"])
+async def test_queued_alerts_recheck_pause_and_feedback_at_delivery(
+    monkeypatch, queue: str
+) -> None:
+    now = datetime(2026, 7, 13, 23, tzinfo=UTC)
+    alerts = [
+        AlertEvidence(
+            timestamp=now,
+            circuit_id=circuit,
+            severity=Severity.WARNING,
+            message="Runtime changed",
+            feature="run_cycle_duration_s",
+        )
+        for circuit in ("dryer", "washer", "pump")
+    ]
+    send = AsyncMock()
+    summary = AsyncMock()
+    monkeypatch.setattr(
+        notification_controller.notifications, "async_create_alert_notification", send
+    )
+    monkeypatch.setattr(
+        notification_controller.notifications,
+        "async_create_daily_summary_notification",
+        summary,
+    )
+    paused: set[str] = set()
+    coordinator = SimpleNamespace(
+        hass=SimpleNamespace(config=SimpleNamespace(time_zone="UTC")),
+        current_time=lambda: now,
+        state=SimpleNamespace(
+            learning_by_circuit={a.circuit_id: False for a in alerts},
+            active_alerts_by_circuit={a.circuit_id: [a] for a in alerts},
+        ),
+        evidence_actions=SimpleNamespace(
+            alerts_paused=paused.__contains__,
+            has_suppressed_alert_feedback=lambda a: a.circuit_id == "washer",
+        ),
+        circuit_registry=SimpleNamespace(config_for_circuit=lambda _: None),
+        store_data=SimpleNamespace(
+            alerts=alerts,
+            notification_delivery_state={},
+            settings_recommendation_notification_episode_key=(),
+        ),
+        store_persistence=SimpleNamespace(mark_dirty=lambda: None),
+    )
+    controller = notification_controller.NotificationController(coordinator)
+    for alert in alerts:
+        controller._queue_notification(
+            alert_id=notification_id_for_alert(alert),
+            appliance_key=f"circuit:{alert.circuit_id}",
+            category="unusual_runtime",
+            action="defer" if queue == "deferred" else "queue_daily",
+            defer_until=now + timedelta(hours=8),
+        )
+    paused.add("dryer")
+    await controller.async_dispatch_due(now + timedelta(hours=9))
+    assert coordinator.store_data.notification_delivery_state[queue] == []
+    paused.clear()
+    await controller.async_dispatch_due(now + timedelta(hours=10))
+    if queue == "deferred":
+        assert [call.args[1] for call in send.await_args_list] == [alerts[2]]
+    else:
+        assert [call.args[1] for call in summary.await_args_list] == [[alerts[2]]]
+
+
+@pytest.mark.asyncio
 async def test_deferred_alert_is_dropped_after_its_evidence_clears(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1354,7 +1420,10 @@ def test_synthetic_weekly_queue_items_do_not_rank_as_energy_users() -> None:
 
 
 @pytest.mark.asyncio
-async def test_weekly_queue_builds_digest_when_global_digest_is_disabled() -> None:
+@pytest.mark.parametrize("paused", [False, True])
+async def test_weekly_queue_builds_digest_when_global_digest_is_disabled(
+    paused: bool,
+) -> None:
     alert = AlertEvidence(
         timestamp=datetime(2026, 7, 8, 12, tzinfo=UTC),
         circuit_id="dryer",
@@ -1432,10 +1501,12 @@ async def test_weekly_queue_builds_digest_when_global_digest_is_disabled() -> No
         store_data=store_data,
         store_persistence=SimpleNamespace(mark_dirty=lambda: None),
     )
-    controller = notification_controller.NotificationController(
-        coordinator,
+    coordinator.paused_circuits = {"dryer"} if paused else set()
+    coordinator.evidence_actions = SimpleNamespace(
+        alerts_paused=coordinator.paused_circuits.__contains__,
+        has_suppressed_alert_feedback=lambda _: False,
     )
-
+    controller = notification_controller.NotificationController(coordinator)
     await controller.async_refresh_weekly_digest(
         datetime(2026, 7, 13, 12, tzinfo=UTC)
     )
@@ -1444,9 +1515,9 @@ async def test_weekly_queue_builds_digest_when_global_digest_is_disabled() -> No
         "2026-07-06"
     )
     report = store_data.weekly_digest_settings["latest_report"]
-    assert [item["appliance_key"] for item in report["observed_alerts"]] == [
-        "circuit:dryer"
-    ]
+    assert [item["appliance_key"] for item in report["observed_alerts"]] == (
+        [] if paused else ["circuit:dryer"]
+    )
     assert [item["appliance_key"] for item in report["unresolved_items"]] == [
         "circuit:washer"
     ]
@@ -1531,11 +1602,11 @@ async def test_weekly_digest_waits_for_each_mature_circuit_to_roll_over() -> Non
     } == {"circuit:dryer", "circuit:washer"}
 
 
-@pytest.mark.parametrize("retain_alert", [False, True])
+@pytest.mark.parametrize("cause", ["missing", "learning", "paused"])
 @pytest.mark.asyncio
-async def test_weekly_queue_drops_routine_alert_when_circuit_reenters_learning(
+async def test_weekly_queue_drops_ineligible_alerts_without_sending_a_digest(
     monkeypatch,
-    retain_alert: bool,
+    cause: str,
 ) -> None:
     notifications_created: list[object] = []
 
@@ -1574,11 +1645,15 @@ async def test_weekly_queue_drops_routine_alert_when_circuit_reenters_learning(
             "enabled": False,
             "delivery": "persistent_notification",
         },
-        alerts=[alert] if retain_alert else [],
+        alerts=[] if cause == "missing" else [alert],
     )
     coordinator = SimpleNamespace(
         hass=SimpleNamespace(config=SimpleNamespace(time_zone="UTC")),
-        state=SimpleNamespace(learning_by_circuit={"dryer": True}),
+        state=SimpleNamespace(learning_by_circuit={"dryer": cause == "learning"}),
+        evidence_actions=SimpleNamespace(
+            alerts_paused=lambda _: cause == "paused",
+            has_suppressed_alert_feedback=lambda _: False,
+        ),
         circuit_registry=SimpleNamespace(config_for_circuit=lambda circuit_id: None),
         store_data=store_data,
         store_persistence=SimpleNamespace(mark_dirty=lambda: None),
@@ -1717,6 +1792,10 @@ async def test_daily_queue_deduplicates_observed_alerts_by_id(monkeypatch) -> No
         alerts=[alert],
     )
     coordinator = SimpleNamespace(
+        evidence_actions=SimpleNamespace(
+            alerts_paused=lambda _: False,
+            has_suppressed_alert_feedback=lambda _: False,
+        ),
         hass=SimpleNamespace(config=SimpleNamespace(time_zone="UTC")),
         state=SimpleNamespace(
             active_alerts_by_circuit={},

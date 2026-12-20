@@ -4649,6 +4649,52 @@ def _validation_feedback_controller(
     return _nilm_controller(coordinator), stored_assignment
 
 
+async def _run_validation_worker(target, *args, operation):
+    return await asyncio.to_thread(target, *args)
+
+
+@pytest.mark.asyncio
+async def test_history_validation_matches_off_the_event_loop(monkeypatch) -> None:
+    from threading import get_ident
+
+    from custom_components.circuitsetup_energy_analyzer.managers import (
+        nilm_controller,
+        processing_pipeline,
+    )
+
+    now = datetime(2026, 8, 1, 12, tzinfo=UTC)
+    evidence = {
+        "assignment_id": "assignment-pump",
+        "start": now.isoformat(),
+        "end": (now + timedelta(minutes=5)).isoformat(),
+    }
+    controller, assignment = _validation_feedback_controller(
+        [{**evidence, "session_id": "session-1"}],
+        now_values=[now + timedelta(days=1)],
+    )
+    coordinator = controller._coordinator
+    coordinator.store_data.nilm_label_intervals_by_circuit["mixed"] = [{
+        **evidence,
+        "interval_id": "truth-1",
+        "ground_truth_entity_id": "binary_sensor.pump",
+    }]
+    pipeline_type = processing_pipeline.ProcessingPipeline
+    coordinator.pipeline = pipeline_type.__new__(pipeline_type)
+    coordinator.pipeline._coordinator = coordinator
+    event_loop_thread = get_ident()
+    original_match = nilm_controller.match_nilm_validation_intervals
+
+    def match_in_worker(*args, **kwargs):
+        assert get_ident() != event_loop_thread
+        return original_match(*args, **kwargs)
+
+    monkeypatch.setattr(
+        nilm_controller, "match_nilm_validation_intervals", match_in_worker
+    )
+    await controller.async_validate_nilm_assignment_history("mixed", "assignment-pump")
+    assert assignment["confirmed_session_ids"] == ["session-1"]
+
+
 @pytest.mark.parametrize("manual_confirmation", [False, True])
 @pytest.mark.asyncio
 async def test_repaired_session_keeps_history_and_manual_decisions_distinct(
@@ -4684,6 +4730,7 @@ async def test_repaired_session_keeps_history_and_manual_decisions_distinct(
         "median_power_w": 100.0,
     }
     store.nilm_label_intervals_by_circuit["mixed"] = [truth]
+    controller._coordinator.pipeline = SimpleNamespace(async_run=_run_validation_worker)
     await controller.async_validate_nilm_assignment_history("mixed", "assignment-pump")
     assert assignment["history_validation_manual_session_ids"] == (
         ["old"] if manual_confirmation else []
@@ -4790,6 +4837,7 @@ async def test_history_validation_does_not_score_model_training_examples(
         assignment_max_items=100,
     )
 
+    controller._coordinator.pipeline = SimpleNamespace(async_run=_run_validation_worker)
     await controller.async_validate_nilm_assignment_history(
         "mixed", "assignment-pump"
     )

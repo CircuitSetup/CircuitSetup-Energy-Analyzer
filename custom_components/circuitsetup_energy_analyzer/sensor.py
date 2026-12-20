@@ -62,8 +62,13 @@ from .entity import (
     CoordinatorEntity,
     EntityCategory,
     EntityTier,
+    circuit_appliance_profile,
+    circuit_id_for_config,
     circuit_info_from_config,
+    circuit_mode,
+    circuit_sensor_roles,
     circuits_for_entities,
+    coordinator_config_value,
     device_identifiers_for_entities,
     entity_detail_level_for_coordinator,
     entity_enabled_default_for_tier,
@@ -94,7 +99,6 @@ from .tariff import configured_electricity_rate, global_cost_settings
 from .utility_comparison import effective_electricity_rate
 from .ux import friendly_feature_name, friendly_sensitivity_label
 
-SETUP_HEALTH_ENTITY_NAME = "CircuitSetup Energy Analyzer Setup Health"
 SETUP_HEALTH_ENTITY_KEY = "setup_health"
 SETUP_HEALTH_SUGGESTED_OBJECT_ID = "circuitsetup_energy_analyzer_setup_health"
 SETUP_HEALTH_OPEN_PATH = "/config/integrations/integration/circuitsetup_energy_analyzer"
@@ -658,16 +662,18 @@ def billing_cycle_status_value(state: Any, circuit_id: str) -> str:
     )
 
 
-def cost_cycle_value(state: Any, circuit_id: str) -> float:
+def cost_cycle_value(state: Any, circuit_id: str) -> float | None:
     """Return current billing-cycle cost estimate."""
-    return float(getattr(state, "cost_cycle_by_circuit", {}).get(circuit_id, 0.0))
+    if getattr(state, "cost_cycle_status_by_circuit", {}).get(circuit_id) != "actual":
+        return None
+    return getattr(state, "cost_cycle_by_circuit", {}).get(circuit_id)
 
 
-def cost_cycle_forecast_value(state: Any, circuit_id: str) -> float:
+def cost_cycle_forecast_value(state: Any, circuit_id: str) -> float | None:
     """Return projected end-of-cycle cost estimate."""
-    return float(
-        getattr(state, "cost_cycle_forecast_by_circuit", {}).get(circuit_id, 0.0)
-    )
+    if getattr(state, "cost_cycle_status_by_circuit", {}).get(circuit_id) != "actual":
+        return None
+    return getattr(state, "cost_cycle_forecast_by_circuit", {}).get(circuit_id)
 
 
 def estimated_cost_today_value(state: Any, circuit_id: str) -> float | None:
@@ -2140,14 +2146,14 @@ def sensor_description_applies(
 ) -> bool:
     """Return whether a diagnostic sensor is useful for this circuit."""
     key = description.key
-    profile = _appliance_profile(circuit)
-    mode = _circuit_mode(circuit)
+    profile = circuit_appliance_profile(circuit)
+    mode = circuit_mode(circuit)
     if key in _CORE_SENSOR_KEYS:
         return key != "activity_summary" or (
             mode is not CircuitMode.MIXED and profile is not ApplianceProfile.MIXED
         )
 
-    roles = _sensor_roles(circuit)
+    roles = circuit_sensor_roles(circuit)
     is_mains = mode is CircuitMode.MAINS_NILM or profile is ApplianceProfile.MAINS_NILM
     supports_direct = supports_direct_appliance_analysis(circuit)
     supports_power_quality = supports_power_quality_analysis(circuit)
@@ -2271,69 +2277,6 @@ def _applicable_sensor_descriptions(
     )
 
 
-def _sensor_roles(circuit: Any) -> set[SensorRole]:
-    sensors = (
-        circuit.get("sensors", ())
-        if isinstance(circuit, Mapping)
-        else getattr(
-            circuit,
-            "sensors",
-            (),
-        )
-    )
-    roles: set[SensorRole] = set()
-    for sensor in sensors or ():
-        role = (
-            sensor.get("role")
-            if isinstance(sensor, Mapping)
-            else getattr(
-                sensor,
-                "role",
-                None,
-            )
-        )
-        try:
-            roles.add(SensorRole(role))
-        except (TypeError, ValueError):
-            continue
-    return roles
-
-
-def _appliance_profile(circuit: Any) -> ApplianceProfile | None:
-    raw_profile = (
-        circuit.get("appliance_profile")
-        if isinstance(circuit, Mapping)
-        else getattr(circuit, "appliance_profile", None)
-    )
-    raw_profile = str(raw_profile or "").strip().lower()
-    try:
-        return ApplianceProfile(raw_profile)
-    except (TypeError, ValueError):
-        return None
-
-
-def _circuit_mode(circuit: Any) -> CircuitMode | None:
-    raw_mode = (
-        circuit.get("mode")
-        if isinstance(circuit, Mapping)
-        else getattr(
-            circuit,
-            "mode",
-            None,
-        )
-    )
-    try:
-        return CircuitMode(raw_mode)
-    except (TypeError, ValueError):
-        return None
-
-
-def _circuit_id(circuit: Any) -> str:
-    if isinstance(circuit, Mapping):
-        return str(circuit.get("circuit_id") or circuit.get("id") or "")
-    return str(getattr(circuit, "circuit_id", "") or "")
-
-
 def _configured_positive(circuit: Any, field_name: str) -> bool:
     value = (
         circuit.get(field_name)
@@ -2353,7 +2296,7 @@ def _configured_positive(circuit: Any, field_name: str) -> bool:
 def _stored_settings(coordinator: Any, field_name: str, circuit: Any) -> bool:
     store_data = getattr(coordinator, "store_data", None)
     settings_by_circuit = getattr(store_data, field_name, {}) if store_data else {}
-    settings = settings_by_circuit.get(_circuit_id(circuit), {})
+    settings = settings_by_circuit.get(circuit_id_for_config(circuit), {})
     if isinstance(settings, Mapping) and bool(settings):
         return True
     config_key = {
@@ -2361,10 +2304,10 @@ def _stored_settings(coordinator: Any, field_name: str, circuit: Any) -> bool:
     }.get(field_name)
     if config_key is None:
         return False
-    settings_by_circuit = _coordinator_config_value(coordinator, config_key)
+    settings_by_circuit = coordinator_config_value(coordinator, config_key)
     if not isinstance(settings_by_circuit, Mapping):
         return False
-    settings = settings_by_circuit.get(_circuit_id(circuit), {})
+    settings = settings_by_circuit.get(circuit_id_for_config(circuit), {})
     return isinstance(settings, Mapping) and bool(settings)
 
 
@@ -2380,7 +2323,7 @@ def _has_utility_cost_rate(coordinator: Any) -> bool:
 
     store_data = getattr(coordinator, "store_data", None)
     stored = getattr(store_data, "utility_comparison_settings_by_circuit", {})
-    configured = _coordinator_config_value(
+    configured = coordinator_config_value(
         coordinator,
         CONF_UTILITY_COMPARISON_SETTINGS,
     )
@@ -2401,19 +2344,19 @@ def _has_utility_cost_rate(coordinator: Any) -> bool:
 
 
 def _has_temperature_source(coordinator: Any) -> bool:
-    value = _coordinator_config_value(coordinator, CONF_OUTDOOR_TEMPERATURE_ENTITY)
+    value = coordinator_config_value(coordinator, CONF_OUTDOOR_TEMPERATURE_ENTITY)
     return value is not None and bool(str(value).strip())
 
 
 def _has_rain_context_source(coordinator: Any) -> bool:
     return any(
-        bool(str(_coordinator_config_value(coordinator, key) or "").strip())
+        bool(str(coordinator_config_value(coordinator, key) or "").strip())
         for key in (CONF_RAIN_SENSOR_ENTITY, CONF_RAIN_INTENSITY_ENTITY)
     )
 
 
 def _has_water_flow_source(coordinator: Any, circuit: Any | None = None) -> bool:
-    value = _coordinator_config_value(coordinator, CONF_WATER_FLOW_SENSOR_ENTITIES)
+    value = coordinator_config_value(coordinator, CONF_WATER_FLOW_SENSOR_ENTITIES)
     if isinstance(value, str) and value.strip():
         return True
     if isinstance(value, (list, tuple, set)) and any(
@@ -2437,28 +2380,11 @@ def _advanced_settings_for_circuit(
     coordinator: Any,
     circuit: Any,
 ) -> Mapping[str, Any]:
-    settings_by_circuit = _coordinator_config_value(coordinator, CONF_ADVANCED_SETTINGS)
+    settings_by_circuit = coordinator_config_value(coordinator, CONF_ADVANCED_SETTINGS)
     if not isinstance(settings_by_circuit, Mapping):
         return {}
-    settings = settings_by_circuit.get(_circuit_id(circuit), {})
+    settings = settings_by_circuit.get(circuit_id_for_config(circuit), {})
     return settings if isinstance(settings, Mapping) else {}
-
-
-def _coordinator_config_value(coordinator: Any, key: str) -> Any:
-    if key == CONF_UTILITY_COMPARISON_SETTINGS:
-        merged: dict[str, Any] = {}
-        for field_name in ("entry_data", "options"):
-            container = getattr(coordinator, field_name, {})
-            value = container.get(key) if isinstance(container, Mapping) else None
-            if isinstance(value, Mapping):
-                merged.update(value)
-        if merged:
-            return merged
-    for field_name in ("options", "entry_data"):
-        container = getattr(coordinator, field_name, {})
-        if isinstance(container, Mapping) and container.get(key):
-            return container[key]
-    return None
 
 
 def _has_solar_flow_sources(
@@ -2467,7 +2393,7 @@ def _has_solar_flow_sources(
 ) -> bool:
     circuits = tuple(configured_circuits or ()) or _configured_circuits(coordinator)
     for circuit in circuits:
-        profile = _appliance_profile(circuit)
+        profile = circuit_appliance_profile(circuit)
         power_flow = (
             circuit.get("power_flow")
             if isinstance(circuit, Mapping)

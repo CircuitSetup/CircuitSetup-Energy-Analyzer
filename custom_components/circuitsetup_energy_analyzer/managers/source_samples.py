@@ -125,7 +125,10 @@ class SourceSampleBuilder:
             source_updated_at_by_role=_merge_source_update_times(
                 (left_sample, right_sample)
             ),
-            real_power_source_timestamps=_real_power_source_times(leg_samples),
+            real_power_source_timestamps=_source_times(
+                leg_samples, SensorRole.REAL_POWER
+            ),
+            energy_source_timestamps=_source_times(leg_samples, SensorRole.ENERGY),
             refinement_readings=tuple(
                 item for leg in leg_samples for item in leg.refinement_readings
             ),
@@ -207,7 +210,7 @@ class SourceSampleBuilder:
         )
         leg_a_sample, leg_b_sample = _parallel_leg_samples(sensor_samples)
         leg_times = (
-            _real_power_source_times((leg_a_sample, leg_b_sample))
+            _source_times((leg_a_sample, leg_b_sample), SensorRole.REAL_POWER)
             if leg_a_sample is not None and leg_b_sample is not None
             else ()
         )
@@ -270,7 +273,8 @@ class SourceSampleBuilder:
                 "b",
             ),
             source_updated_at_by_role=_merge_source_update_times(samples),
-            real_power_source_timestamps=_real_power_source_times(samples),
+            real_power_source_timestamps=_source_times(samples, SensorRole.REAL_POWER),
+            energy_source_timestamps=_source_times(samples, SensorRole.ENERGY),
             dual_source_times=(
                 ((SensorRole.REAL_POWER, leg_times[0], leg_times[1]),)
                 if len(leg_times) == 2
@@ -430,14 +434,15 @@ def _sample_value_or_none(
     return float(value)
 
 
-def _real_power_source_times(
+def _source_times(
     samples: list[NormalizedCircuitSample] | tuple[NormalizedCircuitSample, ...],
+    sensor_role: SensorRole,
 ) -> tuple[datetime, ...]:
     return tuple(
         timestamp
         for sample in samples
         for role, timestamp in sample.source_updated_at_by_role
-        if role is SensorRole.REAL_POWER
+        if role is sensor_role
     )
 
 

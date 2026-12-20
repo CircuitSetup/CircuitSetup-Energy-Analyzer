@@ -1767,36 +1767,6 @@ def nilm_assignment_model_is_compound_eligible(
     )
 
 
-def _transition_prototype(
-    direction: str,
-    from_state_w: float,
-    to_state_w: float,
-    delta_w: float,
-    values: list[float],
-    var_values: list[float],
-) -> dict[str, Any]:
-    center = median(values)
-    prototype = {
-        "direction": direction,
-        "from_state_w": round(from_state_w, 3),
-        "to_state_w": round(to_state_w, 3),
-        "delta_w": round(delta_w, 3),
-        "spread_w": round(median(abs(value - center) for value in values), 3),
-        "sample_count": len(values),
-    }
-    if var_values:
-        var_center = median(var_values)
-        prototype.update(
-            {
-                "delta_var": round(var_center, 3),
-                "spread_var": round(
-                    median(abs(value - var_center) for value in var_values), 3
-                ),
-            }
-        )
-    return prototype
-
-
 def _model_number(value: Any) -> float | None:
     if value is None:
         return None
@@ -3474,18 +3444,6 @@ def _nilm_transition_choice_key(
         prototype.assignment_id,
         prototype.prototype_id,
     )
-
-
-def _nilm_candidate_score(
-    edge: NilmEdge,
-    prototype: NilmTransitionPrototype,
-    helpers: Mapping[str, float | None],
-    durations: Mapping[str, float | None],
-    validations: Mapping[str, float | None],
-) -> float:
-    return _nilm_candidate_breakdown(
-        edge, prototype, helpers, durations, validations
-    ).total
 
 
 def _nilm_candidate_breakdown(
@@ -8781,11 +8739,6 @@ def _round_optional(value: float | None) -> float | None:
     if value is None:
         return None
     return round(float(value), 3)
-
-
-def _event_power_w(event: CircuitEvent) -> float | None:
-    estimate = _event_power_estimate(event)
-    return estimate.magnitude_w if estimate is not None else None
 
 
 def _event_power_estimate(event: CircuitEvent) -> KnownEventPowerEstimate | None:

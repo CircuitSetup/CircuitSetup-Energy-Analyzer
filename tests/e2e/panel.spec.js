@@ -1279,6 +1279,121 @@ test("home summary converts megawatt power sources to watts", async ({ page }) =
   await expect(card.locator(".metric").filter({ hasText: "Power Now" })).toContainText("1,000,000 W");
 });
 
+test("updating a library automation preserves its blueprint path and omitted inputs", async ({ page }) => {
+  await mockPanelApi(page);
+  await page.goto("/tests/e2e/panel.html");
+  await page.evaluate(async () => {
+    const { AutomationMethods } = await import(
+      "/custom_components/circuitsetup_energy_analyzer/frontend/energy-analyzer-automations.js"
+    );
+    const panel = new AutomationMethods();
+    const priorPath = "circuitsetup_energy_analyzer/finished_123456789abc.yaml";
+    const followUp = [{ event: "washer_done" }];
+    let config = { alias: "Washer", use_blueprint: { path: priorPath, input: { follow_up: followUp, activity: "sensor.washer" } } };
+    const blueprintCalls = [];
+    panel._hass = {
+      callWS: async (message) => {
+        blueprintCalls.push(message.type);
+        return { [priorPath]: { metadata: { input: {
+          reminder: { default: 7 },
+          start: { default: 20 },
+          stop: { default: 15 },
+        } } } };
+      },
+      callApi: async (method, _path, value) => {
+        if (method === "POST") config = value;
+        return config;
+      },
+    };
+    panel._autoText = (key) => key;
+    panel._escape = String;
+    const host = document.createElement("div");
+    host.id = "automation-regression";
+    panel.shadowRoot = host.attachShadow({ mode: "open" });
+    document.body.append(host);
+    const circuit = { circuit_id: "washer", id_prefix: "csea_washer_", name: "Washer", sources: {} };
+    const recipe = {
+      title: "Finished",
+      description: "Completion",
+      blueprint: { path: "circuitsetup_energy_analyzer/finished_abcdef123456.yaml" },
+      fields: {
+        activity: { name: "Running signal", selector: { entity: { filter: [{ domain: ["sensor"] }] } }, default: "" },
+        reminder: { name: "Reminder", selector: { number: { min: 0, max: 10, step: 1 } }, default: 5 },
+        start: { name: "Start", selector: { number: { min: 1, max: 100, step: 1 } }, default: 20 },
+        stop: { name: "Stop", selector: { number: { min: 1, max: 100, step: 1 } }, default: 10 },
+        link: { name: "Link", selector: { text: {} }, default: "" },
+      },
+    };
+    panel._payload = { meters: [], circuits: [circuit], catalog: { finished: recipe }, phones: [] };
+    panel._hass.states = {};
+    panel._render = () => {
+      panel.shadowRoot.innerHTML = panel._renderAutomations();
+      panel._bindAutomations();
+    };
+    await panel._selectAutomation(circuit, "finished");
+    window.automationRegression = { read: () => ({ config, blueprintCalls }) };
+  });
+  const host = page.locator("#automation-regression");
+  const save = () => host.locator("[data-save-automation]").click();
+  const read = () => page.evaluate(() => window.automationRegression.read());
+  await host.locator('[name="alias"]').fill("Washer finished");
+  await save();
+  await expect.poll(read).toEqual({
+    config: {
+      alias: "Washer finished",
+      use_blueprint: {
+        path: "circuitsetup_energy_analyzer/finished_123456789abc.yaml",
+        input: { follow_up: [{ event: "washer_done" }], activity: "sensor.washer" },
+      },
+    },
+    blueprintCalls: ["blueprint/list"],
+  });
+  await host.locator('[name="activity"]').selectOption("");
+  await save();
+  await expect.poll(async () => (await read()).config.use_blueprint.input).toEqual({
+    follow_up: [{ event: "washer_done" }],
+    activity: "",
+  });
+  await host.locator('[name="reminder"]').fill("0");
+  await save();
+  await expect.poll(async () => (await read()).config.use_blueprint.input).toEqual({
+    follow_up: [{ event: "washer_done" }],
+    activity: "",
+    reminder: 0,
+  });
+  await host.locator("[data-advanced] summary").click();
+  await expect(host.locator('[name="stop"]')).toHaveValue("15");
+  await host.locator('[name="start"]').fill("12");
+  await save();
+  await expect(host.locator("[data-notice]")).toHaveText("threshold");
+  expect((await read()).config.use_blueprint.input).not.toHaveProperty("start");
+});
+
+test("secondary mains normalizes all power sources and requires complete readings", async ({ page }) => {
+  await mockPanelApi(page);
+  const card = await openDashboardCard(
+    page,
+    "circuitsetup-energy-analyzer-house-flow",
+    {
+      mode: "mains",
+      primary_mains: {},
+      secondary_mains: [
+        { name: "Garage feed", power_entities: ["sensor.garage_l1", "sensor.garage_l2"] },
+        { name: "Workshop feed", power_entities: ["sensor.workshop_l1", "sensor.workshop_l2"] },
+      ],
+    },
+    {
+      "sensor.garage_l1": { state: "1", attributes: { unit_of_measurement: "kW" } },
+      "sensor.garage_l2": { state: "500", attributes: { unit_of_measurement: "W" } },
+      "sensor.workshop_l1": { state: "500", attributes: { unit_of_measurement: "W" } },
+      "sensor.workshop_l2": { state: "unavailable", attributes: { unit_of_measurement: "W" } },
+    },
+  );
+
+  await expect(card.locator(".metric").filter({ hasText: "Garage feed" })).toContainText("1,500 W");
+  await expect(card.locator(".metric").filter({ hasText: "Workshop feed" })).toContainText("Unavailable");
+});
+
 test("home summary uses filtered mains power sources for live totals", async ({ page }) => {
   await page.clock.install({ time: new Date("2026-07-31T12:00:00.000Z") });
   await mockPanelApi(page);

@@ -22,12 +22,14 @@ def make_sensor(hass, key="cost_cycle"):
     coordinator.async_set_updated_data(
         SimpleNamespace(
             cost_cycle_by_circuit={"pump": 1.25},
+            cost_cycle_status_by_circuit={"pump": "actual"},
             cost_evidence_by_circuit={
                 "pump": {
                     "as_of": "first",
                     "sample_count": 100,
                     "current_power_w": 0,
                     "status": "ok",
+                    "cycle_cost_status": "actual",
                     "items": [{"detail": "large"}],
                     "recommendations": [{"reason": "large"}],
                     "appliance_health_evidence": {"detail": "large"},
@@ -66,6 +68,35 @@ async def test_recorder_exclusions_apply_to_real_sensor_state(hass):
     assert '"status":"ok"' in recorded
     assert state.state == "1.25"
     await entity.async_remove()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["cost_cycle", "cost_cycle_forecast"])
+async def test_incomplete_cost_cycle_clears_and_recovers_immediately(hass, key):
+    entity, coordinator = make_sensor(hass, key)
+    coordinator.data.cost_cycle_forecast_by_circuit = {"pump": 3.75}
+    component = EntityComponent(
+        logging.getLogger(__name__), "sensor", hass, timedelta(seconds=30)
+    )
+    await component.async_add_entities([entity])
+    try:
+        assert float(hass.states.get(entity.entity_id).state) > 0
+        for status in ("unavailable", "actual"):
+            coordinator.data.cost_cycle_status_by_circuit["pump"] = status
+            coordinator.data.cost_evidence_by_circuit["pump"]["cycle_cost_status"] = (
+                status
+            )
+            if status == "actual":
+                coordinator.data.cost_cycle_by_circuit["pump"] = 0.0
+                coordinator.data.cost_cycle_forecast_by_circuit["pump"] = 0.0
+            coordinator.async_set_updated_data(coordinator.data)
+            state = hass.states.get(entity.entity_id)
+            if status == "unavailable":
+                assert state.state == "unknown"
+            else:
+                assert float(state.state) == 0.0
+    finally:
+        await entity.async_remove()
 
 
 @pytest.mark.asyncio

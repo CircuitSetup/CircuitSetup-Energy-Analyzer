@@ -36,6 +36,11 @@ export class AutomationMethods {
     }
   }
 
+  async _automationBlueprint(path) {
+    const list = await this._hass.callWS({type: "blueprint/list", domain: "automation"});
+    return Object.entries(list).find(([key]) => key.replaceAll("\\", "/") === path)?.[1];
+  }
+
   async _selectAutomation(circuit, kind) {
     const model = this._payload;
     const recipe = model.catalog[kind];
@@ -48,21 +53,31 @@ export class AutomationMethods {
       if (current && !bp?.path?.startsWith(`circuitsetup_energy_analyzer/${kind}_`)) {
         throw new Error(this._autoText("conflict"));
       }
-      const sources = circuit.sources;
-      const options = {};
-      for (const [key, field] of Object.entries(recipe.fields)) {
-        const source = key === "source" ? primary[kind] || "watts" : key;
-        options[key] = sources[source] || field.default;
-      }
-      options.label = circuit.name;
-      if ("adaptive" in options && !["pressure_pump", "sump_pump"].includes(kind)) {
-        options.adaptive = typeof this._hass.states[options.activity]?.attributes.is_running === "boolean";
+      const options = { recipients: [], targets: [], follow_up: [] };
+      if (current) {
+        // Validate edits against the installed blueprint, including custom defaults.
+        const inputs = (await this._automationBlueprint(bp.path))?.metadata?.input;
+        if (!inputs) throw new Error(this._autoText("conflict"));
+        for (const [name, field] of Object.entries(inputs)) {
+          for (const [key, spec] of Object.entries(field.input ?? { [name]: field })) {
+            if ("default" in spec) options[key] = spec.default;
+          }
+        }
+      } else {
+        for (const [key, field] of Object.entries(recipe.fields)) {
+          const source = key === "source" ? primary[kind] || "watts" : key;
+          options[key] = circuit.sources[source] || field.default;
+        }
+        options.label = circuit.name;
+        if ("adaptive" in options && !["pressure_pump", "sump_pump"].includes(kind)) {
+          options.adaptive = typeof this._hass.states[options.activity]?.attributes.is_running === "boolean";
+        }
       }
       draft.original = current;
       draft.alias = current?.alias || (circuit.name === recipe.title
         ? circuit.name : `${circuit.name} · ${recipe.title}`);
-      draft.values = { ...options, recipients: [], targets: [], follow_up: [],
-        ...(current ? bp.input : model.defaults) };
+      draft.values = { ...options, ...(current ? bp.input : model.defaults) };
+      draft.editedInputs = new Set();
     } catch (err) {
       draft.error = failure(err) || this._autoText("failed");
     } finally {
@@ -221,19 +236,22 @@ export class AutomationMethods {
       select.addEventListener("focus", () => loadOptions(select));
       select.addEventListener("pointerdown", () => loadOptions(select));
     }
-    const sync = () => {
-      const form = new FormData(root);
-      draft.alias = inputs.alias.value;
-      for (const [key, field] of Object.entries(recipe.fields)) {
-        const control = inputs.namedItem(key);
-        if (key === "link") values.link = control.checked ? circuit.sources.link : "";
-        else if (field.selector.boolean) values[key] = control.checked;
-        else if (field.selector.number) values[key] = control.valueAsNumber;
-        else values[key] = control.value;
-      }
-      values.recipients = form.getAll("recipients");
-      values.targets = form.getAll("targets");
-      draft.advanced = root.querySelector("[data-advanced]").open;
+    const setInput = (key, value) => {
+      if (JSON.stringify(values[key]) === JSON.stringify(value)) return;
+      values[key] = value;
+      draft.editedInputs.add(key);
+    };
+    const sync = ({ target: control }) => {
+      const key = control.name;
+      const field = recipe.fields[key];
+      if (key === "alias") draft.alias = control.value;
+      else if (key === "recipients" || key === "targets") {
+        setInput(key, new FormData(root).getAll(key));
+      } else if (key === "link") {
+        setInput(key, control.checked ? circuit.sources.link : "");
+      } else if (field?.selector.boolean) setInput(key, control.checked);
+      else if (field?.selector.number) setInput(key, control.valueAsNumber);
+      else if (field) setInput(key, control.value);
     };
     root.addEventListener("input", sync);
     root.addEventListener("change", sync);
@@ -245,19 +263,19 @@ export class AutomationMethods {
       selector.value = values.follow_up;
       selector.addEventListener("value-changed", event => {
         event.stopPropagation();
-        values.follow_up = event.detail.value || [];
+        setInput("follow_up", event.detail.value || []);
       });
       inputs.namedItem("script")?.closest("label").remove();
       picker.append(selector);
     } else if (inputs.namedItem("script")) {
       inputs.namedItem("script").onchange = event => {
-        values.follow_up = event.target.value
-          ? [{action: "script.turn_on", target: {entity_id: event.target.value}}] : [];
+        setInput("follow_up", event.target.value
+          ? [{action: "script.turn_on", target: {entity_id: event.target.value}}] : []);
       };
     }
     const execute = async operation => {
       if (draft.busy) return;
-      sync();
+      draft.advanced = root.querySelector("[data-advanced]").open;
       draft.busy = true;
       const notice = root.querySelector("[data-notice]");
       notice.textContent = "";
@@ -290,8 +308,13 @@ export class AutomationMethods {
       if (!await this._awaitAutomation(draft.id, target)) throw new Error(this._autoText("failed"));
       return this._autoText(target === "on" ? "enabled" : "disabled");
     });
+    root.noValidate = Boolean(draft.original);
     root.onsubmit = event => {
       event.preventDefault();
+      if (draft.original && (
+        !inputs.alias.reportValidity() ||
+        [...draft.editedInputs].some(key => inputs.namedItem(key)?.reportValidity?.() === false)
+      )) return;
       execute(() => this._saveAutomation(draft));
     };
   }
@@ -320,30 +343,43 @@ export class AutomationMethods {
 
   async _saveAutomation(draft) {
     const {values, original, kind, id, recipe} = draft;
-    if (!values.recipients.length && !values.targets.length && !values.follow_up.length) {
+    const path = original?.use_blueprint.path ?? recipe.blueprint.path;
+    // Omitted inputs may have different defaults in a saved blueprint.
+    // Validate the groups being edited without rewriting untouched groups.
+    const check = (...keys) => !original || keys.some(key => draft.editedInputs.has(key));
+    if (check("recipients", "targets", "follow_up") &&
+        !values.recipients.length && !values.targets.length && !values.follow_up.length) {
       throw new Error(this._autoText("no_delivery"));
     }
-    if (kind === "pressure_pump" && values.runtime && !values.flow) {
+    if (check("runtime", "flow") && kind === "pressure_pump" && values.runtime && !values.flow) {
       throw new Error(this._autoText("flow"));
     }
-    if (values.adaptive && !values.activity) throw new Error(this._autoText("activity"));
-    if (!values.adaptive && values.factor && (!values.min_pf || (values.split && !values.upper_pf))) {
+    if (check("adaptive", "activity") && values.adaptive && !values.activity) {
+      throw new Error(this._autoText("activity"));
+    }
+    if (check("adaptive", "factor", "min_pf", "split", "upper_pf") &&
+        !values.adaptive && values.factor && (!values.min_pf || (values.split && !values.upper_pf))) {
       throw new Error(this._autoText("pf"));
     }
-    if ("start" in values && !values.adaptive && !(values.stop > 0 && values.start > values.stop)) {
+    if (check("adaptive", "start", "stop") && "start" in values &&
+        !values.adaptive && !(values.stop > 0 && values.start > values.stop)) {
       throw new Error(this._autoText("threshold"));
     }
-    const {path, yaml} = recipe.blueprint;
-    const blueprints = await this._hass.callWS({type: "blueprint/list", domain: "automation"});
-    if (!Object.keys(blueprints).some(key => key.replaceAll("\\", "/") === path)) {
-      await this._hass.callWS({type: "blueprint/save", domain: "automation", path, yaml});
+    if (!original && !await this._automationBlueprint(path)) {
+      await this._hass.callWS({
+        type: "blueprint/save", domain: "automation", path, yaml: recipe.blueprint.yaml,
+      });
     }
     const current = await this._existingAutomation(id);
     if (JSON.stringify(current) !== JSON.stringify(original)) throw new Error(this._autoText("conflict"));
-    const config = {...current, alias: draft.alias.trim(), use_blueprint: {path, input: values}};
+    // Preserve the existing blueprint's defaults for inputs omitted in its config.
+    const input = original ? {...original.use_blueprint.input} : values;
+    if (original) for (const key of draft.editedInputs) input[key] = values[key];
+    const config = {...current, alias: draft.alias.trim(), use_blueprint: {path, input}};
     await this._hass.callApi("POST", api(id), config);
     draft.original = await this._existingAutomation(id);
     if (draft.original?.use_blueprint?.path !== path) throw new Error(this._autoText("conflict"));
+    draft.editedInputs.clear();
     // An existing entity can still be running the previous trigger after
     // the config write. Its on/off state cannot confirm the new settings.
     if (original) return this._autoText("updated");

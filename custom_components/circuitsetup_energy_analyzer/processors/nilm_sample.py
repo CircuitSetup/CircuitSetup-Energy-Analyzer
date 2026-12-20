@@ -385,12 +385,6 @@ def ensure_nilm_tracked_collection(mapping: Any, key: str) -> Any:
     return tracked
 
 
-def nilm_tracked_collection_revision(value: Any) -> int | None:
-    """Return an exact mutation revision, or None for an uncertain source."""
-
-    return value.mutation_revision if isinstance(value, _NilmTrackedList) else None
-
-
 def _nilm_inventory_time_context(
     sessions: Iterable[object],
     existing_inventory: Mapping[str, Any],
@@ -1368,13 +1362,13 @@ class NilmSampleProcessor:
             inventory_evidence_changed = (
                 evidence_changed or session_history_changed or inventory_stale
             )
-            if inventory_evidence_changed and inventory != (
-                context.store_data.nilm_unknown_loads_by_circuit.get(circuit_id)
-            ):
+            if inventory != existing_inventory:
+                # Keep the refreshed window for subsequent steady samples.
+                # Clock-only changes do not schedule a persistence write.
                 context.store_data.nilm_unknown_loads_by_circuit[circuit_id] = (
                     inventory
                 )
-                store_dirty = True
+                store_dirty |= inventory_evidence_changed
             self._inventory_context_by_circuit[circuit_id] = self._inventory_context(
                 circuit_id,
                 context.store_data,
@@ -1523,7 +1517,6 @@ class NilmSampleProcessor:
                 raw_facts.get("was_truncated") is True
                 or persisted_facts.get("was_truncated") is True
                 or (prior.was_truncated if prior is not None else False)
-                or source_count > len(rows)
             ),
             identity_aliases_complete=(
                 raw_facts.get("identity_aliases_complete") is True
@@ -2999,14 +2992,6 @@ def _direct_helper_id(assignment: Mapping[str, Any]) -> str | None:
         and link.get("relationship") == "direct_component"
         and str(link.get("helper_circuit_id") or "").strip()
     ), None)
-
-
-def _direct_helper_ids(assignments: Iterable[Mapping[str, Any]]) -> set[str]:
-    return {
-        helper_id
-        for assignment in assignments
-        if (helper_id := _direct_helper_id(assignment)) is not None
-    }
 
 
 def _apply_direct_component_sample(

@@ -29,7 +29,7 @@ from ..context_sources import (
 )
 from ..contextual_baseline import rain_context, weather_mode_for_temperature
 from ..cycles import PUMP_RUN_DURATION, PUMP_START_INTERVAL
-from ..local_time import local_date
+from ..local_time import local_date, mapping_datetime
 from ..models import AlertEvidence, ApplianceProfile, CircuitConfig, SensorRole
 from ..normalize import NormalizedCircuitSample
 from ..operating_detection import (
@@ -635,7 +635,7 @@ class EnvironmentalContextManager:
                 and confirmed_dry
                 and rain_stopped_at is not None
             )
-            else _datetime_or_none(previous.get("rain_last_active_at"))
+            else mapping_datetime(previous.get("rain_last_active_at"))
         )
         expires_at = (
             last_active_at + timedelta(minutes=response_window_minutes)
@@ -660,7 +660,7 @@ class EnvironmentalContextManager:
         *entity_ids: str,
     ) -> datetime | None:
         changes = [
-            _datetime_or_none(getattr(raw_state, "last_changed", None))
+            mapping_datetime(getattr(raw_state, "last_changed", None))
             for entity_id in entity_ids
             if entity_id
             and (
@@ -848,7 +848,7 @@ class EnvironmentalContextManager:
         ):
             if not isinstance(sample, Mapping):
                 continue
-            sample_time = _datetime_or_none(sample.get("timestamp"))
+            sample_time = mapping_datetime(sample.get("timestamp"))
             if sample_time is not None and _ha_local_date(
                 sample_time,
                 time_zone,
@@ -967,7 +967,7 @@ class EnvironmentalContextManager:
         )
         time_zone = coordinator.context_builder.time_zone()
         for index in range(len(history) - 1, -1, -1):
-            existing_time = _datetime_or_none(history[index].get("timestamp"))
+            existing_time = mapping_datetime(history[index].get("timestamp"))
             if existing_time is not None and _ha_local_date(
                 existing_time,
                 time_zone,
@@ -1005,7 +1005,7 @@ class EnvironmentalContextManager:
         for raw_sample in raw_samples:
             if not isinstance(raw_sample, Mapping):
                 continue
-            sample_time = _datetime_or_none(raw_sample.get("timestamp"))
+            sample_time = mapping_datetime(raw_sample.get("timestamp"))
             if sample_time is None or _ha_local_date(
                 sample_time,
                 time_zone,
@@ -1058,7 +1058,7 @@ class EnvironmentalContextManager:
                 item
                 for item in history
                 if (
-                    (sample_time := _datetime_or_none(item.get("timestamp")))
+                    (sample_time := mapping_datetime(item.get("timestamp")))
                     is not None
                     and _ha_local_date(sample_time, time_zone)
                     == _ha_local_date(now, time_zone)
@@ -1111,7 +1111,7 @@ class EnvironmentalContextManager:
             ),
         }
         for index in range(len(history) - 1, -1, -1):
-            existing_time = _datetime_or_none(history[index].get("timestamp"))
+            existing_time = mapping_datetime(history[index].get("timestamp"))
             if existing_time is not None and _ha_local_date(
                 existing_time,
                 time_zone,
@@ -1127,17 +1127,6 @@ class EnvironmentalContextManager:
 
     def _mark_store_dirty(self) -> None:
         self._coordinator.store_persistence.mark_dirty()
-
-
-def _datetime_or_none(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
 
 
 def _isoformat_or_none(value: datetime | None) -> str | None:
@@ -1205,7 +1194,7 @@ def _weather_context_mode_metrics(
         (sample, sample_time)
         for sample in history
         if (
-            (sample_time := _datetime_or_none(sample.get("timestamp"))) is not None
+            (sample_time := mapping_datetime(sample.get("timestamp"))) is not None
             and _ha_local_date(sample_time, time_zone)
             == _ha_local_date(now, time_zone)
         )

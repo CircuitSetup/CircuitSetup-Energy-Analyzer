@@ -46,7 +46,6 @@ NILM_TRACE_ENERGY_SOURCE_RANK = {
 _NILM_SESSION_HISTORY_TIMESTAMP_LATEST = (
     datetime.max - timedelta(days=30)
 ).replace(tzinfo=UTC)
-_NILM_SESSION_HISTORY_MAX_ROW_FIELDS = 46
 _NILM_SESSION_HISTORY_MAX_UNKNOWN_FIELDS = (
     NILM_SESSION_HISTORY_MAX_ITEMS_PER_CIRCUIT * 64
 )
@@ -3374,25 +3373,6 @@ def _runtime_state(
     )
 
 
-def _ambiguous_signature_ids(
-    signatures: list[NilmSignature],
-    edges: list[NilmEdge],
-) -> set[str]:
-    simultaneous_timestamps = _simultaneous_timestamps(edges)
-    if not simultaneous_timestamps:
-        return set()
-
-    ambiguous_ids: set[str] = set()
-    for signature in signatures:
-        if any(
-            edge.timestamp in simultaneous_timestamps
-            and _watts_topology_match(signature, edge)
-            for edge in edges
-        ):
-            ambiguous_ids.add(signature.signature_id)
-    return ambiguous_ids
-
-
 def _watts_topology_match(signature: NilmSignature, edge: NilmEdge) -> bool:
     target_watts = abs(float(signature.median_delta_w))
     topology_match = (
@@ -3507,21 +3487,6 @@ def _legacy_load_matches_on_signature(
     )
 
 
-def _existing_load_state(
-    existing_state: Mapping[str, Any],
-    signature_id: str,
-) -> Mapping[str, Any]:
-    """Return legacy state for callers outside component inventory construction."""
-
-    loads = existing_state.get("unknown_loads") if existing_state else None
-    if not isinstance(loads, list):
-        return {}
-    for load in loads:
-        if isinstance(load, Mapping) and load.get("signature_id") == signature_id:
-            return load
-    return {}
-
-
 def _within_tolerance(
     value: float,
     reference: float,
@@ -3594,11 +3559,3 @@ def _voltage_label(voltage_class: str) -> str:
     if voltage_class == "mixed":
         return "mixed"
     return "unknown-voltage"
-
-
-def _optional_abs(value: float | None) -> float | None:
-    return None if value is None else abs(float(value))
-
-
-def _optional_metric_text(value: float | None, decimals: int) -> str:
-    return "unavailable" if value is None else f"{value:.{decimals}f}"

@@ -16,6 +16,7 @@ from ..cold_storage import (
     COLD_STORAGE_MIN_BASELINE_WINDOWS,
     COLD_STORAGE_SIGNATURE_FEATURE,
 )
+from ..local_time import mapping_datetime
 from ..models import AlertEvidence, CircuitEvent, EventType, Severity
 from ..nilm_virtual import nilm_virtual_appliance_alerts
 from ..state import circuit_is_learning
@@ -86,13 +87,19 @@ class NotificationController:
             self.settings_recommendation_notification_episode_key
         )
 
+    def _delivery_allowed(self, alert: AlertEvidence) -> bool:
+        """A pause or feedback can take effect after an alert was queued."""
+        return (
+            self.learning_allows_alert(alert)
+            and not self._coordinator.evidence_actions.alerts_paused(alert.circuit_id)
+            and not self._coordinator.evidence_actions.has_suppressed_alert_feedback(
+                alert
+            )
+        )
+
     async def async_notify_alert(self, alert: AlertEvidence) -> None:
         """Create one persistent alert notification when it is not suppressed."""
-        if not self.learning_allows_alert(alert):
-            return
-        if self._coordinator.evidence_actions.alerts_paused(alert.circuit_id):
-            return
-        if self._coordinator.evidence_actions.has_suppressed_alert_feedback(alert):
+        if not self._delivery_allowed(alert):
             return
         alert_id = notifications.notification_id_for_alert(alert)
         if alert_id in self.notified_alert_ids:
@@ -468,7 +475,7 @@ class NotificationController:
         for item in pending:
             if not isinstance(item, dict):
                 continue
-            due = _datetime_or_none(item.get("defer_until"))
+            due = mapping_datetime(item.get("defer_until"))
             alert_id = str(item.get("alert_id") or "")
             alert = alerts_by_id.get(alert_id)
             if due is None or alert is None or due > now:
@@ -479,7 +486,7 @@ class NotificationController:
                     alert_id not in active_alert_ids
                     and not self._is_lifecycle_alert(alert)
                 )
-                or not self.learning_allows_alert(alert)
+                or not self._delivery_allowed(alert)
             ):
                 continue
             await notifications.async_create_alert_notification(
@@ -533,23 +540,23 @@ class NotificationController:
         for item in weekly_queue if isinstance(weekly_queue, list) else ():
             if not isinstance(item, dict):
                 continue
-            queued_at = _datetime_or_none(item.get("queued_at"))
+            queued_at = mapping_datetime(item.get("queued_at"))
             if (
                 queued_at is not None
                 and self._local_time(queued_at).date() <= week_end
             ):
                 alert = alerts_by_id.get(str(item.get("alert_id") or ""))
-                if alert is None or not self.learning_allows_alert(alert):
+                if alert is None or not self._delivery_allowed(alert):
                     blocked_weekly = True
                     continue
                 due_weekly.append(item)
             else:
                 pending_weekly.append(item)
         has_due_weekly = bool(due_weekly)
+        if blocked_weekly:
+            state["weekly"] = due_weekly + pending_weekly
+            self._mark_store_dirty()
         if settings.get("enabled") is not True and not has_due_weekly:
-            if blocked_weekly:
-                state["weekly"] = pending_weekly
-                self._mark_store_dirty()
             return
         if not weekly_digest_rollover_ready(
             self._coordinator,
@@ -580,7 +587,7 @@ class NotificationController:
             )
         elif delivery == "mobile_notification":
             await self._async_send_mobile_digest(digest, settings)
-        if has_due_weekly or blocked_weekly:
+        if has_due_weekly:
             state["weekly"] = pending_weekly
         self._mark_store_dirty()
 
@@ -598,7 +605,7 @@ class NotificationController:
         pending: list[dict[str, Any]] = []
         for item in queue:
             queued_at = (
-                _datetime_or_none(item.get("queued_at"))
+                mapping_datetime(item.get("queued_at"))
                 if isinstance(item, dict)
                 else None
             )
@@ -613,7 +620,7 @@ class NotificationController:
             alert_id: alerts_by_id[alert_id]
             for item in ready
             if (alert_id := str(item.get("alert_id") or "")) in alerts_by_id
-            and self.learning_allows_alert(alerts_by_id[alert_id])
+            and self._delivery_allowed(alerts_by_id[alert_id])
         }
         alerts = list(alerts_by_ready_id.values())
         if alerts:
@@ -809,7 +816,7 @@ class NotificationController:
         now = self._local_time(self._current_time(alert.timestamp))
         cooldowns = self._delivery_state().get("cooldowns", {})
         last_sent = (
-            _datetime_or_none(cooldowns.get(f"{appliance_key}|{category}"))
+            mapping_datetime(cooldowns.get(f"{appliance_key}|{category}"))
             if isinstance(cooldowns, dict)
             else None
         )
@@ -1028,17 +1035,6 @@ def _recommendation_ids(
     if episode_key and episode_key[0][:1] == ("version",):
         return None
     return {part[0] for part in episode_key if part}
-
-
-def _datetime_or_none(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
 
 
 def _float_or_none(value: Any) -> float | None:

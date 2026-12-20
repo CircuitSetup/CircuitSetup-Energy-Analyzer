@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from calendar import monthrange
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
+from .billing import _cycle_start_day, _cycle_start_for_date, _next_cycle_start
 from .local_time import TimeZone, as_ha_local
 
 DEFAULT_COST_CYCLE_START_DAY = 1
@@ -20,7 +20,7 @@ class CostSettings:
     tou_rate_per_kwh: float | None = None
     tou_start: str | None = None
     tou_end: str | None = None
-    tou_weekdays: tuple[int, ...] = ()
+    tou_weekdays: tuple[int, ...] | None = None
     tou_name: str = "Peak"
 
 
@@ -54,59 +54,61 @@ def record_cost_sample(
     energy_kwh: float | None,
     settings: CostSettings,
     time_zone: TimeZone = None,
+    energy_timestamp: datetime | None = None,
+    energy_earliest_timestamp: datetime | None = None,
 ) -> CostResult | None:
     """Fold a cumulative kWh sample into billing-cycle cost history."""
     if energy_kwh is None:
         return None
 
     start_day = _cycle_start_day(settings.cycle_start_day)
-    calendar_timestamp = _calendar_datetime(timestamp, time_zone)
+    observation_timestamp = energy_timestamp or timestamp
+    calendar_timestamp = _calendar_datetime(observation_timestamp, time_zone)
+    display_date = _calendar_datetime(timestamp, time_zone).date()
     cycle_start = _cycle_start_for_date(calendar_timestamp.date(), start_day)
     cycle_end = _next_cycle_start(cycle_start, start_day)
-    current_rate, rate_name, is_tou_active = _active_rate(
-        calendar_timestamp,
-        settings,
-    )
+    current_rate, rate_name, is_tou_active = active_rate(timestamp, settings, time_zone)
+    observed_rate, _, _ = _active_rate(calendar_timestamp, settings)
     cycle_key = cycle_start.isoformat()
     same_cycle = history.get("cycle_start") == cycle_key
     precise_cycle_cost = _existing_cycle_cost(history, cycle_start)
 
     last_energy = _float_or_none(history.get("last_energy_kwh"))
     last_sample_at = _datetime_or_none(history.get("last_sample_at"))
+    # A split or parallel counter may include staggered source observations.
+    last_earliest_at = (
+        _datetime_or_none(history.get("last_energy_earliest_at")) or last_sample_at
+    )
     initial_sample = last_energy is None or last_sample_at is None
     delta_kwh = 0.0
     ambiguous_rate = False
-    if (
-        current_rate is not None
-        and last_energy is not None
-        and last_sample_at is not None
-    ):
+    if last_energy is not None and last_earliest_at is not None:
         delta_kwh = max(float(energy_kwh) - last_energy, 0.0)
-        ambiguous_rate = (
-            _calendar_datetime(last_sample_at, time_zone).date() < cycle_start
+        ambiguous_rate = delta_kwh > 0.0 and (
+            observed_rate is None
+            or _calendar_datetime(last_earliest_at, time_zone).date() < cycle_start
             or _interval_rate_is_ambiguous(
-                last_sample_at,
+                last_earliest_at,
                 calendar_timestamp,
                 settings,
                 time_zone=time_zone,
             )
         )
-        if not ambiguous_rate:
-            precise_cycle_cost += delta_kwh * current_rate
+        if not ambiguous_rate and observed_rate is not None:
+            precise_cycle_cost += delta_kwh * observed_rate
 
-    precise_delta_cost = (
-        0.0 if ambiguous_rate else delta_kwh * (current_rate or 0.0)
-    )
+    precise_delta_cost = 0.0 if ambiguous_rate else delta_kwh * (observed_rate or 0.0)
     cycle_cost = _round_money(precise_cycle_cost)
     delta_cost = _round_money(precise_delta_cost)
     today = calendar_timestamp.date().isoformat()
-    _update_completed_cost_days(
-        history,
-        timestamp=timestamp,
-        today=today,
-        delta_kwh=delta_kwh,
-        time_zone=time_zone,
-    )
+    if last_sample_at != observation_timestamp:
+        _update_completed_cost_days(
+            history,
+            timestamp=observation_timestamp,
+            today=today,
+            delta_kwh=delta_kwh,
+            time_zone=time_zone,
+        )
     precise_cost_today = (
         max(
             _float_or_none(
@@ -121,19 +123,18 @@ def record_cost_sample(
     precise_cost_today += precise_delta_cost
     accumulated_today = _round_money(precise_cost_today)
     crossed_local_date = (
-        last_sample_at is not None
-        and _calendar_datetime(last_sample_at, time_zone).date()
+        last_earliest_at is not None
+        and _calendar_datetime(last_earliest_at, time_zone).date()
         != calendar_timestamp.date()
     )
-    incomplete_interval = ambiguous_rate and delta_kwh > 0.0
     incomplete_daily_interval = (
         initial_sample
-        or incomplete_interval
+        or ambiguous_rate
         or crossed_local_date and delta_kwh > 0.0
     )
     cost_today_status = (
         "unavailable"
-        if current_rate is None
+        if observed_rate is None
         or incomplete_daily_interval
         or (
             history.get("cost_today_date") == today
@@ -143,7 +144,9 @@ def record_cost_sample(
     )
     cycle_cost_status = (
         "unavailable"
-        if current_rate is None or initial_sample or incomplete_interval
+        if observed_rate is None
+        or initial_sample
+        or ambiguous_rate
         or (same_cycle and history.get("cycle_cost_status") == "unavailable")
         else "actual"
     )
@@ -162,7 +165,16 @@ def record_cost_sample(
     history["cost_today_status"] = cost_today_status
     history["cycle_cost_status"] = cycle_cost_status
     history["last_energy_kwh"] = float(energy_kwh)
-    history["last_sample_at"] = timestamp.isoformat()
+    history["last_sample_at"] = observation_timestamp.isoformat()
+    if energy_earliest_timestamp is None:
+        history.pop("last_energy_earliest_at", None)
+    else:
+        history["last_energy_earliest_at"] = energy_earliest_timestamp.isoformat()
+
+    if calendar_timestamp.date() != display_date:
+        cost_today_status = "unavailable"
+    if not cycle_start <= display_date < cycle_end:
+        cycle_cost_status = "unavailable"
 
     return CostResult(
         circuit_id=circuit_id,
@@ -172,9 +184,7 @@ def record_cost_sample(
         active_rate_name=rate_name,
         delta_kwh=_round_kwh(delta_kwh),
         delta_cost=delta_cost,
-        cost_today=(
-            accumulated_today if cost_today_status == "actual" else None
-        ),
+        cost_today=accumulated_today if cost_today_status == "actual" else None,
         cost_today_status=cost_today_status,
         cycle_cost=cycle_cost,
         cycle_cost_status=cycle_cost_status,
@@ -184,6 +194,15 @@ def record_cost_sample(
         cycle_start_day=start_day,
         status=_status(current_rate, is_tou_active),
     )
+
+
+def active_rate(
+    timestamp: datetime,
+    settings: CostSettings,
+    time_zone: TimeZone = None,
+) -> tuple[float | None, str, bool]:
+    """Return the tariff at a runtime timestamp in Home Assistant local time."""
+    return _active_rate(_calendar_datetime(timestamp, time_zone), settings)
 
 
 def _active_rate(
@@ -204,8 +223,10 @@ def _tou_period_active(timestamp: datetime, settings: CostSettings) -> bool:
     end = _time_or_none(settings.tou_end)
     if start is None or end is None:
         return False
-    weekdays = tuple(_weekday_value(day) for day in settings.tou_weekdays)
-    if weekdays and timestamp.weekday() not in weekdays:
+    if (
+        settings.tou_weekdays is not None
+        and timestamp.weekday() not in settings.tou_weekdays
+    ):
         return False
     current = timestamp.time().replace(second=0, microsecond=0)
     if start <= end:
@@ -221,7 +242,11 @@ def _interval_rate_is_ambiguous(
     time_zone: TimeZone,
 ) -> bool:
     last_calendar = _calendar_datetime(last_sample_at, time_zone)
-    if _positive_float_or_none(settings.tou_rate_per_kwh) is None:
+    tou_rate = _positive_float_or_none(settings.tou_rate_per_kwh)
+    default_rate = _positive_float_or_none(settings.default_rate_per_kwh)
+    if tou_rate is None or tou_rate == default_rate:
+        return False
+    if settings.tou_weekdays == ():
         return False
     last_rate, _last_name, _last_tou = _active_rate(last_calendar, settings)
     current_rate, _current_name, _current_tou = _active_rate(timestamp, settings)
@@ -232,22 +257,38 @@ def _interval_rate_is_ambiguous(
         _time_or_none(settings.tou_start),
         _time_or_none(settings.tou_end),
     )
+    first = _utc_instant(last_calendar)
+    last = _utc_instant(timestamp)
     day = last_calendar.date()
     while day <= timestamp.date():
         for boundary_time in boundary_times:
             if boundary_time is None:
                 continue
-            boundary = datetime.combine(day, boundary_time, tzinfo=timestamp.tzinfo)
-            if not last_calendar < boundary < timestamp:
-                continue
-            before_rate, _, _ = _active_rate(
-                boundary - timedelta(microseconds=1), settings
-            )
-            after_rate, _, _ = _active_rate(boundary, settings)
-            if before_rate != after_rate:
-                return True
+            wall_time = datetime.combine(day, boundary_time)
+            zone = timestamp.tzinfo or UTC
+            # Both occurrences of a repeated wall time can be tariff boundaries.
+            for fold in (0, 1):
+                instant = _utc_instant(wall_time.replace(tzinfo=zone, fold=fold))
+                if not first < instant < last:
+                    continue
+                boundary = instant.astimezone(zone)
+                if boundary.replace(tzinfo=None) != wall_time:
+                    continue  # The clock skipped this wall time.
+                before = (instant - timedelta(microseconds=1)).astimezone(zone)
+                before_rate, _, _ = _active_rate(before, settings)
+                after_rate, _, _ = _active_rate(boundary, settings)
+                if before_rate != after_rate:
+                    return True
         day += timedelta(days=1)
     return False
+
+
+def _utc_instant(timestamp: datetime) -> datetime:
+    return (
+        timestamp.astimezone(UTC)
+        if timestamp.tzinfo is not None
+        else timestamp.replace(tzinfo=UTC)
+    )
 
 
 def _existing_cycle_cost(history: dict[str, Any], cycle_start: date) -> float:
@@ -262,54 +303,6 @@ def _existing_cycle_cost(history: dict[str, Any], cycle_start: date) -> float:
     )
 
 
-def _cycle_start_for_date(current: date, start_day: int) -> date:
-    candidate = date(
-        current.year,
-        current.month,
-        _clamped_month_day(current, start_day),
-    )
-    if current >= candidate:
-        return candidate
-    previous = _shift_month(current.year, current.month, -1)
-    return date(
-        previous[0],
-        previous[1],
-        _clamped_month_day(date(previous[0], previous[1], 1), start_day),
-    )
-
-
-def _next_cycle_start(cycle_start: date, start_day: int) -> date:
-    next_month = _shift_month(cycle_start.year, cycle_start.month, 1)
-    return date(
-        next_month[0],
-        next_month[1],
-        _clamped_month_day(date(next_month[0], next_month[1], 1), start_day),
-    )
-
-
-def _shift_month(year: int, month: int, offset: int) -> tuple[int, int]:
-    shifted = month + offset
-    while shifted < 1:
-        year -= 1
-        shifted += 12
-    while shifted > 12:
-        year += 1
-        shifted -= 12
-    return year, shifted
-
-
-def _clamped_month_day(value: date, start_day: int) -> int:
-    return min(start_day, monthrange(value.year, value.month)[1])
-
-
-def _cycle_start_day(value: Any) -> int:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return DEFAULT_COST_CYCLE_START_DAY
-    return min(max(parsed, 1), 31)
-
-
 def _time_or_none(value: Any) -> time | None:
     if not isinstance(value, str):
         return None
@@ -322,14 +315,6 @@ def _time_or_none(value: Any) -> time | None:
         return time(hour=int(hour), minute=int(minute), second=int(second))
     except (TypeError, ValueError):
         return None
-
-
-def _weekday_value(value: Any) -> int:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return -1
-    return parsed if 0 <= parsed <= 6 else -1
 
 
 def _datetime_or_none(value: Any) -> datetime | None:

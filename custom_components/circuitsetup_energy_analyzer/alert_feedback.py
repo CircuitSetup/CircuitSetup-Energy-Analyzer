@@ -6,6 +6,8 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+from .local_time import mapping_datetime
+
 
 def alert_feedback_status(feedback: Mapping[str, Any]) -> str | None:
     """Return the normalized feedback status/action."""
@@ -25,18 +27,6 @@ def alert_feedback_is_expired(
     if expires_at is None:
         return False
     return expires_at <= _datetime_with_matching_timezone(now, expires_at)
-
-
-def mapping_datetime(value: Any) -> datetime | None:
-    """Parse datetimes stored in feedback mappings."""
-    if isinstance(value, datetime):
-        return value
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
 
 
 def _datetime_with_matching_timezone(now: datetime, target: datetime) -> datetime:

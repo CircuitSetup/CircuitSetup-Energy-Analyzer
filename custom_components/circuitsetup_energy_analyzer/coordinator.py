@@ -1926,9 +1926,6 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
         """Return whether this coordinator owns a circuit id."""
         return any(config.circuit_id == circuit_id for config in self.circuit_configs)
 
-    def _hydrate_state_from_store(self: Self) -> None:
-        self.ux_state.hydrate_state_from_store()
-
     def refresh_all_ux_state(self: Self, now: datetime) -> None:
         self.ux_state.refresh_all(now)
 

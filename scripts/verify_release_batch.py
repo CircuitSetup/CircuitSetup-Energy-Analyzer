@@ -5,23 +5,29 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 MINIMUM_RELEASE_PRS = 2
 
 
-def distinct_pull_request_numbers(
-    commit_pull_payloads: Iterable[Iterable[dict[str, Any]]],
-) -> set[int]:
-    """Return distinct PR numbers associated with the release commits."""
-    numbers: set[int] = set()
-    for payload in commit_pull_payloads:
-        for item in payload:
-            number = item.get("number")
-            if isinstance(number, int):
-                numbers.add(number)
-    return numbers
+def _changes_code(repository: str, number: int) -> bool:
+    """Check the whole PR, including earlier commits in a rebased branch."""
+    files = _run(
+        [
+            "gh",
+            "api",
+            "--paginate",
+            f"/repos/{repository}/pulls/{number}/files",
+            "--jq",
+            ".[].filename",
+        ]
+    )
+    return any(
+        path.startswith(("custom_components/", "blueprints/", "scripts/"))
+        and path.endswith((".py", ".js", ".yaml", ".yml", ".css", ".html"))
+        for path in files.splitlines()
+    )
 
 
 def require_minimum_pull_requests(
@@ -29,14 +35,15 @@ def require_minimum_pull_requests(
     *,
     minimum: int = MINIMUM_RELEASE_PRS,
 ) -> None:
-    """Fail the release when the tag contains too few associated PRs."""
+    """Fail the release when the tag contains too few merged code changes."""
     if len(pull_request_numbers) >= minimum:
         return
     found = ", ".join(f"#{number}" for number in sorted(pull_request_numbers))
     found = found or "none"
     sys.stderr.write(
-        f"Release must include at least {minimum} merged pull requests since the "
-        f"previous tag; found {len(pull_request_numbers)} ({found}).\n"
+        f"Release must include at least {minimum} merged pull requests with code "
+        f"changes since the previous tag; found {len(pull_request_numbers)} "
+        f"({found}).\n"
     )
     raise SystemExit(1)
 
@@ -60,8 +67,8 @@ def previous_version_tag(release_tag: str) -> str:
 
 
 def release_commit_shas(previous_tag: str, release_tag: str) -> list[str]:
-    """Return non-merge commits included in this release range."""
-    output = _run_git("rev-list", "--no-merges", f"{previous_tag}..{release_tag}")
+    """Include normal merges as well as squash and rebase commits on master."""
+    output = _run_git("rev-list", "--first-parent", f"{previous_tag}..{release_tag}")
     return [line.strip() for line in output.splitlines() if line.strip()]
 
 
@@ -91,10 +98,16 @@ def verify_release_batch(
     """Validate that a release tag contains the required PR batch size."""
     previous_tag = previous_version_tag(release_tag)
     commit_shas = release_commit_shas(previous_tag, release_tag)
-    payloads = [
-        pull_requests_for_commit(repository, commit_sha) for commit_sha in commit_shas
-    ]
-    pull_request_numbers = distinct_pull_request_numbers(payloads)
+    merged = {
+        pr["number"]
+        for sha in commit_shas
+        for pr in pull_requests_for_commit(repository, sha)
+        if pr.get("merged_at")
+        and pr.get("merge_commit_sha") == sha
+        and (pr.get("base") or {}).get("ref") == "master"
+        and isinstance(pr.get("number"), int)
+    }
+    pull_request_numbers = {n for n in merged if _changes_code(repository, n)}
     require_minimum_pull_requests(pull_request_numbers, minimum=minimum)
     return pull_request_numbers
 
@@ -122,7 +135,7 @@ def _parser() -> argparse.ArgumentParser:
         "--minimum-prs",
         type=int,
         default=MINIMUM_RELEASE_PRS,
-        help="Minimum associated merged PRs required since the previous tag.",
+        help="Minimum merged code PRs required since the previous tag.",
     )
     parser.add_argument(
         "--repository",
@@ -143,7 +156,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     prs = ", ".join(f"#{number}" for number in sorted(pull_request_numbers))
     sys.stdout.write(
-        f"Release {args.tag} includes {len(pull_request_numbers)} associated "
+        f"Release {args.tag} includes {len(pull_request_numbers)} merged code "
         f"pull requests: {prs}\n"
     )
     return 0

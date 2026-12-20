@@ -333,6 +333,41 @@ async def test_dashboard_controller_owns_lovelace_create_and_remove() -> None:
     assert DASHBOARD_URL_PATH not in coordinator.dashboard_stores
 
 
+@pytest.mark.parametrize("fail_with_exception", [False, True])
+@pytest.mark.parametrize("already_created", [False, True])
+@pytest.mark.asyncio
+async def test_dashboard_save_failure_preserves_only_existing_dashboard(
+    monkeypatch: pytest.MonkeyPatch, fail_with_exception: bool, already_created: bool
+) -> None:
+    coordinator = _StorageDashboardCoordinator()
+    controller = dashboard_controller.DashboardController(coordinator)
+    if already_created:
+        await controller.async_create_dashboard()
+
+    async def fail_save(*_args: object) -> bool:
+        if fail_with_exception:
+            raise OSError("dashboard save failed")
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            dashboard_controller, "_async_save_lovelace_dashboard_config", fail_save
+        )
+        if fail_with_exception:
+            with pytest.raises(OSError, match="dashboard save failed"):
+                await controller.async_create_dashboard()
+        else:
+            result = await controller.async_create_dashboard()
+            assert result["reason"] == "dashboard_config_save_unavailable"
+
+    assert controller.dashboard_present is already_created
+    assert coordinator.collection.deleted == (
+        [] if already_created else [DASHBOARD_URL_PATH]
+    )
+    result = await controller.async_create_dashboard()
+    assert result["action"] == ("updated" if already_created else "created")
+
+
 @pytest.mark.parametrize("owner", [None, "another-entry"])
 @pytest.mark.asyncio
 async def test_dashboard_controller_preserves_user_dashboard_at_reserved_path(

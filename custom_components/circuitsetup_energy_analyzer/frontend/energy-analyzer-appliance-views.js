@@ -2085,13 +2085,6 @@ export function createApplianceViewMethods({
     );
   }
 
-  _actionableApplianceChecks(checks) {
-    return (Array.isArray(checks) ? checks : []).filter((item) => {
-      const text = String(item || "").trim();
-      return text && !/^no .+ (?:is |are )?needed/i.test(text) && !/^no action needed/i.test(text);
-    });
-  }
-
   _applianceDetailHeaderMessage(detail, payload = {}) {
     const nextStep = String((detail && detail.next_step) || (payload && payload.next_step) || "").trim();
     if (nextStep && !/alert|evidence/i.test(nextStep)) {

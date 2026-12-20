@@ -14,13 +14,14 @@ from .appliance_metadata import existing_area_names_for_hass, suggested_area_for
 from .const import (
     CONF_CIRCUITS,
     CONF_ENTITY_DETAIL_LEVEL,
+    CONF_UTILITY_COMPARISON_SETTINGS,
     DEFAULT_ENTITY_DETAIL_LEVEL,
     DOMAIN,
     ENTITY_DETAIL_EXPERT,
     ENTITY_DETAIL_SIMPLE,
     ENTITY_DETAIL_STANDARD,
 )
-from .models import ApplianceProfile, SensorRole
+from .models import ApplianceProfile, CircuitMode, SensorRole
 
 
 class EntityTier(StrEnum):
@@ -182,6 +183,52 @@ def _appliance_profile(value: Any) -> ApplianceProfile | None:
         return ApplianceProfile(str(value))
     except (TypeError, ValueError):
         return None
+
+
+def circuit_sensor_roles(circuit: Any) -> set[SensorRole]:
+    """Return the recognized measurement roles on a circuit."""
+    return {
+        role
+        for sensor in _circuit_value(circuit, "sensors", ()) or ()
+        if (role := _sensor_role(sensor)) is not None
+    }
+
+
+def circuit_appliance_profile(circuit: Any) -> ApplianceProfile | None:
+    """Read the normalized profile from stored or runtime circuit settings."""
+    profile = _circuit_value(circuit, "appliance_profile")
+    return _appliance_profile(str(profile or "").strip().lower())
+
+
+def circuit_mode(circuit: Any) -> CircuitMode | None:
+    """Read a configured circuit mode, tolerating unknown values."""
+    try:
+        return CircuitMode(_circuit_value(circuit, "mode"))
+    except (TypeError, ValueError):
+        return None
+
+
+def circuit_id_for_config(circuit: Any) -> str:
+    if isinstance(circuit, Mapping):
+        return str(circuit.get("circuit_id") or circuit.get("id") or "")
+    return str(getattr(circuit, "circuit_id", "") or "")
+
+
+def coordinator_config_value(coordinator: Any, key: str) -> Any:
+    if key == CONF_UTILITY_COMPARISON_SETTINGS:
+        merged: dict[str, Any] = {}
+        for field_name in ("entry_data", "options"):
+            container = getattr(coordinator, field_name, {})
+            value = container.get(key) if isinstance(container, Mapping) else None
+            if isinstance(value, Mapping):
+                merged.update(value)
+        if merged:
+            return merged
+    for field_name in ("options", "entry_data"):
+        container = getattr(coordinator, field_name, {})
+        if isinstance(container, Mapping) and container.get(key):
+            return container[key]
+    return None
 
 
 def stale_entity_registry_entity_ids(
