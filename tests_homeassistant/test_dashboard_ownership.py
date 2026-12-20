@@ -155,7 +155,8 @@ async def test_dashboard_listener_failure_allows_retry(
     assert not any(
         item["url_path"] == DASHBOARD_URL_PATH for item in collection.async_items()
     )
-    assert DASHBOARD_URL_PATH not in hass.data["lovelace"]["dashboards"]
+    dashboards = dashboard_storage._lovelace_dashboards(hass.data["lovelace"])
+    assert dashboards is not None and DASHBOARD_URL_PATH not in dashboards
     assert (await coordinator.async_create_dashboard())["action"] == "created"
 
 
