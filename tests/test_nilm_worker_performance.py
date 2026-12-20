@@ -23,6 +23,8 @@ from custom_components.circuitsetup_energy_analyzer.processors.base import (
 )
 from custom_components.circuitsetup_energy_analyzer.processors.nilm_sample import (
     NilmSampleProcessor,
+    _nilm_collection_boundary,
+    ensure_nilm_tracked_collection,
 )
 from custom_components.circuitsetup_energy_analyzer.state import AnalyzerState
 from custom_components.circuitsetup_energy_analyzer.storage import FeatureStoreData
@@ -127,6 +129,17 @@ def test_worker_keeps_trace_and_rechecks_shutoff_context():
     assert len(processor.unmatched_edges_by_circuit["mains"]) == 2
     processor._residual_power_trace_max_items = 3
     assert _step(controller, 40) == 1
+
+
+def test_equal_length_replacement_has_a_distinct_revision_even_after_rewrapping():
+    stored = {"mains": [{"signature_id": "on-before"}]}
+    ensure_nilm_tracked_collection(stored, "mains")
+    before = _nilm_collection_boundary(stored["mains"])
+    stored["mains"] = [{"signature_id": "on-after"}]
+    ensure_nilm_tracked_collection(stored, "mains")
+    after = _nilm_collection_boundary(stored["mains"])
+    assert before != after
+    assert _nilm_collection_boundary(stored["mains"].worker_copy()) == after
 
 
 def test_new_transition_still_uses_previously_retained_readings():

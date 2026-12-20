@@ -6,6 +6,7 @@ from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, MutableSet
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from math import isfinite
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -198,11 +199,15 @@ class _MutationCounter:
         self.revision += 1
 
 
+# Boundaries outlive the input lists, so a recycled object address is unsafe.
+_collection_identities = count()
+
+
 class _NilmTrackedList(list[Any]):
     """Stored collection with an exact O(1) runtime mutation revision."""
 
     def __init__(self, values: Iterable[Any]) -> None:
-        self._identity = object()
+        self._identity = next(_collection_identities)
         self._mark_changed = _MutationCounter()
         list.__init__(
             self,
@@ -360,7 +365,7 @@ def _nilm_collection_boundary(value: object) -> tuple[int, int, int, int]:
     if not isinstance(value, (list, tuple)):
         return (id(value), -1, 0, 0)
     return (
-        id(value._identity) if isinstance(value, _NilmTrackedList) else id(value),
+        value._identity if isinstance(value, _NilmTrackedList) else id(value),
         len(value),
         value.mutation_revision if isinstance(value, _NilmTrackedList) else -1,
         0,
