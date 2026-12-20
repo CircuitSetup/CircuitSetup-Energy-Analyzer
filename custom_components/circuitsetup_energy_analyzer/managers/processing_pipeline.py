@@ -6,6 +6,7 @@ from dataclasses import replace
 from time import monotonic
 from typing import Any
 
+from ..local_time import mapping_datetime
 from ..models import (
     ApplianceProfile,
     CircuitConfig,
@@ -373,19 +374,36 @@ def _energy_sample(
         # Keep the accumulated kWh, but never average an old VA/VAR value with W.
         history.pop("derived_energy_last_power_w", None)
     history["energy_source"] = "derived_from_power"
-    energy = derive_cumulative_energy_from_power(
-        history,
-        timestamp=sample.timestamp,
-        power_w=sample.real_power,
-    )
     source_times = dict(sample.source_updated_at_by_role)
     source_times.pop(SensorRole.ENERGY, None)
-    if (
-        energy is not None
-        and sample.real_power is not None
-        and SensorRole.REAL_POWER in source_times
-    ):
-        source_times[SensorRole.ENERGY] = source_times[SensorRole.REAL_POWER]
+    power_times = sample.real_power_source_timestamps
+    observed_at = max(
+        power_times,
+        default=source_times.get(SensorRole.REAL_POWER, sample.timestamp),
+    )
+    if sample.real_power is None:
+        energy = derive_cumulative_energy_from_power(
+            history, timestamp=sample.timestamp, power_w=None
+        )
+    else:
+        last_observation = mapping_datetime(
+            history.get("derived_energy_last_sample_at")
+        )
+        if (
+            "derived_energy_last_power_w" in history
+            and last_observation is not None
+            and observed_at <= last_observation
+        ):
+            energy = history.get("derived_energy_kwh")
+            observed_at = last_observation
+        else:
+            energy = derive_cumulative_energy_from_power(
+                history, timestamp=observed_at, power_w=sample.real_power
+            )
+        source_times[SensorRole.ENERGY] = observed_at
     return replace(
-        sample, energy=energy, source_updated_at_by_role=tuple(source_times.items())
+        sample,
+        energy=energy,
+        source_updated_at_by_role=tuple(source_times.items()),
+        energy_source_timestamps=(),
     )

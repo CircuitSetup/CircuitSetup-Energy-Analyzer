@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from math import isfinite
 from typing import Any
 
+from .local_time import mapping_datetime
 from .localized_text import translation_text
 
 PREVIEW_HISTORY_DAYS = 14
@@ -101,7 +102,7 @@ def setting_preview_observations(
     )
     for raw in matching_samples:
         value = _number_or_none(raw.get("value"))
-        timestamp = _datetime_or_none(raw.get("timestamp"))
+        timestamp = mapping_datetime(raw.get("timestamp"))
         if value is None or timestamp is None:
             continue
         if setting_key == "daily_spike_ratio":
@@ -316,7 +317,7 @@ def _empty_preview(
 
 
 def _observation_from_mapping(raw: Mapping[str, Any]) -> _Observation | None:
-    timestamp = _datetime_or_none(raw.get("timestamp"))
+    timestamp = mapping_datetime(raw.get("timestamp"))
     value = _number_or_none(raw.get("value"))
     if timestamp is None or value is None:
         return None
@@ -387,17 +388,6 @@ def _state_change_count(states: list[bool]) -> int:
     return sum(
         left != right for left, right in zip(states, states[1:], strict=False)
     )
-
-
-def _datetime_or_none(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
 
 
 def _number_or_none(value: Any) -> float | None:

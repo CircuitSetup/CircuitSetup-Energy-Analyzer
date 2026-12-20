@@ -18,6 +18,18 @@ def global_cost_settings(coordinator: Any) -> Mapping[str, Any]:
     return settings if isinstance(settings, Mapping) else {}
 
 
+def configured_tou_weekdays(settings: Mapping[str, Any]) -> tuple[int, ...]:
+    """Resolve legacy unrestricted schedules and an explicit empty selection."""
+    value = settings.get("tou_weekdays")
+    if isinstance(value, (list, tuple, set)) and not value:
+        return ()
+    values = value.split(",") if isinstance(value, str) else value
+    if not isinstance(values, (list, tuple, set)):
+        return tuple(range(7))
+    weekdays = {str(day).strip() for day in values}
+    return tuple(day for day in range(7) if str(day) in weekdays) or tuple(range(7))
+
+
 def configured_electricity_rate(cost_settings_by_circuit: Any) -> float:
     """Return the persisted analyzer-wide fallback electricity rate."""
     if not isinstance(cost_settings_by_circuit, Mapping):

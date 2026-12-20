@@ -18,6 +18,7 @@ from ..context_sources import (
     thermostat_mappings_for_settings,
 )
 from ..hvac_efficiency import ThermostatObservation
+from ..local_time import mapping_datetime
 from ..models import ApplianceProfile
 from ..processors import ProcessingContext
 from ..profiles import HVAC_THERMOSTAT_PROFILES
@@ -320,7 +321,7 @@ class ProcessingContextBuilder:
         if self.flow_entity_active(entity_id) is not True:
             return 0.0
         raw_state = self.raw_state_for_entity(entity_id)
-        changed_at = _datetime_or_none(getattr(raw_state, "last_changed", None))
+        changed_at = mapping_datetime(getattr(raw_state, "last_changed", None))
         if changed_at is None:
             return 0.0
         return max(0.0, (now - changed_at).total_seconds() / 60.0)
@@ -338,7 +339,7 @@ class ProcessingContextBuilder:
             raw_state = self.raw_state_for_entity(entity_id)
             if raw_state is None:
                 continue
-            changed_at = _datetime_or_none(getattr(raw_state, "last_changed", None))
+            changed_at = mapping_datetime(getattr(raw_state, "last_changed", None))
             if changed_at is not None and now - changed_at <= lookback:
                 recent_minutes = max(recent_minutes, threshold_minutes)
         return recent_minutes
@@ -462,17 +463,6 @@ def _float_or_none(value: Any) -> float | None:
     try:
         return float(value)
     except (TypeError, ValueError):
-        return None
-
-
-def _datetime_or_none(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
         return None
 
 

@@ -1891,7 +1891,7 @@ async def test_global_cost_rate_keeps_retained_utility_rate_precedence() -> None
 
     await controller.async_set_global_cost_rate(0.25)
 
-    assert coordinator.state.cost_current_rate_by_circuit["fridge"] == 0.25
+    assert coordinator.state.cost_current_rate_by_circuit["fridge"] == 0.4
     assert coordinator.state.effective_electricity_rate_by_circuit["fridge"] == 0.4
     assert coordinator.state.estimated_cost_today_by_circuit["fridge"] == 0.8
     assert coordinator.state.average_cost_per_day_by_circuit["fridge"] == 0.48
@@ -1902,6 +1902,7 @@ async def test_global_cost_rate_keeps_retained_utility_rate_precedence() -> None
 @pytest.mark.asyncio
 async def test_global_tou_controls_persist_one_shared_tariff() -> None:
     coordinator = _SettingsCoordinator(_recommendation())
+    coordinator.store_data.cost_settings_by_circuit["__global__"] = {"tou_weekdays": []}
     controller = settings_controller.SettingsController(coordinator)
 
     await controller.async_set_global_tou_rate(0.42)
@@ -1918,3 +1919,37 @@ async def test_global_tou_controls_persist_one_shared_tariff() -> None:
         "tou_weekdays": "0,2",
         "tou_name": "Critical Peak",
     }
+
+
+@pytest.mark.asyncio
+async def test_tou_weekdays_preserve_legacy_all_and_save_explicit_none() -> None:
+    from custom_components.circuitsetup_energy_analyzer.switch import (
+        GlobalTimeOfUseWeekdaySwitch,
+    )
+
+    coordinator = _SettingsCoordinator(_recommendation())
+    coordinator.now = datetime(2026, 6, 29, 22, tzinfo=UTC)
+    coordinator.context_builder.time_zone = lambda: "America/New_York"
+    controller = settings_controller.SettingsController(coordinator)
+    settings = {
+        "default_rate_per_kwh": 0.1,
+        "tou_rate_per_kwh": 0.5,
+        "tou_start": "16:00",
+        "tou_end": "21:00",
+        "tou_weekdays": "",
+    }
+    coordinator.store_data.cost_settings_by_circuit["__global__"] = settings
+    monday = GlobalTimeOfUseWeekdaySwitch(coordinator, entry_id="entry", weekday=0)
+
+    assert monday.is_on
+    await controller.async_set_global_tou_name("Peak")
+    assert coordinator.state.cost_current_rate_by_circuit["fridge"] == 0.5
+
+    for day in range(7):
+        await controller.async_set_global_tou_weekday(day, False)
+    assert not monday.is_on
+    assert (
+        coordinator.store_data.cost_settings_by_circuit["__global__"]["tou_weekdays"]
+        == []
+    )
+    assert coordinator.state.cost_current_rate_by_circuit["fridge"] == 0.1

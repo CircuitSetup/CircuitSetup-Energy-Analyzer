@@ -1143,14 +1143,6 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
     this._scrollToTop();
   }
 
-  _storeActionMessageForReload(message) {
-    try {
-      sessionStorage.setItem(LAST_ACTION_MESSAGE_STORAGE_KEY, message);
-    } catch (_error) {
-      // Storage can be unavailable in hardened browser sessions.
-    }
-  }
-
   _restoreStoredActionMessage() {
     try {
       const message = sessionStorage.getItem(LAST_ACTION_MESSAGE_STORAGE_KEY);
@@ -1485,10 +1477,6 @@ class CircuitSetupEnergyAnalyzerPanel extends HTMLElement {
       return this._panelTextFormat("chart.changed_metrics", { metrics: keys.join(", ") });
     }
     return alert.what_happened || alert.message || this._panelText("chart.change_fallback");
-  }
-
-  _disabled(actionKey) {
-    return this._busyAction === actionKey ? "disabled" : "";
   }
 
   _actionDisabled(actionKey, action) {

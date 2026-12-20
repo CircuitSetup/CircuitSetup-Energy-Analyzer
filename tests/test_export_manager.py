@@ -29,6 +29,9 @@ async def test_coordinator_exposes_export_manager_for_diagnostics() -> None:
         },
     )
     coordinator.state.anomaly_score_by_circuit["fridge"] = 2.5
+    coordinator.state.cost_cycle_by_circuit["fridge"] = 5.0
+    coordinator.state.cost_cycle_forecast_by_circuit["fridge"] = 15.0
+    coordinator.state.cost_cycle_status_by_circuit["fridge"] = "unavailable"
 
     assert coordinator.export_manager.__class__.__name__ == "ExportManager"
 
@@ -36,6 +39,8 @@ async def test_coordinator_exposes_export_manager_for_diagnostics() -> None:
 
     assert coordinator.last_exported_diagnostics["circuit_id"] == "fridge"
     assert coordinator.last_exported_diagnostics["anomaly_score"] == 2.5
+    assert coordinator.last_exported_diagnostics["cost_cycle"] is None
+    assert coordinator.last_exported_diagnostics["cost_cycle_forecast"] is None
 
 
 @pytest.mark.asyncio

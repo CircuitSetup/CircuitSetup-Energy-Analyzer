@@ -17,6 +17,7 @@ class ExportManager:
         """Store a lightweight diagnostics export snapshot for a circuit."""
         coordinator = self._coordinator
         state = coordinator.state
+        cycle_complete = state.cost_cycle_status_by_circuit.get(circuit_id) == "actual"
         appliance_detail = appliance_detail_for_circuit(coordinator, circuit_id)
         coordinator.last_exported_diagnostics = {
             "circuit_id": circuit_id,
@@ -125,10 +126,12 @@ class ExportManager:
                 circuit_id,
                 0.0,
             ),
-            "cost_cycle": state.cost_cycle_by_circuit.get(circuit_id, 0.0),
-            "cost_cycle_forecast": state.cost_cycle_forecast_by_circuit.get(
-                circuit_id,
-                0.0,
+            "cost_cycle": (
+                state.cost_cycle_by_circuit.get(circuit_id) if cycle_complete else None
+            ),
+            "cost_cycle_forecast": (
+                state.cost_cycle_forecast_by_circuit.get(circuit_id)
+                if cycle_complete else None
             ),
             "cost_status": state.cost_status_by_circuit.get(
                 circuit_id,

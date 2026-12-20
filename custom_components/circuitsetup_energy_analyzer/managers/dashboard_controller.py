@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, MutableMapping
+from contextvars import ContextVar
 from inspect import isawaitable
 from typing import Any
 
@@ -19,6 +20,7 @@ from ..dashboard import (
 )
 
 _DASHBOARD_OWNER_KEY = "circuitsetup_energy_analyzer_entry_id"
+_CREATING_DASHBOARD = ContextVar[object]("creating_dashboard", default=None)
 
 
 class DashboardController:
@@ -132,6 +134,7 @@ class DashboardController:
         items_method = getattr(collection, "async_items", None)
         create_method = getattr(collection, "async_create_item", None)
         update_method = getattr(collection, "async_update_item", None)
+        delete_method = getattr(collection, "async_delete_item", None)
         if not callable(items_method) or not callable(create_method):
             return "unavailable", "lovelace_dashboard_collection_unavailable"
 
@@ -161,14 +164,18 @@ class DashboardController:
                     update_method(item_id, update_payload)
                 )
             action = "updated"
+            saved = await _async_save_lovelace_dashboard_config(
+                lovelace_data, dashboard_config
+            )
         else:
-            await _async_lovelace_method_result(create_method(storage_payload))
+            if not callable(delete_method):
+                return "unavailable", "lovelace_dashboard_collection_unavailable"
+            saved = await _async_create_and_save_dashboard(
+                collection, lovelace_data, dashboards, storage_payload, dashboard_config
+            )
             action = "created"
 
-        # The collection's listener registers the panel and its storage object.
-        if not await _async_save_lovelace_dashboard_config(
-            lovelace_data, dashboard_config
-        ):
+        if not saved:
             return "unavailable", "dashboard_config_save_unavailable"
         return action, None
 
@@ -312,6 +319,58 @@ def _lovelace_dashboard_storage_payload(
 def _lovelace_dashboard_config(payload: Mapping[str, Any]) -> dict[str, Any]:
     config = payload.get("config")
     return dict(config) if isinstance(config, Mapping) else {}
+
+
+async def _async_create_and_save_dashboard(
+    collection: Any,
+    lovelace_data: Any,
+    dashboards: Mapping[Any, Any],
+    payload: dict[str, Any],
+    config: Mapping[str, Any],
+) -> bool:
+    """Roll back our own new dashboard if registration or its first save fails."""
+    created = None
+    saved = False
+
+    # HA inserts the item before awaiting listeners. If a sibling listener
+    # raises, only the add event identifies the item. Ignore concurrent creates.
+    async def remember(change: str, _item_id: str, item: Any) -> None:
+        nonlocal created
+        if (
+            change == "added"
+            and _CREATING_DASHBOARD.get() is payload
+            and _lovelace_dashboard_matches(item, payload)
+        ):
+            created = item
+
+    listen = getattr(collection, "async_add_listener", None)
+    remove = listen(remember) if callable(listen) else None
+    token = _CREATING_DASHBOARD.set(payload)
+    try:
+        try:
+            created = await _async_lovelace_method_result(
+                collection.async_create_item(payload)
+            )
+        finally:
+            _CREATING_DASHBOARD.reset(token)
+            if remove is not None:
+                remove()
+        saved = await _async_save_lovelace_dashboard_config(lovelace_data, config)
+        return saved
+    finally:
+        if not saved and created is not None:
+            item_id = _lovelace_dashboard_item_value(created, "id")
+            # Lovelace copies the config, but the collection retains the
+            # original item until it is updated, removed or replaced.
+            items = await _async_lovelace_method_result(collection.async_items())
+            store = dashboards.get(DASHBOARD_URL_PATH)
+            if item_id and (
+                getattr(store, "config", None) is created
+                or any(item is created for item in items)
+            ):
+                await _async_lovelace_method_result(
+                    collection.async_delete_item(item_id)
+                )
 
 
 async def _async_save_lovelace_dashboard_config(

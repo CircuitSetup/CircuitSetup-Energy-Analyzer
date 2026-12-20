@@ -13265,18 +13265,19 @@ async def test_runtime_power_only_circuit_derives_energy_without_repair(
     )
 
     now = [datetime(2026, 6, 2, 12, 0, tzinfo=UTC)]
+    power = {"state": "180", "updated": now[0]}
 
     class FakeStates:
         def get(self, entity_id: str):
             assert entity_id == "sensor.fridge_power"
             return SimpleNamespace(
-                state="180",
+                state=power["state"],
                 attributes={
                     "unit_of_measurement": "W",
                     "device_class": "power",
                     "state_class": "measurement",
                 },
-                last_updated=now[0],
+                last_updated=power["updated"],
             )
 
     coordinator = coordinator_module.EnergyAnalyzerCoordinator(
@@ -13297,11 +13298,26 @@ async def test_runtime_power_only_circuit_derives_energy_without_repair(
         now_fn=lambda: now[0],
     )
 
+    coordinator.store_data.cost_settings_by_circuit["__global__"] = {
+        "default_rate_per_kwh": 0.1,
+        "tou_rate_per_kwh": 0.5,
+        "tou_start": "12:06",
+        "tou_end": "13:00",
+    }
     await coordinator.async_process_update()
     first_evidence = coordinator.state.energy_usage_evidence_by_circuit["fridge"]
     assert first_evidence["energy_source"] == "derived_from_power"
     assert "power samples" in first_evidence["status_explanation"]
-    now[0] += timedelta(minutes=5)
+    first_observation = now[0]
+    now[0] += timedelta(minutes=2)
+    await coordinator.async_process_update()
+
+    assert coordinator.state.daily_energy_usage_by_circuit["fridge"] == 0.0
+    cost_history = coordinator.store_data.cost_by_circuit["fridge"]
+    assert cost_history["last_sample_at"] == first_observation.isoformat()
+
+    now[0] += timedelta(minutes=3)
+    power["updated"] = now[0]
     await coordinator.async_process_update()
 
     assert ("fridge", "missing_energy_source") not in issues
@@ -13323,6 +13339,22 @@ async def test_runtime_power_only_circuit_derives_energy_without_repair(
         meters, entry_id="entry", now=now[0] + timedelta(days=1)
     )["meters"][0]
     assert tomorrow["energy_kwh"] is None
+
+    last_observation = now[0]
+    assert coordinator.state.cost_current_rate_by_circuit["fridge"] == 0.1
+    now[0] += timedelta(minutes=1)
+    power.update(state="unavailable", updated=now[0])
+    await coordinator.async_process_update()
+    assert cost_history["last_sample_at"] == last_observation.isoformat()
+    assert coordinator.state.cost_current_rate_by_circuit["fridge"] == 0.5
+
+    now[0] += timedelta(minutes=1)
+    power.update(state="180", updated=now[0])
+    await coordinator.async_process_update()
+    assert coordinator.state.daily_energy_usage_by_circuit["fridge"] == pytest.approx(
+        0.015
+    )
+    assert cost_history["last_sample_at"] == now[0].isoformat()
 
 
 @pytest.mark.asyncio

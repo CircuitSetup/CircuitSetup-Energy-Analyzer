@@ -6,9 +6,143 @@ from custom_components.circuitsetup_energy_analyzer.cost import (
     CostSettings,
     record_cost_sample,
 )
+from custom_components.circuitsetup_energy_analyzer.models import (
+    ApplianceProfile,
+    CircuitConfig,
+    CircuitMode,
+    SensorRole,
+)
+from custom_components.circuitsetup_energy_analyzer.normalize import (
+    NormalizedCircuitSample,
+)
+from custom_components.circuitsetup_energy_analyzer.processors.base import (
+    ProcessingContext,
+)
 from custom_components.circuitsetup_energy_analyzer.processors.cost import (
+    CostProcessor,
     cost_evidence_payload,
 )
+from custom_components.circuitsetup_energy_analyzer.state import AnalyzerState
+from custom_components.circuitsetup_energy_analyzer.storage import (
+    FeatureStoreData,
+    feature_store_data_from_dict,
+    feature_store_data_to_dict,
+)
+
+
+@pytest.mark.parametrize(
+    ("peak_start", "delta_cost", "status"),
+    [("01:15", 0.0, "unavailable"), ("17:00", 0.1, "actual")],
+)
+def test_repeated_local_hour_handles_peak_and_flat_intervals(
+    peak_start: str, delta_cost: float, status: str
+) -> None:
+    result = record_cost_sample(
+        {
+            "cycle_start": "2026-11-01",
+            "last_energy_kwh": 10.0,
+            "last_sample_at": "2026-11-01T05:50:00+00:00",
+        },
+        circuit_id="fridge",
+        timestamp=datetime(2026, 11, 1, 6, 50, tzinfo=UTC),
+        energy_kwh=11.0,
+        settings=CostSettings(
+            default_rate_per_kwh=0.1,
+            tou_rate_per_kwh=0.5,
+            tou_start=peak_start,
+            tou_end="01:30" if peak_start == "01:15" else "21:00",
+        ),
+        time_zone="America/New_York",
+    )
+
+    assert result is not None
+    assert result.delta_cost == delta_cost
+    assert result.cycle_cost_status == status
+
+
+@pytest.mark.parametrize("split_meter", [False, True])
+def test_cached_meter_observation_does_not_advance_tariff_anchor(
+    split_meter: bool,
+) -> None:
+    processor = CostProcessor(
+        settings_for_config=lambda *_: CostSettings(
+            default_rate_per_kwh=0.1,
+            tou_rate_per_kwh=0.5,
+            tou_start="17:00",
+            tou_end="21:00",
+        )
+    )
+    config = CircuitConfig(
+        circuit_id="fridge",
+        name="Fridge",
+        appliance_profile=ApplianceProfile.REFRIGERATOR,
+        mode=CircuitMode.DUAL_PHASE if split_meter else CircuitMode.SINGLE_PHASE,
+    )
+    store = FeatureStoreData()
+    state = AnalyzerState()
+    first = datetime(2026, 6, 8, 16, 59, tzinfo=UTC)
+
+    def process(now: datetime, observed: datetime, energy: float) -> dict:
+        earliest = first if split_meter else observed
+        result = processor.process(
+            NormalizedCircuitSample(
+                timestamp=now,
+                circuit_id="fridge",
+                energy=energy,
+                source_updated_at_by_role=((SensorRole.ENERGY, earliest),),
+                energy_source_timestamps=(earliest, observed) if split_meter else (),
+            ),
+            config,
+            ProcessingContext(
+                now=now,
+                hass=None,
+                state=state,
+                store_data=store,
+                options={},
+                entry_data={},
+                known_load_circuit_ids=frozenset(),
+                sensitivity="normal",
+            ),
+        )
+        return {update.path[0]: update.value for update in result.state_updates}
+
+    process(first, first, 100.0)
+    cached = process(first + timedelta(minutes=2), first, 100.0)
+    assert cached["cost_current_rate_by_circuit"] == 0.5
+    store = feature_store_data_from_dict(feature_store_data_to_dict(store))
+    next_observation = first + timedelta(minutes=3)
+    result = process(next_observation, next_observation, 101.0)
+    evidence = result["cost_evidence_by_circuit"]
+    assert evidence["delta_cost"] == 0.0
+    assert evidence["cycle_cost"] is None
+    assert evidence["projected_cycle_cost"] is None
+
+
+def test_cost_estimates_use_base_rate_when_all_tou_days_are_disabled() -> None:
+    processor = CostProcessor(
+        settings_for_config=lambda *_: CostSettings(
+            default_rate_per_kwh=0.1,
+            tou_rate_per_kwh=0.5,
+            tou_start="17:00",
+            tou_end="21:00",
+            tou_weekdays=(),
+        )
+    )
+    config = CircuitConfig(
+        circuit_id="fridge",
+        name="Fridge",
+        appliance_profile=ApplianceProfile.REFRIGERATOR,
+        mode=CircuitMode.SINGLE_PHASE,
+    )
+    state = AnalyzerState(daily_energy_usage_by_circuit={"fridge": 2.0})
+
+    updates = {
+        update.path[0]: update.value
+        for update in processor.estimate_state_updates((config,), state)
+    }
+
+    assert updates["effective_electricity_rate_by_circuit"] == 0.1
+    assert updates["estimated_cost_today_by_circuit"] == 0.2
 
 
 def test_record_cost_sample_tracks_flat_rate_cycle_cost_and_forecast() -> None:

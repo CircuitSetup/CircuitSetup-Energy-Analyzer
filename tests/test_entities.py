@@ -901,6 +901,7 @@ def test_sensor_helpers_return_diagnostic_values_and_defaults() -> None:
         },
         cost_current_rate_by_circuit={"fridge": 0.3},
         cost_cycle_by_circuit={"fridge": 6.2},
+        cost_cycle_status_by_circuit={"fridge": "actual"},
         cost_cycle_forecast_by_circuit={"fridge": 18.6},
         cost_status_by_circuit={"fridge": "tou_peak"},
         cost_evidence_by_circuit={
@@ -1007,6 +1008,9 @@ def test_sensor_helpers_return_diagnostic_values_and_defaults() -> None:
     assert billing_cycle_status_value(state, "fridge") == "projected_over_budget"
     assert cost_cycle_value(state, "fridge") == 6.2
     assert cost_cycle_forecast_value(state, "fridge") == 18.6
+    state.cost_cycle_status_by_circuit = {"fridge": "unavailable"}
+    assert cost_cycle_value(state, "fridge") is None
+    assert cost_cycle_forecast_value(state, "fridge") is None
     assert cost_status_value(state, "fridge") == "tou_peak"
     assert always_on_power_value(state, "fridge") == 45.0
     assert standby_status_value(state, "fridge") == "standby"
@@ -1084,8 +1088,8 @@ def test_sensor_helpers_return_diagnostic_values_and_defaults() -> None:
     assert billing_cycle_usage_value(state, "unknown") == 0.0
     assert billing_cycle_forecast_value(state, "unknown") == 0.0
     assert billing_cycle_status_value(state, "unknown") == "no_budget"
-    assert cost_cycle_value(state, "unknown") == 0.0
-    assert cost_cycle_forecast_value(state, "unknown") == 0.0
+    assert cost_cycle_value(state, "unknown") is None
+    assert cost_cycle_forecast_value(state, "unknown") is None
     assert cost_status_value(state, "unknown") == "unconfigured"
     assert always_on_power_value(state, "unknown") == 0.0
     assert standby_status_value(state, "unknown") == "learning"

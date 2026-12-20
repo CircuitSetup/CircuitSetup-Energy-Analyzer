@@ -117,7 +117,9 @@ Use **Configure > Advanced Circuit Settings** to tune the checks available for e
 
 Set a daily kWh goal for an appliance or a budget for its billing cycle. The Analyzer tracks progress, forecasts the cycle total and checks for repeated spikes against learned usage. Set a daily goal to `0` to clear it.
 
-Set shared base and **Time-of-Use** rates, peak periods and weekdays on the **CircuitSetup Energy Analyzer** device. Set each appliance's budget and billing start day in its advanced settings. Use **Configure > Utility / Opower Comparison** to compare measured mains kWh with utility data for the same period.
+Set shared base and **Time-of-Use** rates, peak periods and weekdays on the **CircuitSetup Energy Analyzer** device. Peak hours apply every day by default. Turn off all seven weekday switches to use the base rate all week.
+
+Set each appliance's budget and billing start day in its advanced settings. Use **Configure > Utility / Opower Comparison** to compare measured mains kWh with utility data for the same period.
 
 <details>
 <summary>See daily energy and cost history and how estimates work</summary>

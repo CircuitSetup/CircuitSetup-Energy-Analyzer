@@ -127,6 +127,40 @@ async def test_dashboard_options_create_and_update_live_dashboard(
 
 @pytest.mark.usefixtures("enable_custom_integrations", "socket_enabled")
 @pytest.mark.asyncio
+async def test_dashboard_listener_failure_allows_retry(
+    hass: Any, monkeypatch: pytest.MonkeyPatch, unused_tcp_port: int
+) -> None:
+    """The collection inserts an item before it awaits panel registration."""
+    _point_custom_components_at_worktree(monkeypatch)
+    assert await async_setup_component(
+        hass, "http", {"http": {"server_port": unused_tcp_port}}
+    )
+    assert await async_setup_component(hass, "frontend", {})
+    entry = await _setup_analyzer(hass)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    collection = dashboard_storage._lovelace_dashboards_collection(
+        hass, hass.data["lovelace"]
+    )
+
+    async def fail_registration(change: str, _item_id: str, item: dict) -> None:
+        if change == "added" and item["url_path"] == DASHBOARD_URL_PATH:
+            raise RuntimeError("registration failed")
+
+    remove = collection.async_add_listener(fail_registration)
+    try:
+        with pytest.raises(RuntimeError, match="registration failed"):
+            await coordinator.async_create_dashboard()
+    finally:
+        remove()
+    assert not any(
+        item["url_path"] == DASHBOARD_URL_PATH for item in collection.async_items()
+    )
+    assert DASHBOARD_URL_PATH not in hass.data["lovelace"]["dashboards"]
+    assert (await coordinator.async_create_dashboard())["action"] == "created"
+
+
+@pytest.mark.usefixtures("enable_custom_integrations", "socket_enabled")
+@pytest.mark.asyncio
 async def test_user_dashboard_at_reserved_path_is_preserved(
     hass: Any, monkeypatch: pytest.MonkeyPatch, unused_tcp_port: int
 ) -> None:

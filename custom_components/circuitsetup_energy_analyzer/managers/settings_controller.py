@@ -27,7 +27,7 @@ from ..const import (
     DEFAULT_SENSITIVITY,
 )
 from ..context_sources import thermostat_mappings_for_settings
-from ..cost import CostSettings, _active_rate
+from ..cost import CostSettings, active_rate
 from ..cycles import (
     MIN_CYCLE_BASELINE_CONFIDENCE,
     RUN_CYCLE_DURATION_FEATURE,
@@ -80,12 +80,17 @@ from ..solar_flow import (
 )
 from ..standby import StandbySettings
 from ..state import circuit_is_learning
-from ..tariff import GLOBAL_COST_SETTINGS_KEY
+from ..tariff import (
+    GLOBAL_COST_SETTINGS_KEY,
+    configured_tou_weekdays,
+    global_cost_settings,
+)
 from ..usage import EnergyUsageSettings
 from ..utility_comparison import (
     DEFAULT_UTILITY_COMPARISON_TOLERANCE_PERCENT,
     DEFAULT_UTILITY_STATISTIC_PERIOD,
     UtilityComparisonSettings,
+    effective_electricity_rate,
 )
 from ..ux import (
     alert_policy_name_for_sensitivity,
@@ -1139,10 +1144,7 @@ class SettingsController:
             tou_rate_per_kwh=resolved_tou_rate,
             tou_start=str(global_overrides.get("tou_start") or ""),
             tou_end=str(global_overrides.get("tou_end") or ""),
-            tou_weekdays=_weekday_tuple_value(
-                global_overrides.get("tou_weekdays"),
-                default=(),
-            ),
+            tou_weekdays=configured_tou_weekdays(global_overrides),
             tou_name=str(global_overrides.get("tou_name") or "Peak"),
         )
 
@@ -1181,21 +1183,13 @@ class SettingsController:
             return
         if day not in range(7):
             return
-        settings = self._coordinator.store_data.cost_settings_by_circuit.get(
-            GLOBAL_COST_SETTINGS_KEY,
-            {},
-        )
-        weekdays = list(
-            _weekday_tuple_value(
-                settings.get("tou_weekdays") if isinstance(settings, Mapping) else (),
-            )
-        )
+        weekdays = set(configured_tou_weekdays(global_cost_settings(self._coordinator)))
         if enabled and day not in weekdays:
-            weekdays.append(day)
+            weekdays.add(day)
         if not enabled and day in weekdays:
             weekdays.remove(day)
         await self._async_update_global_cost_settings(
-            {"tou_weekdays": _weekday_csv_value(weekdays)},
+            {"tou_weekdays": ",".join(map(str, sorted(weekdays))) if weekdays else []},
         )
 
     async def async_set_global_tou_name(self, value: Any) -> None:
@@ -1224,11 +1218,15 @@ class SettingsController:
             settings_by_circuit.pop(GLOBAL_COST_SETTINGS_KEY, None)
 
         now = coordinator.current_time()
+        time_zone = coordinator.context_builder.time_zone()
+        utility_rate = effective_electricity_rate(
+            coordinator.state.utility_cost_rate_by_circuit
+        )
         for config in coordinator.circuit_configs:
             settings = self.cost_settings_for_config(config, config.circuit_id)
-            current_rate, _, _ = _active_rate(now, settings)
+            current_rate, _, _ = active_rate(now, settings, time_zone)
             coordinator.state.cost_current_rate_by_circuit[config.circuit_id] = round(
-                current_rate or 0.0,
+                utility_rate or current_rate or 0.0,
                 4,
             )
             coordinator.refresh_ux_state_for_circuit(config.circuit_id, now)
@@ -2852,34 +2850,6 @@ def _entity_id_tuple_value(
     else:
         return default
     return tuple(str(item).strip() for item in raw_items if str(item).strip())
-
-
-def _weekday_tuple_value(
-    value: Any,
-    *,
-    default: tuple[int, ...] = (),
-) -> tuple[int, ...]:
-    if value is None:
-        return default
-    if isinstance(value, str):
-        raw_items: Any = value.split(",")
-    elif isinstance(value, (list, tuple, set)):
-        raw_items = value
-    else:
-        return default
-    weekdays: list[int] = []
-    for item in raw_items:
-        try:
-            weekday = int(str(item).strip())
-        except (TypeError, ValueError):
-            continue
-        if 0 <= weekday <= 6 and weekday not in weekdays:
-            weekdays.append(weekday)
-    return tuple(weekdays) if weekdays else default
-
-
-def _weekday_csv_value(value: Any, *, default: tuple[int, ...] = ()) -> str:
-    return ",".join(str(day) for day in _weekday_tuple_value(value, default=default))
 
 
 def _time_string_value(value: Any) -> str:

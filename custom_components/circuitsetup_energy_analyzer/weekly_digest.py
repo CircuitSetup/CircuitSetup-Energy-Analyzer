@@ -178,6 +178,7 @@ def digest_items_for_coordinator(
     store_data = getattr(coordinator, "store_data", None)
     energy_history = getattr(store_data, "energy_usage_by_circuit", {})
     active_alerts = getattr(state, "active_alerts_by_circuit", {})
+    paused = getattr(coordinator, "paused_circuits", ())
     learning = getattr(state, "learning_progress_by_circuit", {})
     week_start, week_end = completed_week_bounds(now, time_zone)
     prior_start = week_start - timedelta(days=7)
@@ -199,7 +200,8 @@ def digest_items_for_coordinator(
         if circuit_is_learning(state, circuit_id):
             continue
         has_active_alert = bool(
-            isinstance(active_alerts, Mapping)
+            circuit_id not in paused
+            and isinstance(active_alerts, Mapping)
             and active_alerts.get(circuit_id)
         )
         comparable_energy = len(week_values) == 7 and len(prior_values) == 7
@@ -348,7 +350,11 @@ def digest_items_for_coordinator(
         ):
             continue
         circuit_id = str(getattr(alert, "circuit_id", "") or "")
-        if not circuit_id or circuit_is_learning(state, circuit_id):
+        if (
+            not circuit_id
+            or circuit_id in paused
+            or circuit_is_learning(state, circuit_id)
+        ):
             continue
         features = getattr(alert, "features", {})
         appliance_key = str(

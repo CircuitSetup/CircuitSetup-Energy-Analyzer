@@ -188,6 +188,11 @@ def test_digest_direct_items_require_two_complete_eligible_weeks() -> None:
     )
     assert unresolved["status"] == "unresolved"
     assert unresolved["comparable_energy"] is False
+    coordinator.paused_circuits = {"dryer"}
+    assert digest_items_for_coordinator(
+        coordinator, now=now, time_zone=ZoneInfo("UTC")
+    ) == []
+    coordinator.paused_circuits.clear()
     digest = build_weekly_digest(
         [unresolved],
         now=now,

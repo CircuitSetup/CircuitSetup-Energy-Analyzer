@@ -76,8 +76,8 @@ from .panel_contracts import (
     PANEL_URL_PATH,
 )
 from .processors.nilm_sample import (
+    _nilm_collection_boundary,
     ensure_nilm_tracked_collection,
-    nilm_tracked_collection_revision,
 )
 from .profiles import nilm_detection_enabled, nilm_source_kind
 from .sensor_associations import compatible
@@ -482,15 +482,14 @@ def _nilm_workspace_read_identity(
     selected_circuit_id = config.circuit_id
     store = getattr(coordinator, "store_data", None)
 
-    def marker(value: Any) -> tuple[int, int, int | None]:
+    def marker(value: Any) -> tuple[int, tuple[int, int, int, int]]:
         if isinstance(value, Mapping):
             selected = value.get(selected_circuit_id)
         else:
             selected = None
         return (
             id(value),
-            id(selected),
-            nilm_tracked_collection_revision(selected),
+            _nilm_collection_boundary(selected),
         )
 
     assignments = getattr(store, "nilm_appliance_assignments_by_circuit", None)
@@ -502,8 +501,7 @@ def _nilm_workspace_read_identity(
     assignment_markers = tuple(
         (
             configured_id,
-            id(rows),
-            nilm_tracked_collection_revision(rows),
+            _nilm_collection_boundary(rows),
         )
         for configured_id in configured_ids
         for rows in (
@@ -566,8 +564,7 @@ def _nilm_workspace_read_identity(
         assignment_markers,
         (
             id(selected_inventory),
-            id(unknown_loads),
-            nilm_tracked_collection_revision(unknown_loads),
+            _nilm_collection_boundary(unknown_loads),
         ),
         reference_state_markers,
     )
@@ -579,14 +576,14 @@ async def _async_nilm_workspace_read(
     builder: Any,
     kwargs: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Retry executor reads until their event-loop source identity is current."""
+    """Prefer a current read and return a consistent snapshot under live churn."""
 
     live_coordinators = tuple(coordinators)
     identity_kwargs = {
         "circuit_id": kwargs.get("circuit_id"),
         "entry_id": kwargs.get("entry_id"),
     }
-    while True:
+    for attempt in range(3):
         await _nilm_workspace_prepare_revision_sources(
             live_coordinators, **identity_kwargs
         )
@@ -596,14 +593,14 @@ async def _async_nilm_workspace_read(
         snapshot = _nilm_workspace_read_snapshot(
             live_coordinators, **identity_kwargs
         )
-        if identity != _nilm_workspace_read_identity(
+        if attempt < 2 and identity != _nilm_workspace_read_identity(
             live_coordinators, **identity_kwargs
         ):
             continue
         payload = await hass.async_add_executor_job(
             partial(builder, snapshot, **kwargs)
         )
-        if identity == _nilm_workspace_read_identity(
+        if attempt == 2 or identity == _nilm_workspace_read_identity(
             live_coordinators, **identity_kwargs
         ):
             return payload
@@ -4425,23 +4422,6 @@ def _nilm_workspace_history_window(
         return requested_hours, end_at - timedelta(hours=requested_hours), end_at, False
 
     return requested_hours, start_at, end_at, True
-
-
-def _nilm_workspace_history_entities(
-    config: CircuitConfig,
-    _known_load_overlays: list[dict[str, Any]],
-    _solar_overlays: list[dict[str, Any]],
-    helper_configs: Iterable[CircuitConfig] = (),
-) -> list[str]:
-    return [
-        item["entity_id"]
-        for item in _nilm_workspace_history_series(
-            config,
-            _known_load_overlays,
-            _solar_overlays,
-            helper_configs,
-        )
-    ]
 
 
 def _nilm_workspace_history_series(

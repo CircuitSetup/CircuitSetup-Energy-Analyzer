@@ -18,7 +18,7 @@ from .entity import (
     supports_daily_circuit_controls,
 )
 from .entity_catalog import compact_descriptions_for_setup
-from .tariff import global_cost_settings
+from .tariff import configured_tou_weekdays, global_cost_settings
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,8 +176,9 @@ class GlobalTimeOfUseWeekdaySwitch(SwitchEntity):
     @property
     def is_on(self) -> bool:
         """Return whether this weekday uses the Time-of-Use rate."""
-        weekdays = str(global_cost_settings(self.coordinator).get("tou_weekdays") or "")
-        return str(self._weekday) in {value.strip() for value in weekdays.split(",")}
+        return self._weekday in configured_tou_weekdays(
+            global_cost_settings(self.coordinator)
+        )
 
     @property
     def device_info(self) -> dict[str, Any]:

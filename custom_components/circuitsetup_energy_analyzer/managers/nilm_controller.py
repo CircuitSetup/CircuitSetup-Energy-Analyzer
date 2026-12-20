@@ -2881,10 +2881,11 @@ class NilmController:
                 "No non-ambiguous NILM sessions are available for history "
                 "validation."
             )
-        result = match_nilm_validation_intervals(
-            sessions,
-            intervals,
-            circuit_id=circuit_id,
+        result = await coordinator.pipeline.async_run(
+            partial(match_nilm_validation_intervals, circuit_id=circuit_id),
+            [dict(session) for session in sessions],
+            [dict(interval) for interval in intervals],
+            operation="nilm_history_validation",
         )
         matched_session_ids = [match.session_id for match in result.matches]
         conflicting_session_ids = list(result.false_positive_session_ids)

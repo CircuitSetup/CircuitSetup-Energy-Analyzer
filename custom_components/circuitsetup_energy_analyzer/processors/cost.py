@@ -22,10 +22,11 @@ from ..cost import (
     CostSettings,
     _float_or_none,
     _positive_float_or_none,
+    active_rate,
     record_cost_sample,
 )
 from ..local_time import as_ha_local, local_date
-from ..models import CircuitConfig
+from ..models import CircuitConfig, SensorRole
 from ..normalize import NormalizedCircuitSample
 from .base import FeatureResult, ProcessingContext, StateUpdate
 
@@ -66,6 +67,28 @@ class CostProcessor:
                 default_rate_per_kwh=utility_rate,
                 tou_rate_per_kwh=None,
             )
+        source_times = dict(getattr(sample, "source_updated_at_by_role", ()))
+        energy_times = getattr(sample, "energy_source_timestamps", ())
+        energy_timestamp = max(
+            energy_times, default=source_times.get(SensorRole.ENERGY)
+        )
+        energy_earliest_timestamp = min(energy_times, default=None)
+        usage_history = context.store_data.energy_usage_by_circuit.get(circuit_id, {})
+        if (
+            usage_history.get("energy_source") == "derived_from_power"
+            and energy_timestamp is None
+        ):
+            # The tariff can change while the power source is unavailable.
+            # Leave the cumulative counter and its accounting interval alone.
+            rate, _, _ = active_rate(context.now, settings, context.time_zone)
+            return FeatureResult(
+                state_updates=[
+                    StateUpdate(
+                        ("cost_current_rate_by_circuit", circuit_id),
+                        round(rate or 0.0, 4),
+                    )
+                ]
+            )
         history = context.store_data.cost_by_circuit.setdefault(circuit_id, {})
         result = record_cost_sample(
             history,
@@ -74,6 +97,8 @@ class CostProcessor:
             energy_kwh=sample.energy,
             settings=settings,
             time_zone=context.time_zone,
+            energy_timestamp=energy_timestamp,
+            energy_earliest_timestamp=energy_earliest_timestamp,
         )
         if result is None:
             return FeatureResult()
@@ -204,7 +229,10 @@ def _average_completed_cost(history: Mapping[str, Any]) -> float | None:
 def _estimate_rate(settings: CostSettings, utility_rate: float | None) -> float | None:
     if utility_rate is not None and utility_rate > 0.0:
         return float(utility_rate)
-    if _positive_float_or_none(settings.tou_rate_per_kwh) is not None:
+    if (
+        settings.tou_weekdays != ()
+        and _positive_float_or_none(settings.tou_rate_per_kwh) is not None
+    ):
         return None
     return _positive_float_or_none(settings.default_rate_per_kwh)
 
@@ -214,6 +242,7 @@ def cost_evidence_payload(
     contextual_comparison: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the analyzer state payload for cost tracking."""
+    cycle_complete = result.cycle_cost_status == "actual"
     payload = {
         "cycle_start": result.cycle_start,
         "cycle_end": result.cycle_end,
@@ -224,9 +253,9 @@ def cost_evidence_payload(
         "delta_cost": result.delta_cost,
         "cost_today": result.cost_today,
         "cost_today_status": result.cost_today_status,
-        "cycle_cost": result.cycle_cost,
+        "cycle_cost": result.cycle_cost if cycle_complete else None,
         "cycle_cost_status": result.cycle_cost_status,
-        "projected_cycle_cost": result.projected_cycle_cost,
+        "projected_cycle_cost": result.projected_cycle_cost if cycle_complete else None,
         "elapsed_days": result.elapsed_days,
         "cycle_days": result.cycle_days,
         "status": result.status,

@@ -8,6 +8,18 @@ from zoneinfo import ZoneInfo
 TimeZone = str | tzinfo | None
 
 
+def mapping_datetime(value: object) -> datetime | None:
+    """Parse a stored timestamp without changing its timezone."""
+    if isinstance(value, datetime):
+        return value
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
 def as_utc(dt: datetime) -> datetime:
     """Return a timezone-aware datetime normalized to UTC."""
     if dt.tzinfo is None:

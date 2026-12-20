@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -78,6 +78,20 @@ class _MatchingPlan:
     total_score: float = 0.0
     total_iou: float = 0.0
     total_boundary_error: float = 0.0
+    rank: tuple[float, int, float, float] = field(init=False)
+
+    def __post_init__(self) -> None:
+        # Each plan is reused across many cells. Compare identifiers only on ties.
+        object.__setattr__(
+            self,
+            "rank",
+            (
+                -round(self.total_score, 9),
+                -len(self.matches),
+                -round(self.total_iou, 9),
+                round(self.total_boundary_error, 9),
+            ),
+        )
 
     def with_match(self, match: NilmTemporalMatch) -> _MatchingPlan:
         return _MatchingPlan(
@@ -89,17 +103,6 @@ class _MatchingPlan:
                 + match.start_error_seconds
                 + match.end_error_seconds
             ),
-        )
-
-    @property
-    def rank(self) -> tuple[float, int, float, float, tuple[tuple[str, str], ...]]:
-        """Return the lexicographically comparable inverse preference tuple."""
-        return (
-            -round(self.total_score, 9),
-            -len(self.matches),
-            -round(self.total_iou, 9),
-            round(self.total_boundary_error, 9),
-            tuple((match.session_id, match.interval_id) for match in self.matches),
         )
 
 
@@ -282,29 +285,38 @@ def _maximum_score_non_crossing_matches(
 ) -> _MatchingPlan:
     rows = len(sessions)
     columns = len(intervals)
-    states = [
-        [_MatchingPlan() for _ in range(columns + 1)] for _ in range(rows + 1)
-    ]
+    empty = _MatchingPlan()
+    next_row = [empty] * (columns + 1)
     for session_index in range(rows - 1, -1, -1):
+        current_row = [empty] * (columns + 1)
         for interval_index in range(columns - 1, -1, -1):
-            candidates = [
-                states[session_index + 1][interval_index],
-                states[session_index][interval_index + 1],
-            ]
+            best = next_row[interval_index]
+            right = current_row[interval_index + 1]
+            if right is not best and _prefer_plan(right, best):
+                best = right
             match = _temporal_match(
                 sessions[session_index],
                 intervals[interval_index],
                 policy=policy,
             )
             if match is not None:
-                candidates.append(
-                    states[session_index + 1][interval_index + 1].with_match(match)
-                )
-            states[session_index][interval_index] = min(
-                candidates,
-                key=lambda candidate: candidate.rank,
-            )
-    return states[0][0]
+                selected = next_row[interval_index + 1].with_match(match)
+                if _prefer_plan(selected, best):
+                    best = selected
+            current_row[interval_index] = best
+        next_row = current_row
+    return next_row[0]
+
+
+def _prefer_plan(candidate: _MatchingPlan, incumbent: _MatchingPlan) -> bool:
+    if candidate.rank != incumbent.rank:
+        return candidate.rank < incumbent.rank
+    for left, right in zip(candidate.matches, incumbent.matches, strict=True):
+        left_ids = (left.session_id, left.interval_id)
+        right_ids = (right.session_id, right.interval_id)
+        if left_ids != right_ids:
+            return left_ids < right_ids
+    return False
 
 
 def _temporal_match(

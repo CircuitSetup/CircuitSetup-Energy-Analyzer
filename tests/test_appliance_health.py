@@ -46,10 +46,8 @@ def _sessions(
 ) -> tuple[ApplianceHealthSession, ...]:
     return tuple(
         ApplianceHealthSession(
-            started_at=f"2026-07-{day:02d}T10:00:00+00:00",
             stopped_at=f"2026-07-{day:02d}T10:12:00+00:00",
             duration_seconds=duration_seconds,
-            gap_after_seconds=3600.0,
         )
         for day in range(start_day, start_day + count)
     )
@@ -508,7 +506,7 @@ def test_health_session_builder_reuses_merge_gap_and_excludes_maintenance() -> N
 
     assert len(result) == 1
     assert result[0].duration_seconds == 600.0
-    assert result[0].gap_after_seconds is None
+    assert result[0].stopped_at == "2026-07-01T10:11:00+00:00"
 
 
 def test_health_builders_fall_back_to_utc_for_unknown_time_zone() -> None:
@@ -550,12 +548,10 @@ def test_health_evaluation_stays_bounded_at_standard_retention() -> None:
     first_session = datetime(2026, 6, 1, tzinfo=UTC)
     sessions = tuple(
         ApplianceHealthSession(
-            started_at=(first_session + timedelta(minutes=index * 15)).isoformat(),
             stopped_at=(
                 first_session + timedelta(minutes=index * 15 + 12)
             ).isoformat(),
             duration_seconds=720.0 if index < 1997 else 120.0,
-            gap_after_seconds=180.0,
         )
         for index in range(2000)
     )
