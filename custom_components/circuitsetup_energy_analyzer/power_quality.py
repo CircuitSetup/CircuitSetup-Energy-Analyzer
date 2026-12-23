@@ -15,6 +15,7 @@ from .models import (
 )
 
 DEFAULT_LOAD_FLOOR_W = 80.0
+MAX_QUALITY_AGE_SECONDS = 60
 MIN_RELATIONSHIP_SCORE = 1.5
 
 UNITLESS_FEATURE_SPREAD_FLOORS = {
@@ -245,13 +246,12 @@ def select_power_quality_evidence(
         by_feature.get("power_factor"),
     )
 
-    if (
-        config.appliance_profile in RESISTIVE_PROFILES
-        and len(material_family_scores) >= 2
-    ):
-        resistive_score = _strongest(
-            by_feature.get("reactive_to_real_ratio"),
-            pf_score,
+    if config.appliance_profile in RESISTIVE_PROFILES:
+        # Keep the signed driver stable if corroborating sensors drop in or out.
+        resistive_score = (
+            raw_var
+            if strong_var
+            else _strongest(by_feature.get("reactive_to_real_ratio"), pf_score)
         )
         if not _score_high(resistive_score, min_relationship_score) and stable_real:
             resistive_score = by_feature.get("reactive_power")

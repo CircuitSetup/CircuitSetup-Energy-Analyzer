@@ -118,6 +118,7 @@ class Meter:
             learning_mature=lambda *_: True,
         )
         self.at = NOW
+        self.energy_evidence = {}
 
     def read(
         self, watts, var, *, va=None, state="off", seconds=10, skew=0, direction="load"
@@ -151,6 +152,7 @@ class Meter:
         context = SimpleNamespace(
             now=self.at,
             state=SimpleNamespace(
+                energy_usage_evidence_by_circuit=self.energy_evidence,
                 operating_state_snapshot_by_circuit={
                     "fridge": {"state": state, "stable_state": state}
                 }
@@ -271,6 +273,55 @@ def test_unsteady_watts_do_not_learn_or_confirm_an_alert():
     meter.learn(100, -1, state="running")
     for watts in (104, 100, 104, 100):
         assert not meter.read(watts, -100, state="running").alerts
+
+
+def test_shift_during_energy_learning_notifies_once_when_ready():
+    meter = Meter()
+    meter.learn(4, -1)
+    meter.energy_evidence["fridge"] = {"status": "learning"}
+    for _ in range(3):
+        assert not meter.read(4, -100).notifications
+    meter.energy_evidence["fridge"]["learning_complete"] = True
+    assert len(meter.read(4, -100).notifications) == 1
+    assert not meter.read(4, -100).notifications
+
+
+def test_overlap_uses_a_clearly_closer_learned_plateau():
+    meter = Meter()
+    meter.learn(100, 0, state="running")
+    meter.read(106, 100, state="running")
+    for _ in range(14):
+        meter.read(102, 100, state="running")
+    meter.read(96, 0, state="running")
+    for _ in range(4):
+        result = meter.read(102, 100, state="running")
+        assert not result.alerts and not result.preserved_alerts
+        assert result.clear_power_quality_state is None
+
+
+def test_maintenance_between_observations_interrupts_confirmation():
+    meter = Meter()
+    meter.learn(4, -1)
+    meter.read(4, -100)
+    meter.read(4, -100)
+    meter.store.maintenance_by_circuit["fridge"] = {
+        "active": False,
+        "ended_at": (meter.at + timedelta(seconds=5)).isoformat(),
+    }
+    for index in range(3):
+        assert bool(meter.read(4, -100).alerts) == (index == 2)
+
+
+def test_resistive_var_episode_survives_loss_of_corroboration():
+    meter = Meter()
+    meter.config = config(ApplianceProfile.WATER_HEATER, CircuitMode.DUAL_PHASE)
+    meter.learn(500, 5, va=500, state="running")
+    for va in (610, 610, None):
+        result = meter.read(500, -300, va=va, state="running")
+    [alert] = result.alerts
+    assert alert.feature == "resistive_load_became_reactive"
+    assert alert.value_metric == "reactive_power"
+    assert alert.observed_value == -300
 
 
 def test_first_wattage_can_move_outside_the_learned_range():
@@ -768,7 +819,7 @@ def test_select_evidence_flags_resistive_load_that_became_reactive() -> None:
 
     assert evidence is not None
     assert evidence.feature == "resistive_load_became_reactive"
-    assert evidence.metric == "reactive_to_real_ratio"
+    assert evidence.metric == "reactive_power"
     assert "resistive" in evidence.message
 
 

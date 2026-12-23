@@ -12,6 +12,7 @@ from typing import Any
 
 from ..alerting import Observation
 from ..baseline import build_baseline
+from ..local_time import mapping_datetime
 from ..models import (
     AlertEvidence,
     ApplianceProfile,
@@ -23,6 +24,7 @@ from ..models import (
 from ..normalize import NormalizedCircuitSample
 from ..operating_detection import resolve_operating_detection
 from ..power_quality import (
+    MAX_QUALITY_AGE_SECONDS,
     PowerQualityEvidence,
     comparable_watts,
     extract_power_quality_features,
@@ -31,6 +33,7 @@ from ..power_quality import (
     select_power_quality_evidence,
 )
 from ..profiles import supports_power_quality_analysis
+from ..state import circuit_is_learning
 from .base import AlertPolicy, FeatureResult, ProcessingContext, StateUpdate
 
 type PowerQualityAlertPolicyProvider = Callable[[str], AlertPolicy]
@@ -58,12 +61,10 @@ class _CircuitHistory:
         self.episode = None
         self.active = None
 
-    def match(self, mode: str, watts: float) -> str:
+    def match(
+        self, mode: str, watts: float, stored: Mapping[str, BaselineStats]
+    ) -> str:
         prefix = f"{self.prefix}{mode}:"
-        if self.current.startswith(prefix) and comparable_watts(
-            watts, self.centers[self.current]
-        ):
-            return self.current
         nearest = min(
             (
                 key
@@ -74,6 +75,18 @@ class _CircuitHistory:
             default=None,
         )
         if nearest is not None:
+            # Keep hysteresis near a boundary, but recognize a known plateau.
+            if (
+                self.current.startswith(prefix)
+                and comparable_watts(watts, self.centers[self.current])
+                and (
+                    self.current + "real_power" not in stored
+                    or nearest + "real_power" not in stored
+                    or 2 * abs(watts - self.centers[nearest])
+                    >= abs(watts - self.centers[self.current])
+                )
+            ):
+                return self.current
             return nearest
         # A range's first wattage can fall outside its final median tolerance.
         key = f"{prefix}{watts}:"
@@ -287,6 +300,11 @@ class PowerQualityProcessor:
         snapshot = context.state.operating_state_snapshot_by_circuit.get(circuit_id, {})
         state = snapshot.get("state")
         maintenance = context.store_data.maintenance_by_circuit.get(circuit_id, {})
+        if not isinstance(maintenance, Mapping):
+            maintenance = {}
+        ended = mapping_datetime(maintenance.get("ended_at"))
+        if ended is not None and ended.tzinfo is None:
+            ended = None
         stamp = dict(getattr(sample, "source_updated_at_by_role", ())).get(
             SensorRole.REAL_POWER
         )
@@ -294,10 +312,11 @@ class PowerQualityProcessor:
             not valid_power
             or state not in ("off", "running")
             or state != snapshot.get("stable_state")
-            or (isinstance(maintenance, Mapping) and maintenance.get("active") is True)
+            or maintenance.get("active") is True
             or stamp is None
             or stamp.tzinfo is None
-            or not 0 <= (context.now - stamp).total_seconds() <= 60
+            or (ended is not None and stamp <= ended)
+            or not 0 <= (context.now - stamp).total_seconds() <= MAX_QUALITY_AGE_SECONDS
         ):
             history.interrupt(policy)
             history.current = ""
@@ -315,7 +334,9 @@ class PowerQualityProcessor:
             profile = resolve_operating_detection(
                 circuit_config, overrides=settings.get(circuit_id)
             ).profile
-            if gap > profile.max_sample_gap_seconds:
+            if gap > profile.max_sample_gap_seconds or (
+                ended is not None and history.last_at <= ended
+            ):
                 history.interrupt(policy)
                 history.current = ""
                 history.recent_watts.clear()
@@ -329,7 +350,7 @@ class PowerQualityProcessor:
         mode = (
             f"{state}:{sample.power_flow_direction or circuit_config.power_flow.value}"
         )
-        key = history.match(mode, watts)
+        key = history.match(mode, watts, stored)
         if history.current != key:
             history.interrupt(policy)
             if not history.current.startswith(f"{history.prefix}{mode}:"):
@@ -414,7 +435,9 @@ class PowerQualityProcessor:
                 features=details,
             )
         )
-        if alert is not None:
+        if alert is not None and not circuit_is_learning(
+            context.state, circuit_id, default=False
+        ):
             if history.active is not None:
                 result.preserved_alerts.append(alert)
             else:

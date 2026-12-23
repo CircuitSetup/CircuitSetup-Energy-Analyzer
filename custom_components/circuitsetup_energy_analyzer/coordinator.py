@@ -968,6 +968,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
         await self.notification_controller.async_dispatch_due(now)
         await self.notification_controller.async_refresh_weekly_digest(now)
         await self.watch.async_flush(now)
+        self.source_updates.schedule_quality_expiry()
         self.source_updates.schedule_power_expiry()
         self.async_set_updated_data(self.state)
         await self._async_save_store(now, force=False)
