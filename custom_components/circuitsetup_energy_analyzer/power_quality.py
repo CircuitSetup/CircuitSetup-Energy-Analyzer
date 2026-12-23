@@ -386,7 +386,11 @@ def _evidence(
     )
 
 def _real_power_is_stable(score: PowerQualityFeatureScore | None) -> bool:
-    if score is None:
+    if (
+        score is None
+        or abs(score.observed_value) < DEFAULT_LOAD_FLOOR_W
+        or abs(score.baseline_value) < DEFAULT_LOAD_FLOOR_W
+    ):
         return False
     return (
         score.score <= STABLE_REAL_POWER_SCORE

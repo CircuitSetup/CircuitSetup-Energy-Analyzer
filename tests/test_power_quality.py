@@ -252,6 +252,36 @@ def test_select_evidence_finds_reactive_shift_under_stable_real_power() -> None:
     assert evidence.features["relationship_rms"] > 2.0
 
 
+@pytest.mark.parametrize(
+    ("watts", "baseline_w", "apparent_va", "baseline_va", "expected"),
+    [
+        (4.069, 4.0, 10.031, 52.0, None),
+        (79.9, 80.0, 81.0, 100.0, None),
+        (80.0, 79.9, 81.0, 100.0, None),
+        (80.0, 80.0, 81.0, 100.0, "reactive_shift_under_stable_real_power"),
+    ],
+)
+def test_raw_var_and_va_shift_requires_comparable_loaded_readings(
+    watts, baseline_w, apparent_va, baseline_va, expected
+) -> None:
+    scores = score_power_quality_features(
+        extract_power_quality_features(
+            sample(real_power=watts, reactive_power=-1.183, apparent_power=apparent_va)
+        ),
+        {
+            "real_power": baseline("real_power", baseline_w),
+            "reactive_power": baseline("reactive_power", -51.185),
+            "apparent_power": baseline("apparent_power", baseline_va),
+        },
+    )
+
+    evidence = select_power_quality_evidence(
+        config(ApplianceProfile.EV_CHARGER, CircuitMode.DUAL_PHASE), scores
+    )
+
+    assert (evidence.feature if evidence else None) == expected
+
+
 def test_select_evidence_requires_multiple_relationship_contributors() -> None:
     scores = score_power_quality_features(
         extract_power_quality_features(
