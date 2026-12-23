@@ -30,7 +30,11 @@ def build_baseline(feature: str, values: list[float]) -> BaselineStats:
     )
 
 
+def deviation_spread(baseline: BaselineStats) -> float:
+    """Return the robust scale used for absolute deviations."""
+    return max(baseline.mad * 1.4826, abs(baseline.median) * 0.05, 1.0)
+
+
 def score_deviation(observed: float, baseline: BaselineStats) -> float:
     """Return robust absolute deviation score from baseline."""
-    spread = max(baseline.mad * 1.4826, abs(baseline.median) * 0.05, 1.0)
-    return abs(observed - baseline.median) / spread
+    return abs(observed - baseline.median) / deviation_spread(baseline)

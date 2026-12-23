@@ -25,6 +25,7 @@ from .models import (
 from .notifications import (
     ALERT_VALUE_METADATA,
     notification_id_for_alert,
+    power_quality_comparison,
 )
 from .notifications import (
     format_alert_value as _format_alert_value,
@@ -228,6 +229,8 @@ def alert_evidence_detail(
         "graph_window_start": graph_window_start.isoformat(),
         "graph_window_end": graph_window_end.isoformat(),
     }
+    if comparison := power_quality_comparison(alert):
+        detail["what_happened"] += " " + comparison
     if feature_needs_electrical_safety_notice(feature):
         detail["safety_notice"] = translation_text("safety", "electrical_notice")
     if alert.feedback_status is not None:
@@ -436,7 +439,7 @@ def learning_progress(
             1 for event in circuit_events if event.event_type is EventType.START
         ),
         "baseline_confidence": min(confidences) if confidences else 0.0,
-        "learned_feature_count": len(circuit_baselines),
+        "learned_feature_count": len({b.feature for b in circuit_baselines}),
         "learning": learning,
         "alert_ready": not learning and suppression_reason is None,
         "suppression_reason": suppression_reason,
@@ -528,11 +531,15 @@ def _pending_samples_for_circuit(
     baseline_buffer_counts: Mapping[str, int],
 ) -> dict[str, int]:
     prefix = f"{circuit_id}:"
-    return {
-        str(key)[len(prefix) :]: int(value)
-        for key, value in baseline_buffer_counts.items()
-        if str(key).startswith(prefix)
-    }
+    pending: dict[str, int] = {}
+    for key, value in baseline_buffer_counts.items():
+        if not key.startswith(prefix):
+            continue
+        feature = key[len(prefix):]
+        if feature.startswith("pq1:"):
+            feature = feature.rsplit(":", 1)[-1]
+        pending[feature] = max(pending.get(feature, 0), int(value))
+    return pending
 
 
 def _baseline_age_days(events: Sequence[CircuitEvent], now: datetime) -> float:

@@ -1011,6 +1011,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             now,
         )
         self._detectors.pop(circuit_id, None)
+        self._power_quality_processor.reset(circuit_id)
         for stream_id, marker in active_hvac_markers.items():
             self.store_data.hvac_response_history_by_stream.setdefault(
                 stream_id,
@@ -1101,6 +1102,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             self.store_persistence.clear_direct_appliance_state_for_circuit(
                 circuit_id, self._baseline_values
             )
+            self._power_quality_processor.reset(circuit_id)
             self.state_reducer.clear_direct_appliance_state(self.state, circuit_id)
             now = self.current_time()
             self.state_reducer.refresh_recent_activity_state(
