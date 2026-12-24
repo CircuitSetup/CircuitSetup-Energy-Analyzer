@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from math import isfinite, sqrt
 from types import MappingProxyType
 
-from .baseline import score_deviation
+from .baseline import deviation_spread
 from .models import (
     ApplianceProfile,
     BaselineStats,
@@ -15,9 +15,8 @@ from .models import (
 )
 
 DEFAULT_LOAD_FLOOR_W = 80.0
+MAX_QUALITY_AGE_SECONDS = 60
 MIN_RELATIONSHIP_SCORE = 1.5
-STABLE_REAL_POWER_SCORE = 1.2
-STABLE_REAL_POWER_RATIO = 0.10
 
 UNITLESS_FEATURE_SPREAD_FLOORS = {
     "power_factor": 0.01,
@@ -73,6 +72,7 @@ class PowerQualityFeatureScore:
     score: float
     baseline_confidence: float
     change_ratio: float
+    spread: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,12 +149,19 @@ def score_power_quality_features(
         baseline = baselines.get(feature)
         if baseline is None or baseline.confidence < min_confidence:
             continue
+        floor = UNITLESS_FEATURE_SPREAD_FLOORS.get(feature)
+        spread = (
+            max(baseline.mad * 1.4826, floor)
+            if floor is not None
+            else deviation_spread(baseline)
+        )
         scores.append(
             PowerQualityFeatureScore(
                 feature=feature,
                 observed_value=observed,
                 baseline_value=baseline.median,
-                score=_score_feature_deviation(feature, observed, baseline),
+                score=abs(observed - baseline.median) / spread,
+                spread=spread,
                 baseline_confidence=baseline.confidence,
                 change_ratio=_change_ratio(observed, baseline.median),
             )
@@ -195,29 +202,39 @@ def select_power_quality_evidence(
 
     by_feature = {score.feature: score for score in scores}
     real_score = by_feature.get("real_power")
-    if _relationship_contributor_count(scores, min_relationship_score) < 2:
-        return None
-
+    stable_real = real_score is not None and comparable_watts(
+        real_score.observed_value, real_score.baseline_value
+    )
     material_family_scores = _material_relationship_family_scores(
         scores,
         min_relationship_score,
     )
     rms_score = relationship_rms_score(scores)
-    if rms_score < min_relationship_score:
-        return None
-
-    stable_real = _real_power_is_stable(real_score)
     evidence_features = {
         score.feature: score.score
         for score in scores
         if score.feature != "apparent_power_residual"
     }
     evidence_features["relationship_rms"] = rms_score
+    raw_var = by_feature.get("reactive_power")
+    strong_var = False
+    if stable_real and raw_var is not None:
+        threshold = max(25.0, abs(real_score.baseline_value) * 0.01, 4 * raw_var.spread)
+        evidence_features["var_threshold"] = threshold
+        strong_var = abs(raw_var.observed_value - raw_var.baseline_value) > threshold
+    if not strong_var and (
+        len(material_family_scores) < 2 or rms_score < min_relationship_score
+    ):
+        return None
 
-    reactive_score = _relationship_driver_score(
-        stable_real,
-        by_feature.get("reactive_to_real_ratio"),
-        by_feature.get("reactive_power"),
+    reactive_score = (
+        raw_var
+        if strong_var
+        else _relationship_driver_score(
+            stable_real,
+            by_feature.get("reactive_to_real_ratio"),
+            by_feature.get("reactive_power"),
+        )
     )
     apparent_score = _relationship_driver_score(
         stable_real,
@@ -230,9 +247,11 @@ def select_power_quality_evidence(
     )
 
     if config.appliance_profile in RESISTIVE_PROFILES:
-        resistive_score = _strongest(
-            by_feature.get("reactive_to_real_ratio"),
-            pf_score,
+        # Keep the signed driver stable if corroborating sensors drop in or out.
+        resistive_score = (
+            raw_var
+            if strong_var
+            else _strongest(by_feature.get("reactive_to_real_ratio"), pf_score)
         )
         if not _score_high(resistive_score, min_relationship_score) and stable_real:
             resistive_score = by_feature.get("reactive_power")
@@ -385,20 +404,10 @@ def _evidence(
         features=features,
     )
 
-def _real_power_is_stable(score: PowerQualityFeatureScore | None) -> bool:
-    if score is None:
-        return False
-    return (
-        score.score <= STABLE_REAL_POWER_SCORE
-        or abs(score.change_ratio) <= STABLE_REAL_POWER_RATIO
-    )
 
-
-def _relationship_contributor_count(
-    scores: Sequence[PowerQualityFeatureScore],
-    threshold: float,
-) -> int:
-    return len(_material_relationship_family_scores(scores, threshold))
+def comparable_watts(observed: float, reference: float) -> bool:
+    """Match on real power alone so an anomaly cannot select its own reference."""
+    return abs(observed - reference) <= max(2.0, abs(reference) * 0.05)
 
 
 def _material_relationship_family_scores(
@@ -458,18 +467,6 @@ def _change_ratio(observed: float, baseline: float) -> float:
     if baseline == 0.0:
         return 0.0
     return (observed - baseline) / baseline
-
-
-def _score_feature_deviation(
-    feature: str,
-    observed: float,
-    baseline: BaselineStats,
-) -> float:
-    spread_floor = UNITLESS_FEATURE_SPREAD_FLOORS.get(feature)
-    if spread_floor is None:
-        return score_deviation(observed, baseline)
-    spread = max(baseline.mad * 1.4826, spread_floor)
-    return abs(observed - baseline.median) / spread
 
 
 def _number_or_none(value: float | None) -> float | None:

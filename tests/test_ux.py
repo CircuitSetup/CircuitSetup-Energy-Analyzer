@@ -554,11 +554,15 @@ def test_learning_progress_counts_age_cycles_and_baseline_confidence() -> None:
         ),
     }
 
+    baselines["fridge:pq1:abc:off:load:4:real_power"] = baselines["fridge:real_power"]
     progress = learning_progress(
         config,
         events=events,
         baselines=baselines,
-        baseline_buffer_counts={"fridge:reactive_power": 4},
+        baseline_buffer_counts={
+            "fridge:pq1:abc:off:load:4:reactive_power": 4,
+            "fridge:pq1:abc:off:load:13:reactive_power": 2,
+        },
         now=now,
         learning=True,
         suppression_reason="waiting_for_optional_metrics",

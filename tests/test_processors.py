@@ -17005,87 +17005,11 @@ def test_power_quality_processor_updates_generation_state_and_returns_alert() ->
     )
 
     now = datetime(2026, 6, 11, 12, 0, tzinfo=UTC)
-    store_data = FeatureStoreData(
-        baselines={
-            "fridge:real_power": BaselineStats(
-                feature="real_power",
-                sample_count=20,
-                median=120.0,
-                mad=5.0,
-                p10=110.0,
-                p90=130.0,
-                confidence=1.0,
-            ),
-            "fridge:reactive_power": BaselineStats(
-                feature="reactive_power",
-                sample_count=20,
-                median=20.0,
-                mad=2.0,
-                p10=16.0,
-                p90=24.0,
-                confidence=1.0,
-            ),
-            "fridge:apparent_power": BaselineStats(
-                feature="apparent_power",
-                sample_count=20,
-                median=122.0,
-                mad=5.0,
-                p10=112.0,
-                p90=132.0,
-                confidence=1.0,
-            ),
-            "fridge:power_factor": BaselineStats(
-                feature="power_factor",
-                sample_count=20,
-                median=0.98,
-                mad=0.02,
-                p10=0.94,
-                p90=1.0,
-                confidence=1.0,
-            ),
-            "fridge:reactive_to_real_ratio": BaselineStats(
-                feature="reactive_to_real_ratio",
-                sample_count=20,
-                median=0.16,
-                mad=0.02,
-                p10=0.12,
-                p90=0.2,
-                confidence=1.0,
-            ),
-            "fridge:apparent_to_real_ratio": BaselineStats(
-                feature="apparent_to_real_ratio",
-                sample_count=20,
-                median=1.02,
-                mad=0.02,
-                p10=0.98,
-                p90=1.06,
-                confidence=1.0,
-            ),
-            "fridge:power_factor_deficit": BaselineStats(
-                feature="power_factor_deficit",
-                sample_count=20,
-                median=0.02,
-                mad=0.01,
-                p10=0.0,
-                p90=0.04,
-                confidence=1.0,
-            ),
-            "fridge:apparent_power_residual": BaselineStats(
-                feature="apparent_power_residual",
-                sample_count=20,
-                median=0.03,
-                mad=0.01,
-                p10=0.0,
-                p90=0.06,
-                confidence=1.0,
-            ),
-        }
-    )
     context = ProcessingContext(
         now=now,
         hass=SimpleNamespace(data={DOMAIN: {}}),
         state=AnalyzerState(),
-        store_data=store_data,
+        store_data=FeatureStoreData(),
         options={},
         entry_data={},
         known_load_circuit_ids=frozenset(),
@@ -17098,7 +17022,19 @@ def test_power_quality_processor_updates_generation_state_and_returns_alert() ->
         mode=CircuitMode.SINGLE_PHASE,
         power_flow=PowerFlowMode.GENERATION,
     )
-    sample = CircuitSample(
+    context.state.operating_state_snapshot_by_circuit["fridge"] = {
+        "state": "running",
+        "stable_state": "running",
+    }
+    roles = (
+        SensorRole.REAL_POWER,
+        SensorRole.REACTIVE_POWER,
+        SensorRole.APPARENT_POWER,
+        SensorRole.POWER_FACTOR,
+    )
+    sample = NormalizedCircuitSample(
+        power_flow_direction="export",
+        source_updated_at_by_role=tuple((role, now) for role in roles),
         timestamp=now,
         circuit_id="fridge",
         real_power=120.0,
@@ -17115,6 +17051,18 @@ def test_power_quality_processor_updates_generation_state_and_returns_alert() ->
         alert_policy_for_circuit=lambda _circuit_id: policy,
         learning_mature=lambda _config, _now: True,
     )
+
+    for index in range(15):
+        stamp = now - timedelta(seconds=(15 - index) * 10)
+        normal = replace(
+            sample,
+            timestamp=stamp,
+            source_updated_at_by_role=tuple((role, stamp) for role in roles),
+            reactive_power=20.0,
+            apparent_power=122.0,
+            power_factor=0.98,
+        )
+        processor.process(normal, config, replace(context, now=stamp))
 
     result = processor.process(sample, config, context)
 

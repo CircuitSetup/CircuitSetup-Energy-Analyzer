@@ -15910,17 +15910,19 @@ async def test_runtime_sensitivity_option_changes_alert_thresholds(
 
     now = datetime(2026, 6, 2, 12, 0, tzinfo=UTC)
 
+    holder = {"time": now, "var": 20, "va": 102}
+
     class FakeStates:
         def get(self, entity_id: str):
             value, unit = {
                 "sensor.fridge_power": ("100", "W"),
-                "sensor.fridge_var": ("22.1", "var"),
-                "sensor.fridge_va": ("109", "VA"),
+                "sensor.fridge_var": (str(holder["var"]), "var"),
+                "sensor.fridge_va": (str(holder["va"]), "VA"),
             }[entity_id]
             return SimpleNamespace(
                 state=value,
                 attributes={"unit_of_measurement": unit},
-                last_updated=now,
+                last_updated=holder["time"],
             )
 
     async def alert_count_for_sensitivity(sensitivity: str) -> int:
@@ -15968,71 +15970,24 @@ async def test_runtime_sensitivity_option_changes_alert_thresholds(
                     )
                     for index in range(20)
                 ],
-                baselines={
-                    "fridge:real_power": BaselineStats(
-                        "real_power",
-                        20,
-                        100.0,
-                        5.0,
-                        90.0,
-                        110.0,
-                        1.0,
-                    ),
-                    "fridge:reactive_power": BaselineStats(
-                        "reactive_power",
-                        20,
-                        20.0,
-                        1.0,
-                        18.0,
-                        22.0,
-                        1.0,
-                    ),
-                    "fridge:apparent_power": BaselineStats(
-                        "apparent_power",
-                        20,
-                        102.0,
-                        1.0,
-                        100.0,
-                        104.0,
-                        1.0,
-                    ),
-                    "fridge:reactive_to_real_ratio": BaselineStats(
-                        "reactive_to_real_ratio",
-                        20,
-                        0.2,
-                        0.01,
-                        0.18,
-                        0.22,
-                        1.0,
-                    ),
-                    "fridge:apparent_to_real_ratio": BaselineStats(
-                        "apparent_to_real_ratio",
-                        20,
-                        1.02,
-                        0.01,
-                        1.0,
-                        1.04,
-                        1.0,
-                    ),
-                    "fridge:apparent_power_residual": BaselineStats(
-                        "apparent_power_residual",
-                        20,
-                        0.02,
-                        1.0,
-                        -1.0,
-                        1.0,
-                        1.0,
-                    ),
-                },
                 energy_usage_by_circuit=_completed_energy_learning_history(
                     "fridge", now
                 ),
             ),
-            now_fn=lambda: now,
+            now_fn=lambda: holder["time"],
         )
-        for _ in range(3):
+        for index in range(18):
+            holder.update(
+                time=now + timedelta(seconds=index * 10), var=19 + index % 3, va=102
+            )
             await coordinator.async_process_update()
-        return len(notifications)
+        for _ in range(3):
+            holder.update(time=holder["time"] + timedelta(seconds=10), var=22.1, va=109)
+            await coordinator.async_process_update()
+        return sum(
+            alert.feature == "reactive_shift_under_stable_real_power"
+            for alert in notifications
+        )
 
     assert await alert_count_for_sensitivity("balanced") == 0
     assert await alert_count_for_sensitivity("sensitive") == 1
@@ -16109,7 +16064,7 @@ async def test_runtime_power_quality_waits_while_optional_metrics_learn(
     )
 
     for offset in range(3):
-        holder["time"] = now + timedelta(days=offset)
+        holder["time"] = now + timedelta(seconds=offset * 10)
         daily_events = []
         for day_offset in range(1, 11):
             start = holder["time"] - timedelta(days=day_offset, hours=2)
@@ -16140,8 +16095,13 @@ async def test_runtime_power_quality_waits_while_optional_metrics_learn(
     assert notifications == []
     assert coordinator.state.active_alerts_by_circuit == {}
     assert coordinator.store_data.alerts == []
-    assert coordinator.state.learning_by_circuit["fridge"] is True
-    assert coordinator._baseline_values["fridge:reactive_power"] == [20.0, 20.0, 20.0]
+    assert coordinator.state.learning_by_circuit["fridge"] is False
+    pending = [
+        values
+        for key, values in coordinator._baseline_values.items()
+        if key.startswith("fridge:pq1:") and key.endswith(":reactive_power")
+    ]
+    assert pending == [[20.0, 20.0, 20.0]]
     assert "fridge:reactive_power" not in coordinator.store_data.baselines
 
 
@@ -16310,11 +16270,13 @@ async def test_runtime_reactive_drift_uses_ratio_when_raw_baseline_is_zero() -> 
 
     now = datetime(2026, 6, 2, 12, 0, tzinfo=UTC)
 
+    var = "0"
+
     class FakeStates:
         def get(self, entity_id: str):
             values = {
                 "sensor.fridge_power": "100",
-                "sensor.fridge_var": "20",
+                "sensor.fridge_var": var,
             }
             return SimpleNamespace(
                 state=values[entity_id],
@@ -16351,21 +16313,19 @@ async def test_runtime_reactive_drift_uses_ratio_when_raw_baseline_is_zero() -> 
                 )
                 for index in range(20)
             ],
-            baselines={
-                "fridge:real_power": BaselineStats(
-                    "real_power", 20, 100.0, 5.0, 90.0, 110.0, 1.0
-                ),
-                "fridge:reactive_power": BaselineStats(
-                    "reactive_power", 20, 0.0, 1.0, 0.0, 0.0, 1.0
-                ),
-                "fridge:reactive_to_real_ratio": BaselineStats(
-                    "reactive_to_real_ratio", 20, 0.05, 0.01, 0.04, 0.06, 1.0
-                ),
-            },
         ),
         now_fn=lambda: now,
     )
 
+    for _ in range(16):
+        await coordinator.async_process_update()
+        now += timedelta(seconds=10)
+
+    # Simulate an independently learned ratio with a zero raw VAR median.
+    for key, stats in coordinator.store_data.baselines.items():
+        if stats.feature == "reactive_to_real_ratio":
+            coordinator.store_data.baselines[key] = replace(stats, median=0.05)
+    var = "20"
     await coordinator.async_process_update()
 
     assert coordinator.state.reactive_power_drift_by_circuit["fridge"] > 2.0
@@ -17212,16 +17172,22 @@ async def test_runtime_learns_power_quality_baselines_for_optional_metrics() -> 
         now_fn=lambda: holder["time"],
     )
 
-    for offset in range(15):
+    for offset in range(16):
         holder["time"] = now + timedelta(minutes=offset)
         await coordinator.async_process_update()
 
-    assert "fridge:real_power" in coordinator.store_data.baselines
-    assert "fridge:reactive_power" in coordinator.store_data.baselines
-    assert "fridge:apparent_power" in coordinator.store_data.baselines
-    assert "fridge:power_factor" in coordinator.store_data.baselines
-    assert "fridge:reactive_to_real_ratio" in coordinator.store_data.baselines
-    assert "fridge:apparent_to_real_ratio" in coordinator.store_data.baselines
+    learned = coordinator.store_data.baselines.values()
+    assert {b.feature for b in learned} == {
+        "real_power",
+        "reactive_power",
+        "apparent_power",
+        "power_factor",
+        "reactive_to_real_ratio",
+        "apparent_to_real_ratio",
+        "power_factor_deficit",
+        "apparent_power_residual",
+    }
+    assert all(b.sample_count == 15 for b in learned)
     assert coordinator.state.learning_by_circuit["fridge"] is True
 
 
@@ -17252,6 +17218,15 @@ async def test_runtime_notifies_power_quality_relationship_change_after_maturity
                 "sensor.fridge_va": "560",
                 "sensor.fridge_pf": "0.91",
             }
+            if holder["time"] < now:
+                values.update(
+                    {
+                        "sensor.fridge_power": "500",
+                        "sensor.fridge_var": "80",
+                        "sensor.fridge_va": "506",
+                        "sensor.fridge_pf": "0.98",
+                    }
+                )
             return SimpleNamespace(
                 state=values[entity_id],
                 attributes={
@@ -17292,49 +17267,35 @@ async def test_runtime_notifies_power_quality_relationship_change_after_maturity
                 )
                 for index in range(20)
             ],
-            baselines={
-                "fridge:real_power": BaselineStats(
-                    "real_power", 20, 500.0, 20.0, 470.0, 530.0, 1.0
-                ),
-                "fridge:reactive_power": BaselineStats(
-                    "reactive_power", 20, 80.0, 10.0, 65.0, 95.0, 1.0
-                ),
-                "fridge:apparent_power": BaselineStats(
-                    "apparent_power", 20, 506.0, 12.0, 490.0, 520.0, 1.0
-                ),
-                "fridge:power_factor": BaselineStats(
-                    "power_factor", 20, 0.98, 0.01, 0.96, 0.99, 1.0
-                ),
-                "fridge:reactive_to_real_ratio": BaselineStats(
-                    "reactive_to_real_ratio", 20, 0.16, 0.02, 0.12, 0.20, 1.0
-                ),
-                "fridge:apparent_to_real_ratio": BaselineStats(
-                    "apparent_to_real_ratio", 20, 1.01, 0.01, 1.0, 1.02, 1.0
-                ),
-                "fridge:power_factor_deficit": BaselineStats(
-                    "power_factor_deficit", 20, 0.02, 0.01, 0.01, 0.04, 1.0
-                ),
-                "fridge:apparent_power_residual": BaselineStats(
-                    "apparent_power_residual", 20, 0.0, 1.0, -1.0, 1.0, 1.0
-                ),
-            },
             energy_usage_by_circuit=_completed_energy_learning_history("fridge", now),
         ),
         now_fn=lambda: holder["time"],
     )
 
-    for offset in range(3):
-        holder["time"] = now + timedelta(minutes=offset)
+    for offset in range(-18, 6):
+        holder["time"] = now + timedelta(seconds=10 * offset)
         await coordinator.async_process_update()
 
-    assert notifications
-    alert = notifications[0]
-    assert alert.feature == "reactive_shift_under_stable_real_power"
+    [alert] = [
+        a
+        for a in notifications
+        if a.feature == "reactive_shift_under_stable_real_power"
+    ]
+    assert alert.repeated_count == 3
+    assert alert.features["operating_state"] == "running"
+    assert alert.features["baseline_power_w"] == 500
+    assert alert.features["var_delta"] == 140
     assert "reactive power" in alert.message
     assert "real power stayed" in alert.message
     assert alert.features["relationship_rms"] > 2.0
     assert coordinator.state.power_quality_score_by_circuit["fridge"] > 2.0
     assert coordinator.state.power_quality_evidence_by_circuit["fridge"]
+
+    await coordinator.async_relearn_baseline("fridge")
+    assert not any(
+        key.startswith("fridge:pq1:") for key in coordinator.store_data.baselines
+    )
+    assert "fridge" not in coordinator.state.power_quality_evidence_by_circuit
 
 
 @pytest.mark.asyncio
@@ -17372,6 +17333,14 @@ async def test_runtime_detects_motor_power_quality_shift_from_watts_amps_pf_and_
                 "sensor.pool_pump_var": "var",
                 "sensor.pool_pump_pf": "",
             }
+            if holder["time"] < now:
+                values.update(
+                    {
+                        "sensor.pool_pump_power": "940",
+                        "sensor.pool_pump_var": "220",
+                        "sensor.pool_pump_pf": "0.97",
+                    }
+                )
             return SimpleNamespace(
                 state=values[entity_id],
                 attributes={"unit_of_measurement": units[entity_id]},
@@ -17409,23 +17378,6 @@ async def test_runtime_detects_motor_power_quality_shift_from_watts_amps_pf_and_
                 )
                 for index in range(20)
             ],
-            baselines={
-                "pool_pump:real_power": BaselineStats(
-                    "real_power", 20, 940.0, 30.0, 890.0, 980.0, 1.0
-                ),
-                "pool_pump:reactive_power": BaselineStats(
-                    "reactive_power", 20, 220.0, 25.0, 180.0, 260.0, 1.0
-                ),
-                "pool_pump:power_factor": BaselineStats(
-                    "power_factor", 20, 0.97, 0.02, 0.94, 0.99, 1.0
-                ),
-                "pool_pump:reactive_to_real_ratio": BaselineStats(
-                    "reactive_to_real_ratio", 20, 0.23, 0.03, 0.18, 0.28, 1.0
-                ),
-                "pool_pump:power_factor_deficit": BaselineStats(
-                    "power_factor_deficit", 20, 0.03, 0.01, 0.01, 0.06, 1.0
-                ),
-            },
             energy_usage_by_circuit=_completed_energy_learning_history(
                 "pool_pump", now, last_energy_kwh=348.0
             ),
@@ -17433,13 +17385,16 @@ async def test_runtime_detects_motor_power_quality_shift_from_watts_amps_pf_and_
         now_fn=lambda: holder["time"],
     )
 
-    for offset in range(3):
-        holder["time"] = now + timedelta(minutes=offset)
+    for offset in range(-18, 3):
+        holder["time"] = now + timedelta(seconds=10 * offset)
         await coordinator.async_process_update()
 
-    assert notifications
-    alert = notifications[0]
-    assert alert.feature == "reactive_shift_under_stable_real_power"
+    [alert] = [
+        a
+        for a in notifications
+        if a.feature == "reactive_shift_under_stable_real_power"
+    ]
+    assert alert.repeated_count == 3
     assert "reactive power changed" in alert.message
     assert alert.features["real_power"] < 1.0
     assert alert.features["reactive_power"] > 1.5

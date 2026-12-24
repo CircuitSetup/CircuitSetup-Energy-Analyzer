@@ -13,6 +13,7 @@ from ..normalize import (
     normalized_leg,
     suppress_inactive_stale_current_issues,
 )
+from ..profiles import supports_power_quality_analysis
 
 
 class SourceSampleBuilder:
@@ -23,6 +24,7 @@ class SourceSampleBuilder:
     ) -> None:
         self._hass = hass
         self._confirmed_watt_reports = confirmed_watt_reports
+        self.quality_reports: dict[str, datetime] = {}
 
     def sample_for_config(
         self,
@@ -160,16 +162,22 @@ class SourceSampleBuilder:
             if raw_state is None:
                 continue
             attributes = getattr(raw_state, "attributes", {}) or {}
-            # Ordinary analysis and secondary alignment always use last_updated.
+            # Unchanged values are fresh only after a witnessed HA meter write.
             last_updated = getattr(raw_state, "last_updated", now) or now
+            report = self.quality_reports.get(sensor.entity_id)
+            if report and not supports_power_quality_analysis(config):
+                report = None
             if (
                 self._confirmed_watt_reports is not None
                 and sensor.role is SensorRole.REAL_POWER
-                and (report := self._confirmed_watt_reports.get(sensor.entity_id))
+            ):
+                report = self._confirmed_watt_reports.get(sensor.entity_id)
+            if (
+                report is not None
                 and report == getattr(raw_state, "last_reported", None)
+                and last_updated.tzinfo is not None
                 and report > last_updated
             ):
-                # Only Watch receives explicitly witnessed unchanged watt writes.
                 last_updated = report
             states[sensor.entity_id] = SourceState(
                 entity_id=sensor.entity_id,

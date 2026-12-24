@@ -183,11 +183,42 @@ def alert_notification_message(
     return "\n".join(lines)
 
 
+def power_quality_comparison(alert: AlertEvidence) -> str:
+    """Explain the operating range behind this alert in both evidence views."""
+    if alert.feature not in POWER_QUALITY_ALERT_FEATURES:
+        return ""
+    data = alert.features
+    state = data.get("operating_state")
+    if state not in ("off", "running"):
+        return ""
+    try:
+        summary = _notification_text_format(
+            "alert",
+            "power_quality_comparison",
+            state=_notification_text("alert", f"power_quality_{state}"),
+            observed=format_alert_value(data["observed_power_w"], "W", "number"),
+            baseline=format_alert_value(data["baseline_power_w"], "W", "number"),
+            samples=data["sample_count"],
+        )
+        if "var_delta" in data and "var_threshold" in data:
+            summary += " " + _notification_text_format(
+                "alert",
+                "reactive_comparison",
+                delta=format_alert_value(data["var_delta"], "VAR", "number"),
+                threshold=format_alert_value(data["var_threshold"], "VAR", "number"),
+            )
+        return summary
+    except (KeyError, TypeError, ValueError):
+        return ""
+
+
 def _power_quality_notice_lines(alert: AlertEvidence) -> list[str]:
     if alert.feature not in POWER_QUALITY_ALERT_FEATURES:
         return []
+    comparison = power_quality_comparison(alert)
     return [
         "",
+        *([comparison, ""] if comparison else []),
         _notification_text("alert", "power_quality_notice"),
     ]
 

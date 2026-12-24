@@ -3,10 +3,17 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
+from homeassistant.core import callback
+from homeassistant.helpers.event import async_track_state_report_event
+
+from ..models import SensorRole
 from ..normalize import STALE_AFTER
+from ..notifications import POWER_QUALITY_ALERT_FEATURES
+from ..power_quality import MAX_QUALITY_AGE_SECONDS
+from ..profiles import supports_power_quality_analysis
 
 LOOP_LAG_SAMPLE_SECONDS = 0.1
 
@@ -41,6 +48,8 @@ class SourceUpdateManager:
         self._batch_started_at: float | None = None
         self._latest_source_update_at: float | None = None
         self._unsub_state_change: Any = None
+        self._unsub_quality_reports: Callable[[], None] | None = None
+        self._quality_expiry_handle: asyncio.TimerHandle | None = None
         self._power_expiry_handle: asyncio.TimerHandle | None = None
         self._loop_lag_handle: asyncio.TimerHandle | None = None
 
@@ -58,6 +67,7 @@ class SourceUpdateManager:
 
     async def async_start(self, source_entities: Iterable[str]) -> None:
         """Start listening to configured source entity state changes."""
+        self._stop_quality_reports()
         if self._unsub_state_change is not None:
             self._unsub_state_change()
             self._unsub_state_change = None
@@ -78,9 +88,63 @@ class SourceUpdateManager:
             )
         except AttributeError:
             self._unsub_state_change = None
+        else:
+            self._start_quality_reports()
+
+    def _start_quality_reports(self) -> None:
+        """Observe unchanged meter writes without counting coordinator refreshes."""
+        owner = self._coordinator
+        if not hasattr(getattr(owner.hass, "bus", None), "async_listen"):
+            return
+        secondary = {
+            SensorRole.REACTIVE_POWER,
+            SensorRole.APPARENT_POWER,
+            SensorRole.POWER_FACTOR,
+        }
+        watts: set[str] = set()
+        sources: set[str] = set()
+        for config in owner.circuit_configs:
+            if not supports_power_quality_analysis(config) or not any(
+                s.role in secondary for s in config.sensors
+            ):
+                continue
+            for sensor in config.sensors:
+                if sensor.role is SensorRole.REAL_POWER:
+                    watts.add(sensor.entity_id)
+                elif sensor.role in secondary:
+                    sources.add(sensor.entity_id)
+        watts.intersection_update(self.source_entities)
+        if not watts:
+            return
+        reports = owner.source_samples.quality_reports
+
+        @callback
+        def reported(event):
+            entity = event.data["entity_id"]
+            stamp = getattr(event.data.get("new_state"), "last_reported", None)
+            if not isinstance(stamp, datetime) or stamp.tzinfo is None:
+                return
+            if entity in reports and stamp <= reports[entity]:
+                return
+            reports[entity] = stamp
+            if entity in watts:
+                self._queue_source_update(entity)
+
+        self._unsub_quality_reports = async_track_state_report_event(
+            owner.hass,
+            list(watts | sources.intersection(self.source_entities)),
+            reported,
+        )
+
+    def _stop_quality_reports(self) -> None:
+        if self._unsub_quality_reports is not None:
+            self._unsub_quality_reports()
+            self._unsub_quality_reports = None
+            self._coordinator.source_samples.quality_reports.clear()
 
     async def async_stop(self) -> None:
         """Stop listening to source entity state changes."""
+        self._stop_quality_reports()
         if self._unsub_state_change is not None:
             self._unsub_state_change()
             self._unsub_state_change = None
@@ -96,6 +160,34 @@ class SourceUpdateManager:
                 with suppress(asyncio.CancelledError):
                     await pending_task
         self.cancel_pending_source_update()
+
+    def schedule_quality_expiry(self) -> None:
+        """Recheck active alerts once if their meter stops reporting."""
+        if self._quality_expiry_handle is not None:
+            self._quality_expiry_handle.cancel()
+            self._quality_expiry_handle = None
+        if not self._coordinator.started:
+            return
+        active = self._coordinator.state.active_alerts_by_circuit
+        earliest = min(
+            (
+                (alert.timestamp, sensor.entity_id)
+                for config in self._coordinator.circuit_configs
+                for alert in active.get(config.circuit_id, ())
+                if alert.feature in POWER_QUALITY_ALERT_FEATURES
+                for sensor in config.sensors
+                if sensor.role is SensorRole.REAL_POWER
+            ),
+            default=None,
+        )
+        if earliest:
+            stamp, entity = earliest
+            age = (self._coordinator.current_time() - stamp).total_seconds()
+            self._quality_expiry_handle = asyncio.get_running_loop().call_later(
+                max(0, MAX_QUALITY_AGE_SECONDS + 0.001 - age),
+                self._queue_source_update,
+                entity,
+            )
 
     def schedule_power_expiry(self) -> None:
         """Refresh displayed watts when the oldest required source becomes stale."""
@@ -145,7 +237,9 @@ class SourceUpdateManager:
 
     async def async_handle_source_state_change(self, event: Any) -> None:
         """Handle Home Assistant source state changes."""
-        entity_id = _event_entity_id(event)
+        self._queue_source_update(_event_entity_id(event))
+
+    def _queue_source_update(self, entity_id: str) -> None:
         now = asyncio.get_running_loop().time()
         if not self._pending_source_update_entities:
             self._batch_started_at = now
@@ -260,6 +354,9 @@ class SourceUpdateManager:
 
     def cancel_pending_source_update(self) -> None:
         """Cancel queued source-state processing during restart/unload."""
+        if self._quality_expiry_handle is not None:
+            self._quality_expiry_handle.cancel()
+            self._quality_expiry_handle = None
         if self._power_expiry_handle is not None:
             self._power_expiry_handle.cancel()
             self._power_expiry_handle = None

@@ -968,6 +968,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
         await self.notification_controller.async_dispatch_due(now)
         await self.notification_controller.async_refresh_weekly_digest(now)
         await self.watch.async_flush(now)
+        self.source_updates.schedule_quality_expiry()
         self.source_updates.schedule_power_expiry()
         self.async_set_updated_data(self.state)
         await self._async_save_store(now, force=False)
@@ -1011,6 +1012,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             now,
         )
         self._detectors.pop(circuit_id, None)
+        self._power_quality_processor.reset(circuit_id)
         for stream_id, marker in active_hvac_markers.items():
             self.store_data.hvac_response_history_by_stream.setdefault(
                 stream_id,
@@ -1101,6 +1103,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             self.store_persistence.clear_direct_appliance_state_for_circuit(
                 circuit_id, self._baseline_values
             )
+            self._power_quality_processor.reset(circuit_id)
             self.state_reducer.clear_direct_appliance_state(self.state, circuit_id)
             now = self.current_time()
             self.state_reducer.refresh_recent_activity_state(

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -81,6 +81,91 @@ async def test_watch_accepts_only_fresh_unchanged_reports_and_unsubscribes(hass)
     hass.states.async_set(entity, "0", attrs)
     await asyncio.sleep(0.7)
     assert tracker.today["samples"] == 2
+
+
+@pytest.mark.asyncio
+async def test_power_quality_tracks_unchanged_writes_and_silent_expiry(
+    hass, monkeypatch
+):
+    watts, var = "sensor.meter_watts", "sensor.meter_var"
+    attrs = {"unit_of_measurement": "W"}
+    hass.states.async_set(watts, "4", attrs)
+    hass.states.async_set(var, "-1", {"unit_of_measurement": "var"})
+    updated = hass.states.get(watts).last_updated
+    offset = timedelta()
+    coordinator = EnergyAnalyzerCoordinator(
+        hass,
+        store_data=FeatureStoreData(
+            energy_usage_by_circuit={
+                "charger": {
+                    "days": [
+                        {
+                            "date": (updated.date() - timedelta(days=day)).isoformat(),
+                            "usage_kwh": 1.0,
+                            "complete": True,
+                        }
+                        for day in range(1, 31)
+                    ],
+                }
+            }
+        ),
+        entry_data={
+            CONF_CIRCUITS: [
+                {
+                    "circuit_id": "charger",
+                    "name": "Charger",
+                    "appliance_profile": "ev_charger",
+                    "mode": "single_phase",
+                    "sensors": [
+                        {"entity_id": watts, "role": "real_power"},
+                        {"entity_id": var, "role": "reactive_power"},
+                    ],
+                }
+            ]
+        },
+        now_fn=lambda: max(
+            hass.states.get(watts).last_reported, hass.states.get(var).last_reported
+        ) + offset,
+    )
+    manager = coordinator.source_updates
+    monkeypatch.setattr(manager, "_debounce_seconds", 0.001)
+    monkeypatch.setattr(manager, "_analysis_interval_seconds", 0)
+    monkeypatch.setattr(
+        coordinator._power_quality_processor, "_learning_mature", lambda *_: True
+    )
+
+    def quality_alerts():
+        return [
+            a
+            for a in coordinator.state.active_alerts_by_circuit.get("charger", ())
+            if a.feature == "reactive_shift_under_stable_real_power"
+        ]
+
+    await coordinator.async_start([watts, var])
+    try:
+        for index in range(18):
+            hass.states.async_set(watts, "4", attrs)
+            hass.states.async_set(
+                var, "-1" if index < 15 else "-100", {"unit_of_measurement": "var"}
+            )
+            await hass.async_block_till_done()
+            task = manager.source_update_task
+            if task:
+                await task
+            assert hass.states.get(watts).last_updated == updated
+            assert bool(quality_alerts()) == (index == 17)
+        [alert] = quality_alerts()
+        assert alert.repeated_count == 3
+        assert alert.baseline_value == -1
+        assert alert.observed_value == -100
+        assert manager._quality_expiry_handle is not None
+        offset = timedelta(seconds=61)
+        manager._quality_expiry_handle._run()
+        await manager.source_update_task
+        assert not quality_alerts()
+    finally:
+        await coordinator.async_stop()
+    assert manager._quality_expiry_handle is None
 
 
 class _NilmRuntimeCoordinator:
