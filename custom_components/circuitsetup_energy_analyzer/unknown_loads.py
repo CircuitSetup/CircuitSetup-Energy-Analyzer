@@ -3373,19 +3373,6 @@ def _runtime_state(
     )
 
 
-def _watts_topology_match(signature: NilmSignature, edge: NilmEdge) -> bool:
-    target_watts = abs(float(signature.median_delta_w))
-    topology_match = (
-        signature.split_phase_type == "unknown"
-        or edge.split_phase_type == "unknown"
-        or signature.split_phase_type == edge.split_phase_type
-    )
-    return (
-        _within_tolerance(abs(edge.delta_w), target_watts, 0.2, 50.0)
-        and topology_match
-    )
-
-
 def _simultaneous_timestamps(edges: list[NilmEdge]) -> set[datetime]:
     counts: dict[datetime, int] = {}
     for edge in edges:

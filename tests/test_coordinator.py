@@ -3,7 +3,6 @@ import sys
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from itertools import pairwise
 from types import MappingProxyType, ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -3733,38 +3732,41 @@ async def test_max_retention_nilm_hydration_keeps_event_loop_responsive(
     )
     assert synchronous_refreshes == []
     monkeypatch.setattr(NilmController, "refresh_state", original_refresh_state)
-    main_thread = threading.get_ident()
-    worker_threads: list[int] = []
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
     original_rebuild = coordinator.nilm_controller._rebuilt_assignment_models
 
-    def observed_rebuild(*args: Any) -> Any:
-        worker_threads.append(threading.get_ident())
+    def blocked_rebuild(*args: Any) -> Any:
+        assert threading.get_ident() != main_thread
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(timeout=10)
         return original_rebuild(*args)
 
-    coordinator.nilm_controller._rebuilt_assignment_models = observed_rebuild
+    main_thread = threading.get_ident()
+    coordinator.nilm_controller._rebuilt_assignment_models = blocked_rebuild
     hydration = asyncio.create_task(
         coordinator.nilm_controller.async_hydrate_state_from_store()
     )
-    heartbeat_times: list[float] = []
+    entered_task = asyncio.create_task(entered.wait())
+    try:
+        done, _ = await asyncio.wait(
+            (hydration, entered_task),
+            timeout=10,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if hydration in done:
+            await hydration
+        assert entered.is_set()
+        assert not hydration.done()
+    finally:
+        release.set()
+        entered_task.cancel()
+        await asyncio.gather(entered_task, return_exceptions=True)
+        if not hydration.done():
+            await hydration
 
-    async def heartbeat() -> None:
-        while not hydration.done():
-            heartbeat_times.append(asyncio.get_running_loop().time())
-            await asyncio.sleep(0.005)
-
-    heartbeat_task = asyncio.create_task(heartbeat())
-    await hydration
-    await heartbeat_task
-
-    assert len(heartbeat_times) > 1
-    assert worker_threads and all(
-        thread_id != main_thread for thread_id in worker_threads
-    )
-    assert max(
-        later - earlier
-        for earlier, later in pairwise(heartbeat_times)
-    ) < 0.1
-
+    assert coordinator.state.nilm_signature_count_by_circuit["mains"] == 1
 
 @pytest.mark.asyncio
 async def test_regular_energy_processing_keeps_event_loop_responsive() -> None:

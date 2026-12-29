@@ -312,6 +312,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
 
     async def async_start(self: Self, source_entities: Iterable[str]) -> None:
         """Start listening to configured source entity state changes."""
+        self._nilm_history_stopped = False
         await self.watch.async_load(self.current_time())
         await self.nilm_controller.async_hydrate_state_from_store()
         await self.evidence_actions.async_expire_maintenance_if_due(self.current_time())
@@ -374,6 +375,9 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
 
     async def async_stop(self: Self) -> None:
         """Stop listening to source entity state changes."""
+        from .nilm_history_ha import async_stop_history
+
+        await async_stop_history(self)
         if self._unsub_shutdown is not None:
             self._unsub_shutdown()
             self._unsub_shutdown = None

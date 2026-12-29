@@ -1835,13 +1835,26 @@ def test_off_signatures_pair_with_topology_compatible_on_owner() -> None:
                 dominant_leg="b",
             ),
         ],
-        edges=[],
-        now=BASE_TIME,
+        edges=[
+            edge(0, 500, var=100),
+            edge(
+                2,
+                -500,
+                var=-100,
+                direction="off",
+                split_phase_type="single_leg_b",
+                dominant_leg="b",
+            ),
+            edge(5, -500, var=-100, direction="off"),
+        ],
+        now=BASE_TIME + timedelta(minutes=10),
     )
 
     by_id = {load["signature_id"]: load for load in inventory["unknown_loads"]}
     assert by_id["on-a"]["off_signature_id"] == "off-a"
     assert by_id["on-b"]["off_signature_id"] == "off-b"
+    assert by_id["on-a"]["runtime_today_minutes"] == 5
+    assert by_id["on-b"]["runtime_today_minutes"] == 0
 
 
 def test_close_off_pairing_is_marked_ambiguous_without_a_winner() -> None:
