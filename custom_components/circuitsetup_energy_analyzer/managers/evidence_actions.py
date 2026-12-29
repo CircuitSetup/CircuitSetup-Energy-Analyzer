@@ -540,10 +540,15 @@ class EvidenceActionController:
             for alert in active_alerts:
                 if notifications.notification_id_for_alert(alert) == alert_id:
                     return alert
-        for alert in reversed(self._coordinator.store_data.alerts):
-            if notifications.notification_id_for_alert(alert) == alert_id:
-                return alert
-        return None
+        return max(
+            (
+                alert
+                for alert in self._coordinator.store_data.alerts
+                if notifications.notification_id_for_alert(alert) == alert_id
+            ),
+            key=lambda alert: alert.timestamp.timestamp(),
+            default=None,
+        )
 
     def _nilm_finished_alert_ids_for_session(
         self,

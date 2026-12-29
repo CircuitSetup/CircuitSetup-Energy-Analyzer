@@ -1262,6 +1262,11 @@ async def test_queued_alerts_recheck_pause_and_feedback_at_delivery(
         circuit_registry=SimpleNamespace(config_for_circuit=lambda _: None),
         store_data=SimpleNamespace(
             alerts=alerts,
+            appliance_notification_preferences={
+                f"circuit:{alert.circuit_id}": {"delivery_mode": "daily_summary"}
+                for alert in alerts
+                if queue == "daily"
+            },
             notification_delivery_state={},
             settings_recommendation_notification_episode_key=(),
         ),
@@ -1270,7 +1275,7 @@ async def test_queued_alerts_recheck_pause_and_feedback_at_delivery(
     controller = notification_controller.NotificationController(coordinator)
     for alert in alerts:
         controller._queue_notification(
-            alert_id=notification_id_for_alert(alert),
+            alert=alert,
             appliance_key=f"circuit:{alert.circuit_id}",
             category="unusual_runtime",
             action="defer" if queue == "deferred" else "queue_daily",
@@ -1450,7 +1455,10 @@ async def test_weekly_queue_builds_digest_when_global_digest_is_disabled(
     ]
     store_data = SimpleNamespace(
         settings_recommendation_notification_episode_key=(),
-        appliance_notification_preferences={},
+        appliance_notification_preferences={
+            f"circuit:{circuit_id}": {"delivery_mode": "weekly_digest"}
+            for circuit_id in ("dryer", "washer")
+        },
         notification_delivery_state={
             "weekly": [
                 {
@@ -1610,7 +1618,7 @@ async def test_weekly_queue_drops_ineligible_alerts_without_sending_a_digest(
 ) -> None:
     notifications_created: list[object] = []
 
-    async def create_notification(hass, digest) -> None:
+    async def create_notification(hass, digest, *, entry_id=None) -> None:
         del hass
         notifications_created.append(digest)
 
@@ -1630,7 +1638,9 @@ async def test_weekly_queue_drops_ineligible_alerts_without_sending_a_digest(
     alert_id = notification_id_for_alert(alert)
     store_data = SimpleNamespace(
         settings_recommendation_notification_episode_key=(),
-        appliance_notification_preferences={},
+        appliance_notification_preferences={
+            "circuit:dryer": {"delivery_mode": "weekly_digest"}
+        },
         notification_delivery_state={
             "weekly": [
                 {
@@ -1715,7 +1725,7 @@ async def test_weekly_queue_waits_until_its_local_week_has_completed() -> None:
 async def test_daily_queue_waits_for_next_home_assistant_local_day(monkeypatch) -> None:
     summaries: list[str] = []
 
-    async def create_summary(hass, alerts, *, summary_date) -> None:
+    async def create_summary(hass, alerts, *, summary_date, entry_id=None) -> None:
         del hass, alerts
         summaries.append(summary_date)
 
@@ -1764,7 +1774,7 @@ async def test_daily_queue_waits_for_next_home_assistant_local_day(monkeypatch) 
 async def test_daily_queue_deduplicates_observed_alerts_by_id(monkeypatch) -> None:
     created_summaries: list[list[AlertEvidence]] = []
 
-    async def create_summary(hass, alerts, *, summary_date) -> None:
+    async def create_summary(hass, alerts, *, summary_date, entry_id=None) -> None:
         del hass
         assert summary_date == "2026-07-13"
         created_summaries.append(list(alerts))
@@ -1788,6 +1798,9 @@ async def test_daily_queue_deduplicates_observed_alerts_by_id(monkeypatch) -> No
     }
     store_data = SimpleNamespace(
         settings_recommendation_notification_episode_key=(),
+        appliance_notification_preferences={
+            "circuit:dryer": {"delivery_mode": "daily_summary"}
+        },
         notification_delivery_state={"daily": [queued, dict(queued)]},
         alerts=[alert],
     )
@@ -1822,7 +1835,8 @@ async def test_mobile_weekly_digest_reports_every_non_empty_section() -> None:
     calls: list[tuple[str, str, dict[str, str]]] = []
 
     class Services:
-        async def async_call(self, domain, service, data) -> None:
+        async def async_call(self, domain, service, data, *, blocking) -> None:
+            assert blocking is True
             calls.append((domain, service, data))
 
     coordinator = SimpleNamespace(
@@ -1885,3 +1899,218 @@ async def test_dispatch_due_skips_alert_history_when_queues_are_empty() -> None:
     )
 
     await controller.async_dispatch_due(datetime(2026, 7, 14, 1, tzinfo=UTC))
+
+@pytest.fixture
+def delivery_coordinator():
+    return SimpleNamespace(
+        hass=SimpleNamespace(config=SimpleNamespace(time_zone="UTC")),
+        entry_id="meter-one",
+        state=SimpleNamespace(
+            active_alerts_by_circuit={},
+            learning_by_circuit={"dryer": False, "washer": False},
+        ),
+        evidence_actions=SimpleNamespace(
+            alerts_paused=lambda _: False,
+            has_suppressed_alert_feedback=lambda _: False,
+        ),
+        circuit_registry=SimpleNamespace(config_for_circuit=lambda _: None),
+        store_data=SimpleNamespace(
+            settings_recommendation_notification_episode_key=(),
+            notification_delivery_state={},
+            appliance_notification_preferences={},
+            weekly_digest_settings={},
+            alerts=[],
+        ),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["immediate", "daily_summary", "weekly_digest"])
+async def test_queued_delivery_respects_switching_notifications_off(
+    delivery_coordinator, monkeypatch, mode
+) -> None:
+    sent = AsyncMock()
+    for method in (
+        "async_create_alert_notification",
+        "async_create_daily_summary_notification",
+        "async_create_weekly_digest_notification",
+    ):
+        monkeypatch.setattr(notification_controller.notifications, method, sent)
+    now = datetime(2026, 7, 12, 23, tzinfo=UTC)
+    coordinator = delivery_coordinator
+    coordinator.current_time = lambda: now
+    alert = AlertEvidence(
+        timestamp=now,
+        circuit_id="dryer",
+        severity=Severity.WARNING,
+        message="Runtime changed",
+        feature="run_cycle_duration_s",
+    )
+    coordinator.state.active_alerts_by_circuit = {"dryer": [alert]}
+    coordinator.store_data.alerts = [alert]
+    preferences = {
+        "delivery_mode": mode,
+        "quiet_hours_start": "22:00",
+        "quiet_hours_end": "07:00",
+    }
+    coordinator.store_data.appliance_notification_preferences["circuit:dryer"] = (
+        preferences
+    )
+    controller = notification_controller.NotificationController(coordinator)
+    await controller.async_notify_alert(alert)
+    expected_queue = {
+        "immediate": "deferred",
+        "daily_summary": "daily",
+        "weekly_digest": "weekly",
+    }[mode]
+    assert coordinator.store_data.notification_delivery_state[expected_queue]
+
+    preferences["delivery_mode"] = "disabled"
+    now += timedelta(days=2)
+    await controller.async_dispatch_due(now)
+    await controller.async_refresh_weekly_digest(now)
+
+    sent.assert_not_awaited()
+    assert coordinator.store_data.notification_delivery_state[expected_queue] == []
+
+
+@pytest.mark.asyncio
+async def test_partial_startup_evaluations_only_dismiss_historical_alerts(
+    delivery_coordinator, monkeypatch
+) -> None:
+    dismissed = []
+
+    async def dismiss(hass, alert_id):
+        dismissed.append(alert_id)
+
+    monkeypatch.setattr(
+        notification_controller.notifications,
+        "async_dismiss_persistent_notification",
+        dismiss,
+    )
+    now = datetime(2026, 7, 12, 23, tzinfo=UTC)
+    history = [
+        AlertEvidence(
+            timestamp=now,
+            circuit_id=circuit_id,
+            severity=Severity.WARNING,
+            message="Runtime changed",
+            feature="run_cycle_duration_s",
+        )
+        for circuit_id in ("washer", "dryer")
+    ]
+    coordinator = delivery_coordinator
+    coordinator.store_data.alerts = list(history)
+    coordinator.current_time = lambda: now
+    controller = notification_controller.NotificationController(coordinator)
+    for alert in history:
+        await controller.async_sync_alert_notifications({alert.circuit_id})
+
+    assert len(dismissed) == 2
+    assert coordinator.store_data.alerts == history
+
+
+@pytest.mark.asyncio
+async def test_daily_summary_selects_queued_occurrence_and_latest_legacy_evidence(
+    delivery_coordinator, monkeypatch
+) -> None:
+    messages = []
+
+    async def create(hass, alerts, **kwargs):
+        messages.extend(alert.message for alert in alerts)
+
+    monkeypatch.setattr(
+        notification_controller.notifications,
+        "async_create_daily_summary_notification",
+        create,
+    )
+    # The two 01:30 readings have different offsets but the same local time.
+    now = datetime(2026, 11, 1, 6, 30, tzinfo=UTC)
+    local = now.astimezone(notification_controller.ZoneInfo("America/New_York"))
+    coordinator = delivery_coordinator
+    coordinator.current_time = lambda: now
+    older = AlertEvidence(
+        timestamp=local.replace(fold=0),
+        circuit_id="dryer",
+        severity=Severity.WARNING,
+        message="Earlier Dryer alert",
+        feature="run_cycle_duration_s",
+    )
+    newer = replace(older, timestamp=local, message="Later Dryer alert")
+    washer = replace(older, circuit_id="washer", message="Earlier Washer alert")
+    latest_washer = replace(washer, timestamp=now, message="Later Washer alert")
+    coordinator.store_data.alerts = [newer, latest_washer, older, washer]
+    coordinator.store_data.appliance_notification_preferences = {
+        f"circuit:{circuit_id}": {"delivery_mode": "daily_summary"}
+        for circuit_id in ("dryer", "washer")
+    }
+    controller = notification_controller.NotificationController(coordinator)
+    await controller.async_notify_alert(older)
+    coordinator.store_data.notification_delivery_state["daily"].append(
+        {"alert_id": notification_id_for_alert(washer), "queued_at": now.isoformat()}
+    )
+
+    now += timedelta(days=1)
+    await controller.async_dispatch_due(now)
+
+    assert messages == ["Earlier Dryer alert", "Later Washer alert"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_weekly_digest_skips_scans_when_empty_disabled_or_already_sent(
+    delivery_coordinator, enabled
+) -> None:
+    class AlertHistory:
+        def __iter__(self):
+            raise AssertionError("alert history should not be scanned")
+
+    coordinator = delivery_coordinator
+    coordinator.store_data.alerts = AlertHistory()
+    coordinator.store_data.weekly_digest_settings["enabled"] = enabled
+    if enabled:
+        coordinator.store_data.notification_delivery_state["last_weekly_digest_key"] = (
+            "weekly_appliance_digest:2026-07-06"
+        )
+    controller = notification_controller.NotificationController(coordinator)
+
+    await controller.async_refresh_weekly_digest(datetime(2026, 7, 14, tzinfo=UTC))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing_service", [False, True])
+async def test_failed_weekly_mobile_delivery_retries_without_marking_sent(
+    delivery_coordinator, missing_service
+) -> None:
+    coordinator = delivery_coordinator
+    settings = coordinator.store_data.weekly_digest_settings
+    settings.update(
+        enabled=True, delivery="mobile_notification", notify_service="notify.phone"
+    )
+    calls = []
+    available = not missing_service
+
+    async def call(domain, service, data, **kwargs):
+        calls.append((domain, service))
+        if len(calls) == 1 and not missing_service:
+            raise RuntimeError("temporary notification error")
+
+    coordinator.hass.services = SimpleNamespace(
+        async_call=call, has_service=lambda _domain, _service: available
+    )
+    controller = notification_controller.NotificationController(coordinator)
+    state = coordinator.store_data.notification_delivery_state
+    now = datetime(2026, 7, 14, tzinfo=UTC)
+
+    await controller.async_refresh_weekly_digest(now)
+    assert "last_weekly_digest_key" not in state
+    assert len(calls) == (0 if missing_service else 1)
+    available = True
+
+    await controller.async_refresh_weekly_digest(now + timedelta(seconds=1))
+    assert "last_weekly_digest_key" not in state
+    assert len(calls) == (0 if missing_service else 1)
+
+    await controller.async_refresh_weekly_digest(now + timedelta(hours=1))
+    assert state["last_weekly_digest_key"] == "weekly_appliance_digest:2026-07-06"
+    assert len(calls) == (1 if missing_service else 2)

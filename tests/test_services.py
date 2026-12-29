@@ -702,7 +702,16 @@ async def test_daily_summary_describes_historical_observed_alerts(
         SimpleNamespace(),
         [alert],
         summary_date="2026-07-13",
+        entry_id="first",
     )
+    await notifications.async_create_daily_summary_notification(
+        SimpleNamespace(),
+        [alert],
+        summary_date="2026-07-13",
+        entry_id="second",
+    )
+
+    assert calls[0]["notification_id"] != calls[1]["notification_id"]
 
     assert calls[0]["title"] == "Daily Appliance Summary"
     assert "Alerts observed on 2026-07-13." in str(calls[0]["message"])
@@ -715,10 +724,12 @@ async def test_weekly_digest_notification_renders_every_non_empty_section(
     from custom_components.circuitsetup_energy_analyzer import notifications
 
     messages: list[str] = []
+    ids: list[str] = []
 
     def fake_create(hass, message, *, title, notification_id):
-        del hass, title, notification_id
+        del hass, title
         messages.append(str(message))
+        ids.append(notification_id)
 
     homeassistant = ModuleType("homeassistant")
     components = ModuleType("homeassistant.components")
@@ -749,6 +760,7 @@ async def test_weekly_digest_notification_renders_every_non_empty_section(
     await notifications.async_create_weekly_digest_notification(
         SimpleNamespace(),
         digest,
+        entry_id="first",
     )
 
     message = messages[0]
@@ -770,7 +782,9 @@ async def test_weekly_digest_notification_renders_every_non_empty_section(
     await notifications.async_create_weekly_digest_notification(
         SimpleNamespace(),
         digest,
+        entry_id="second",
     )
+    assert ids[0] != ids[1]
     assert "**Observed alerts**" not in messages[1]
 
 
@@ -1026,6 +1040,9 @@ def test_nilm_label_schema_raises_for_missing_required_field() -> None:
                 "signature_id": "signature_1",
             }
         )
+    # Required text must be validated even if every field is present.
+    with pytest.raises(vol.Invalid):
+        NILM_LABEL_SERVICE_SCHEMA({"signature_id": "signature_1", "label": ["washer"]})
 
 
 def test_nilm_label_interval_schema_validates_manual_interval_fields() -> None:
@@ -6722,3 +6739,34 @@ async def test_mark_circuit_mixed_rejects_invalid_scoped_target(
             "circuit_id": circuit_id,
             "entry_id": entry_id,
         }
+
+@pytest.mark.asyncio
+async def test_explicit_alert_id_rejects_multiple_owners_before_mutating() -> None:
+    from custom_components.circuitsetup_energy_analyzer.services import (
+        ServiceValidationError,
+        _dispatch_service,
+    )
+
+    alert = SimpleNamespace(alert_id="shared")
+    first = SimpleNamespace(
+        async_set_updated_data=lambda data: None,
+        state=SimpleNamespace(active_alerts_by_circuit={"dryer": [alert]}),
+        async_acknowledge_alert=AsyncMock(return_value=True),
+    )
+    second = SimpleNamespace(
+        async_set_updated_data=lambda data: None,
+        store_data=SimpleNamespace(alerts=[alert]),
+        async_acknowledge_alert=AsyncMock(return_value=True),
+    )
+    hass = SimpleNamespace(data={DOMAIN: {"first": first, "second": second}})
+
+    with pytest.raises(ServiceValidationError, match="entry_id"):
+        await _dispatch_service(hass, "acknowledge_alert", {"alert_id": "shared"})
+
+    first.async_acknowledge_alert.assert_not_awaited()
+    second.async_acknowledge_alert.assert_not_awaited()
+
+    second.store_data.alerts.clear()
+    await _dispatch_service(hass, "acknowledge_alert", {"alert_id": "shared"})
+    first.async_acknowledge_alert.assert_awaited_once_with("shared")
+    second.async_acknowledge_alert.assert_not_awaited()

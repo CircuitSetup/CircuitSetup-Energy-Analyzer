@@ -115,8 +115,11 @@ def build_weekly_digest(
     )
 
 
-def digest_idempotence_key(digest: WeeklyApplianceDigest) -> str:
-    return f"weekly_appliance_digest:{digest.week_start.isoformat()}"
+def digest_idempotence_key(digest: WeeklyApplianceDigest | date) -> str:
+    week_start = (
+        digest.week_start if isinstance(digest, WeeklyApplianceDigest) else digest
+    )
+    return f"weekly_appliance_digest:{week_start.isoformat()}"
 
 
 def completed_week_bounds(now: datetime, time_zone: tzinfo) -> tuple[date, date]:
@@ -280,6 +283,15 @@ def digest_items_for_coordinator(
                 if isinstance(session_history, Mapping)
                 else ()
             )
+            energy_by_assignment: dict[str, float] = {}
+            for session in sessions:
+                if isinstance(session, Mapping) and _date_between(
+                    session.get("start"), week_start, week_end, time_zone
+                ):
+                    assignment_id = str(session.get("assignment_id") or "")
+                    energy_by_assignment[assignment_id] = energy_by_assignment.get(
+                        assignment_id, 0.0
+                    ) + _number(session.get("estimated_energy_kwh"))
             for assignment in (
                 circuit_assignments if isinstance(circuit_assignments, list) else ()
             ):
@@ -288,18 +300,7 @@ def digest_items_for_coordinator(
                 assignment_id = str(assignment.get("assignment_id") or "")
                 if not assignment_id:
                     continue
-                week_energy = sum(
-                    _number(session.get("estimated_energy_kwh"))
-                    for session in sessions
-                    if isinstance(session, Mapping)
-                    and str(session.get("assignment_id") or "") == assignment_id
-                    and _date_between(
-                        session.get("start"),
-                        week_start,
-                        week_end,
-                        time_zone,
-                    )
-                )
+                week_energy = energy_by_assignment.get(assignment_id, 0.0)
                 expected_daily = _number(
                     assignment.get("expected_daily_energy_kwh")
                 )

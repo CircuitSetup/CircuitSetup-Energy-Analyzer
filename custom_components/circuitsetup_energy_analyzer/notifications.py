@@ -416,13 +416,15 @@ async def async_create_settings_recommendation_notification(
 async def async_create_weekly_digest_notification(
     hass: Any,
     digest: Any,
-) -> None:
+    *,
+    entry_id: str | None = None,
+) -> bool:
     """Create one idempotent persistent notification for a weekly digest."""
     from homeassistant.components import persistent_notification
 
     create = getattr(persistent_notification, "async_create", None)
     if create is None:
-        return
+        return False
     biggest = list(getattr(digest, "biggest_changes", ()))
     top_energy = list(getattr(digest, "top_energy_users", ()))
     observed = list(getattr(digest, "observed_alerts", ()))
@@ -494,10 +496,13 @@ async def async_create_weekly_digest_notification(
             hass,
             "\n".join(lines),
             title=_notification_text("weekly_digest", "title"),
-            notification_id=f"{DOMAIN}_weekly_appliance_digest",
+            notification_id=alert_persistent_notification_id(
+                f"{DOMAIN}_weekly_appliance_digest", entry_id
+            ),
         )
     except (AttributeError, TypeError):
-        return
+        return False
+    return True
 
 
 def _digest_section_lines(
@@ -520,6 +525,7 @@ async def async_create_daily_summary_notification(
     alerts: list[AlertEvidence],
     *,
     summary_date: str,
+    entry_id: str | None = None,
 ) -> None:
     """Create one bounded daily appliance-notification summary."""
     if not alerts:
@@ -550,7 +556,9 @@ async def async_create_daily_summary_notification(
             hass,
             "\n".join(lines),
             title=_notification_text("daily_summary", "title"),
-            notification_id=f"{DOMAIN}_daily_appliance_summary",
+            notification_id=alert_persistent_notification_id(
+                f"{DOMAIN}_daily_appliance_summary", entry_id
+            ),
         )
     except (AttributeError, TypeError):
         return

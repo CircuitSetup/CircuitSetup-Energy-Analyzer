@@ -151,15 +151,14 @@ def decide_notification_delivery(
         minutes=preferences.cooldown_minutes
     ):
         return NotificationDeliveryDecision("suppress", "cooldown")
-    quiet_end = _quiet_hours_end(preferences, now)
-    if quiet_end is not None:
-        return NotificationDeliveryDecision("defer", "quiet_hours", quiet_end)
     action = {
         "immediate": "send",
         "daily_summary": "queue_daily",
         "weekly_digest": "queue_weekly",
         "disabled": "suppress",
     }[preferences.delivery_mode]
+    if action == "send" and (quiet_end := _quiet_hours_end(preferences, now)):
+        return NotificationDeliveryDecision("defer", "quiet_hours", quiet_end)
     return NotificationDeliveryDecision(action, preferences.delivery_mode)
 
 
