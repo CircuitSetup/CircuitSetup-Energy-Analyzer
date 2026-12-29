@@ -2514,7 +2514,7 @@ def _association_rows(coordinator, key):
 def _add_sensor_hints(rows, signatures, assignments):
     """Rank review suggestions only, leaving ownership and stored energy alone."""
     for row in rows:
-        if row["decision"] == "ignore":
+        if row["decision"] == "ignore" or row.get("saved_only"):
             continue
         choices = [
             sig

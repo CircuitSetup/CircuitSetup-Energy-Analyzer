@@ -17,6 +17,7 @@ export function registerDashboardGraphs(CircuitSetupEnergyAnalyzerPanel) {
     "now-12m",
   ];
   const attentionConnections = new WeakMap();
+  const pendingInsights = new WeakMap();
 
   // A visible scope owns one refresh timer, including when several cards use it.
   function attentionScope(connection, path) {
@@ -712,6 +713,25 @@ export function registerDashboardGraphs(CircuitSetupEnergyAnalyzerPanel) {
       };
     }
 
+    _loadRetainedInsights() {
+      const { api_path: apiPath, entry_id: entryId } = this._dashboardConfig;
+      const path = entryId
+        ? apiPath + (apiPath.includes("?") ? "&" : "?") + "entry_id=" + encodeURIComponent(entryId)
+        : apiPath;
+      const owner = this._hass.connection || this._hass;
+      let requests = pendingInsights.get(owner);
+      if (!requests) {
+        requests = new Map();
+        pendingInsights.set(owner, requests);
+      }
+      if (!requests.has(path)) {
+        const request = Promise.resolve(this._hass.callApi("GET", path))
+          .finally(() => requests.delete(path));
+        requests.set(path, request);
+      }
+      return requests.get(path);
+    }
+
     _retainedRangeTotals(item, startKey, endKey, todayKey) {
       const rows = (item && item.daily_totals || []).filter((row) => (
         String(row.date) >= startKey
@@ -719,7 +739,13 @@ export function registerDashboardGraphs(CircuitSetupEnergyAnalyzerPanel) {
         && String(row.date) < todayKey
       ));
       if (!rows.length) return startKey < todayKey ? { energy: null, cost: null } : {};
-      const energy = rows.map((row) => Number(row.energy_kwh));
+      // Count calendar dates independently of 23/25-hour local days and live today.
+      const last = endKey < todayKey ? endKey : this._shiftDateKey(todayKey, -1);
+      const expected = (Date.parse(last) - Date.parse(startKey)) / 86_400_000 + 1;
+      if (rows.length !== expected || new Set(rows.map(row => row.date)).size !== expected) {
+        return { energy: null, cost: null };
+      }
+      const energy = rows.map((row) => row.energy_kwh == null ? Number.NaN : Number(row.energy_kwh));
       const cost = rows.map((row) => (
         row.cost === null || row.cost === undefined ? Number.NaN : Number(row.cost)
       ));
@@ -1504,7 +1530,7 @@ export function registerDashboardGraphs(CircuitSetupEnergyAnalyzerPanel) {
       this._historyBoundsReloadTimer = 0;
       this._historyBoundsLoading = true;
       try {
-        const payload = await this._hass.callApi("GET", this._dashboardConfig.api_path);
+        const payload = await this._loadRetainedInsights();
         const sources = [...(payload.items || []), ...(payload.whole_house || [])]
           .filter((item) => (
             !this._dashboardConfig.entry_id
@@ -2567,7 +2593,7 @@ export function registerDashboardGraphs(CircuitSetupEnergyAnalyzerPanel) {
       this._rangeTotalsDateKey = todayKey;
       let insights;
       try {
-        insights = await this._hass.callApi("GET", this._dashboardConfig.api_path) || {};
+        insights = await this._loadRetainedInsights() || {};
       } catch (_error) {
         if (this._contributionLoadKey === key) {
           this._contributionLoadKey = "";
@@ -3150,7 +3176,7 @@ export function registerDashboardGraphs(CircuitSetupEnergyAnalyzerPanel) {
       this._applianceRangeTotals = {};
       let insights;
       try {
-        insights = await this._hass.callApi("GET", this._dashboardConfig.api_path) || {};
+        insights = await this._loadRetainedInsights() || {};
       } catch (_error) {
         if (this._applianceRangeKey === key) {
           this._applianceRangeKey = "";
@@ -3433,7 +3459,7 @@ export function registerDashboardGraphs(CircuitSetupEnergyAnalyzerPanel) {
       clearTimeout(this._insightsReloadTimer);
       this._insightsReloadTimer = 0;
       try {
-        const payload = await this._hass.callApi("GET", this._dashboardConfig.api_path);
+        const payload = await this._loadRetainedInsights();
         this._insights = Array.isArray(payload && payload.items) ? payload.items : [];
         this._wholeHouse = Array.isArray(payload && payload.whole_house) ? payload.whole_house : [];
       } catch (_error) {

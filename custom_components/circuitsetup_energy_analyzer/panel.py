@@ -573,6 +573,10 @@ def appliance_insights_payload(
             learning=learning,
             data_problem=data_problem,
         )
+    if entry_id:
+        coordinator_list = tuple(
+            c for c in coordinator_list if _coordinator_entry_id(c) == entry_id
+        )
     items = appliance_insights_for_coordinators(coordinator_list)
     coordinators_by_entry = {
         str(getattr(coordinator, "entry_id", "") or ""): coordinator

@@ -88,3 +88,29 @@ test("discovered sensor offers evidence and confirmation opens an unsaved draft"
   expect(request.postDataJSON().sensor_association).toEqual({id: "saved", action: "confirm"});
   await expect(panel.locator("[data-nilm-label-input]")).toHaveValue("Garage <motor>");
 });
+
+test("saved sensor decisions can be restored without current evidence", async ({ page }) => {
+  const panel = await openReview(page);
+  await page.evaluate(() => {
+    const p = window.__panel;
+    p._nilmWorkspace.sensor_associations = [{
+      id: "mains|switch.garage|sustained|450", decision: "ignore", saved_only: true,
+      entry_id: "meter-a", circuit_id: "mains", entity_id: "switch.garage",
+      relationship: "sustained", watts: 450,
+    }];
+    p._render();
+  });
+  await panel.getByText("Saved decisions without current suggestions").click();
+  const card = panel.locator("[data-association-card]");
+  await expect(card).toContainText("switch.garage");
+  await expect(card.getByRole("button")).toHaveCount(1);
+  const post = page.waitForRequest(req => req.method() === "POST");
+  await card.getByRole("button", { name: "Restore", exact: true }).click();
+  const request = await post;
+  const params = new URL(request.url()).searchParams;
+  expect(params.get("entry_id")).toBe("meter-a");
+  expect(params.get("circuit_id")).toBe("mains");
+  expect(request.postDataJSON().sensor_association).toEqual({
+    id: "mains|switch.garage|sustained|450", action: "restore",
+  });
+});

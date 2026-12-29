@@ -2914,6 +2914,9 @@ async def test_coordinator_updates_existing_dashboard_with_valid_fields() -> Non
     _item_id, update = collection.updated[0]
     assert "mode" not in update
     assert "url_path" not in update
+    # Omit creation defaults so HA preserves visibility set by the owner.
+    assert "require_admin" not in update
+    assert "show_in_sidebar" not in update
 
 
 @pytest.mark.asyncio
