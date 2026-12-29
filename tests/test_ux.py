@@ -519,7 +519,10 @@ def test_learning_progress_counts_age_cycles_and_baseline_confidence() -> None:
     from custom_components.circuitsetup_energy_analyzer.profiles import (
         get_profile_definition,
     )
-    from custom_components.circuitsetup_energy_analyzer.ux import learning_progress
+    from custom_components.circuitsetup_energy_analyzer.ux import (
+        group_learning_baselines,
+        learning_progress,
+    )
 
     now = datetime(2026, 6, 10, 12, 0, tzinfo=UTC)
     config = CircuitConfig(
@@ -555,14 +558,18 @@ def test_learning_progress_counts_age_cycles_and_baseline_confidence() -> None:
     }
 
     baselines["fridge:pq1:abc:off:load:4:real_power"] = baselines["fridge:real_power"]
+    baseline_inputs = group_learning_baselines(
+        ("fridge",),
+        baselines,
+        (
+            ("fridge:pq1:abc:off:load:4:reactive_power", 4),
+            ("fridge:pq1:abc:off:load:13:reactive_power", 2),
+        ),
+    )
     progress = learning_progress(
         config,
         events=events,
-        baselines=baselines,
-        baseline_buffer_counts={
-            "fridge:pq1:abc:off:load:4:reactive_power": 4,
-            "fridge:pq1:abc:off:load:13:reactive_power": 2,
-        },
+        baseline_inputs=baseline_inputs["fridge"],
         now=now,
         learning=True,
         suppression_reason="waiting_for_optional_metrics",

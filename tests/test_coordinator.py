@@ -5592,8 +5592,9 @@ async def test_source_update_reuses_per_circuit_ux_history() -> None:
         *,
         circuit_events=None,
         circuit_alerts=None,
+        baseline_inputs=None,
     ):
-        del sample, timestamp, context
+        del sample, timestamp, context, baseline_inputs
         captured_events[config.circuit_id] = list(circuit_events or [])
         captured_alerts[config.circuit_id] = list(circuit_alerts or [])
 
@@ -17296,6 +17297,152 @@ async def test_runtime_notifies_power_quality_relationship_change_after_maturity
         key.startswith("fridge:pq1:") for key in coordinator.store_data.baselines
     )
     assert "fridge" not in coordinator.state.power_quality_evidence_by_circuit
+
+
+@pytest.fixture
+async def quality_meter(monkeypatch):
+    from custom_components.circuitsetup_energy_analyzer.coordinator import (
+        EnergyAnalyzerCoordinator,
+    )
+
+    now = datetime(2026, 6, 2, 12, tzinfo=UTC)
+    states = {}
+    sent = []
+
+    async def notify(hass, alert, **kwargs):
+        if alert.feature in notifications_module.POWER_QUALITY_ALERT_FEATURES:
+            sent.append(alert)
+
+    monkeypatch.setattr(notifications_module, "async_create_alert_notification", notify)
+    monkeypatch.setattr(
+        notifications_module, "async_dismiss_persistent_notification", AsyncMock()
+    )
+    store = FeatureStoreData(
+        events=[
+            CircuitEvent(now - timedelta(hours=i), "fridge", EventType.START)
+            for i in range(1, 21)
+        ],
+        energy_usage_by_circuit=_completed_energy_learning_history("fridge", now),
+    )
+    # Keep unrelated monthly peak warnings out of the recovery checks.
+    store.demand_by_circuit["fridge"] = {
+        "monthly_peak_windows": [
+            {
+                "timestamp": (now - timedelta(hours=i)).isoformat(),
+                "demand_w": 1000,
+                "window_minutes": 15,
+            }
+            for i in range(1, 6)
+        ]
+    }
+    coordinator = EnergyAnalyzerCoordinator(
+        SimpleNamespace(states=states, data={}),
+        entry_data={
+            CONF_CIRCUITS: [
+                {
+                    "circuit_id": "fridge",
+                    "name": "Fridge",
+                    "mode": "single_phase",
+                    "appliance_profile": "refrigerator",
+                    "sensors": [
+                        {"entity_id": "sensor.w", "role": "real_power"},
+                        {"entity_id": "sensor.var", "role": "reactive_power"},
+                    ],
+                }
+            ]
+        },
+        store_data=store,
+        now_fn=lambda: now,
+    )
+
+    async def feed(watts, var, count=1, *, seconds=10):
+        nonlocal now
+        for _ in range(count):
+            now += timedelta(seconds=seconds)
+            for key, value in (("w", watts), ("var", var)):
+                if value is not None:
+                    states[f"sensor.{key}"] = SimpleNamespace(
+                        state=str(value),
+                        last_updated=now,
+                        attributes={"unit_of_measurement": key},
+                    )
+            await coordinator.async_process_update()
+        return [
+            a
+            for a in coordinator.state.active_alerts_by_circuit.get("fridge", ())
+            if a.feature in notifications_module.POWER_QUALITY_ALERT_FEATURES
+        ]
+
+    await feed(500, 80, 18)
+    return coordinator, feed, sent
+
+
+async def test_quality_unavailable_driver_interrupts_confirmation(quality_meter):
+    _, feed, sent = quality_meter
+    await feed(500, 220, 2)
+    await feed(None, "unavailable")
+    assert not await feed(500, 220)
+    assert not sent
+    assert await feed(500, 220, 2)
+
+
+@pytest.mark.parametrize("end", ["silent", "unavailable", "other_load", "normal"])
+async def test_quality_recovery_needs_a_normal_measurement(quality_meter, end):
+    coordinator, feed, sent = quality_meter
+    await feed(500, 220, 3)
+    assert len(sent) == 1
+    watts, var = {
+        "silent": (None, None),
+        "unavailable": (500, "unavailable"),
+        "other_load": (600, 70),
+        "normal": (500, 80),
+    }[end]
+    assert not await feed(watts, var, seconds=61 if end == "silent" else 10)
+    recovered = [
+        a for a in coordinator.store_data.alerts if a.feature == "alert_recovered"
+    ]
+    assert len(recovered) == int(end == "normal")
+
+
+async def test_quality_feedback_targets_active_range_and_current_value(quality_meter):
+    coordinator, feed, _ = quality_meter
+    await feed(600, 70, 18)
+    [earlier] = await feed(500, 220, 3)
+    await feed(500, 80)
+    [initial] = await feed(600, 180, 3)
+    [active] = await feed(600, 210)
+    alert_id = notifications_module.notification_id_for_alert(active)
+    assert alert_id == notifications_module.notification_id_for_alert(initial)
+    assert alert_id != notifications_module.notification_id_for_alert(earlier)
+    assert await coordinator.async_mark_alert_expected(alert_id)
+    [feedback] = coordinator.store_data.alert_feedback.values()
+    assert feedback["observed_value"] == 210
+    assert feedback["baseline_value"] == 70
+    assert earlier in coordinator.store_data.alerts
+    assert not await feed(600, 210, 3)
+
+
+async def test_quality_retries_suppressed_delivery_once_after_clear(quality_meter):
+    coordinator, feed, sent = quality_meter
+    [first] = await feed(500, 220, 3)
+    original = notifications_module.notification_id_for_alert(first)
+    assert await coordinator.async_mark_alert_expected(original)
+    await feed(500, 80)
+    await feed(500, 80, seconds=7200)
+    await feed(500, 80, 4)
+    assert not await feed(500, 220, 4)
+    assert len(sent) == 1
+    [(key, decision)] = coordinator.store_data.alert_feedback.items()
+    assert await coordinator.evidence_actions.async_clear_feedback(
+        key, decision["decided_at"]
+    )
+    [active] = await feed(500, 220, 4)
+    assert len(sent) == 2
+    current = notifications_module.notification_id_for_alert(active)
+    assert current != original
+    assert await coordinator.async_acknowledge_alert(current)
+    assert not await feed(500, 220, 4)
+    assert len(sent) == 2
 
 
 @pytest.mark.asyncio

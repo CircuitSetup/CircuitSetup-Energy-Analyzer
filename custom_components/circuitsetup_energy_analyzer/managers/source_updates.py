@@ -9,10 +9,14 @@ from typing import Any
 from homeassistant.core import callback
 from homeassistant.helpers.event import async_track_state_report_event
 
-from ..models import SensorRole
+from ..models import CircuitConfig, SensorRole
 from ..normalize import STALE_AFTER
 from ..notifications import POWER_QUALITY_ALERT_FEATURES
-from ..power_quality import MAX_QUALITY_AGE_SECONDS
+from ..power_quality import (
+    MAX_QUALITY_AGE_SECONDS,
+    QUALITY_ALIGNMENT_SECONDS,
+    QUALITY_SECONDARY_ROLES,
+)
 from ..profiles import supports_power_quality_analysis
 
 LOOP_LAG_SAMPLE_SECONDS = 0.1
@@ -49,6 +53,7 @@ class SourceUpdateManager:
         self._latest_source_update_at: float | None = None
         self._unsub_state_change: Any = None
         self._unsub_quality_reports: Callable[[], None] | None = None
+        self._quality_configs: list[CircuitConfig] = []
         self._quality_expiry_handle: asyncio.TimerHandle | None = None
         self._power_expiry_handle: asyncio.TimerHandle | None = None
         self._loop_lag_handle: asyncio.TimerHandle | None = None
@@ -96,22 +101,18 @@ class SourceUpdateManager:
         owner = self._coordinator
         if not hasattr(getattr(owner.hass, "bus", None), "async_listen"):
             return
-        secondary = {
-            SensorRole.REACTIVE_POWER,
-            SensorRole.APPARENT_POWER,
-            SensorRole.POWER_FACTOR,
-        }
         watts: set[str] = set()
         sources: set[str] = set()
         for config in owner.circuit_configs:
             if not supports_power_quality_analysis(config) or not any(
-                s.role in secondary for s in config.sensors
+                s.role in QUALITY_SECONDARY_ROLES for s in config.sensors
             ):
                 continue
+            self._quality_configs.append(config)
             for sensor in config.sensors:
                 if sensor.role is SensorRole.REAL_POWER:
                     watts.add(sensor.entity_id)
-                elif sensor.role in secondary:
+                elif sensor.role in QUALITY_SECONDARY_ROLES:
                     sources.add(sensor.entity_id)
         watts.intersection_update(self.source_entities)
         if not watts:
@@ -137,6 +138,7 @@ class SourceUpdateManager:
         )
 
     def _stop_quality_reports(self) -> None:
+        self._quality_configs.clear()
         if self._unsub_quality_reports is not None:
             self._unsub_quality_reports()
             self._unsub_quality_reports = None
@@ -312,8 +314,12 @@ class SourceUpdateManager:
         try:
             if self._analysis_interval_seconds > 0.0:
                 await asyncio.sleep(self._analysis_interval_seconds)
+            alignment_delay = self._quality_alignment_delay()
             changed_entities = tuple(sorted(self._pending_analysis_entities))
             self._pending_analysis_entities.clear()
+            # Leave writes during this bounded wait queued for the next pass.
+            if alignment_delay:
+                await asyncio.sleep(alignment_delay)
             if not self._coordinator.started or not changed_entities:
                 return
             loop = asyncio.get_running_loop()
@@ -336,6 +342,43 @@ class SourceUpdateManager:
                 self._analysis_update_task = asyncio.create_task(
                     self.async_process_pending_analysis()
                 )
+
+    def _quality_alignment_delay(self) -> float:
+        if not self._quality_configs or not self._coordinator.started:
+            return 0.0
+        owner = self._coordinator
+        now = owner.current_time()
+        delay = 0.0
+        for config in self._quality_configs:
+            if not any(
+                sensor.entity_id in self._pending_analysis_entities
+                or sensor.entity_id in self._pending_source_update_entities
+                for sensor in config.sensors
+            ):
+                continue
+            states = owner.source_samples.source_states_for(config, now)
+            watts = [
+                states[sensor.entity_id].last_updated
+                for sensor in config.sensors
+                if sensor.role is SensorRole.REAL_POWER and sensor.entity_id in states
+            ]
+            if not watts or any(stamp.tzinfo is None for stamp in watts):
+                continue
+            latest = max(watts)
+            age = (now - latest).total_seconds()
+            if not 0 <= age < QUALITY_ALIGNMENT_SECONDS:
+                continue
+            oldest_aligned = latest - timedelta(seconds=QUALITY_ALIGNMENT_SECONDS)
+            if any(
+                sensor.entity_id not in states
+                or states[sensor.entity_id].last_updated.tzinfo is None
+                or states[sensor.entity_id].last_updated < oldest_aligned
+                for sensor in config.sensors
+                if sensor.role is SensorRole.REAL_POWER
+                or sensor.role in QUALITY_SECONDARY_ROLES
+            ):
+                delay = max(delay, QUALITY_ALIGNMENT_SECONDS - age)
+        return delay
 
     async def _async_wait_for_source_update_batch(self) -> None:
         while True:

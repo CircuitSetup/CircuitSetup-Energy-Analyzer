@@ -188,6 +188,20 @@ class NotificationController:
             notifications.notification_id_for_alert(alert): alert
             for alert in getattr(self._coordinator.store_data, "alerts", ())
         }
+        # A still-active warning may have qualified during a temporary suppression.
+        active = getattr(self._coordinator.state, "active_alerts_by_circuit", {})
+        for circuit_id, alerts in active.items():
+            if (
+                evaluated_circuit_ids is not None
+                and circuit_id not in evaluated_circuit_ids
+            ):
+                continue
+            for alert in alerts:
+                if alert.feature not in notifications.POWER_QUALITY_ALERT_FEATURES:
+                    continue
+                alert_id = notifications.notification_id_for_alert(alert)
+                if alert_id in alerts_by_id and alert_id not in self.notified_alert_ids:
+                    await self.async_notify_alert(alert)
         recovered_by_appliance: dict[
             tuple[str, str],
             tuple[str, AlertEvidence],
@@ -218,6 +232,14 @@ class NotificationController:
                 )
                 and self.learning_allows_alert(recovered_alert)
                 and self._is_actionable_alert(recovered_alert)
+                and (
+                    "notification_key" not in recovered_alert.features
+                    or recovered_alert.feature
+                    not in notifications.POWER_QUALITY_ALERT_FEATURES
+                    or self._coordinator._power_quality_processor.confirmed_recovery(
+                        recovered_alert
+                    )
+                )
                 and not any(
                     self._is_actionable_alert(active_alert)
                     and self._appliance_key(active_alert)

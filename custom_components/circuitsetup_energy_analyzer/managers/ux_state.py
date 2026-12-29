@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from time import monotonic
 from typing import Any
@@ -30,7 +30,13 @@ from ..normalize import NormalizedCircuitSample
 from ..operating_detection import resolve_operating_detection_from_settings
 from ..state import circuit_is_learning
 from ..usage import _coerce_days, _usage_for_date
-from ..ux import data_quality_checklist, health_summary, learning_progress
+from ..ux import (
+    LearningBaselineInputs,
+    data_quality_checklist,
+    group_learning_baselines,
+    health_summary,
+    learning_progress,
+)
 
 
 class UxStateManager:
@@ -65,8 +71,31 @@ class UxStateManager:
         coordinator._refresh_settings_recommendation_state(now)
 
     def refresh_all(self, now: datetime, *, refresh_nilm: bool = True) -> None:
-        for config in self._coordinator.circuit_configs:
-            self.refresh_config(config, None, now, refresh_nilm=refresh_nilm)
+        configs = self._coordinator.circuit_configs
+        baselines = self.learning_baselines_by_circuit(
+            config.circuit_id for config in configs
+        )
+        for config in configs:
+            self.refresh_config(
+                config,
+                None,
+                now,
+                baseline_inputs=baselines[config.circuit_id],
+                refresh_nilm=refresh_nilm,
+            )
+
+    def learning_baselines_by_circuit(
+        self, circuit_ids: Iterable[str]
+    ) -> dict[str, LearningBaselineInputs]:
+        coordinator = self._coordinator
+        return group_learning_baselines(
+            circuit_ids,
+            coordinator.store_data.baselines,
+            (
+                (key, len(values))
+                for key, values in coordinator._baseline_values.items()
+            ),
+        )
 
     def refresh_for_circuit(self, circuit_id: str, now: datetime) -> None:
         config = self._coordinator.circuit_registry.config_for_circuit(circuit_id)
@@ -82,6 +111,7 @@ class UxStateManager:
         *,
         circuit_events: Sequence[Any] | None = None,
         circuit_alerts: Sequence[AlertEvidence] | None = None,
+        baseline_inputs: LearningBaselineInputs | None = None,
         refresh_nilm: bool = True,
     ) -> None:
         started_at = monotonic()
@@ -93,6 +123,7 @@ class UxStateManager:
                 context,
                 circuit_events=circuit_events,
                 circuit_alerts=circuit_alerts,
+                baseline_inputs=baseline_inputs,
                 refresh_nilm=refresh_nilm,
             )
         finally:
@@ -109,6 +140,7 @@ class UxStateManager:
         *,
         circuit_events: Sequence[Any] | None = None,
         circuit_alerts: Sequence[AlertEvidence] | None = None,
+        baseline_inputs: LearningBaselineInputs | None = None,
         refresh_nilm: bool = True,
     ) -> None:
         coordinator = self._coordinator
@@ -146,6 +178,10 @@ class UxStateManager:
 
         learning = circuit_is_learning(coordinator.state, circuit_id)
         suppression_reason = self.suppression_reason(circuit_id, learning)
+        if baseline_inputs is None:
+            baseline_inputs = self.learning_baselines_by_circuit((circuit_id,))[
+                circuit_id
+            ]
         progress = learning_progress(
             config,
             events=coordinator.processor_runtime.learning_events_since_restart(
@@ -153,10 +189,7 @@ class UxStateManager:
                 now,
                 events,
             ),
-            baselines=coordinator.store_data.baselines,
-            baseline_buffer_counts={
-                key: len(values) for key, values in coordinator._baseline_values.items()
-            },
+            baseline_inputs=baseline_inputs,
             now=now,
             learning=learning,
             suppression_reason=suppression_reason,

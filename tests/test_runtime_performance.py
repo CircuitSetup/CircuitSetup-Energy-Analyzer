@@ -11,6 +11,73 @@ from custom_components.circuitsetup_energy_analyzer.coordinator import (
     EnergyAnalyzerCoordinator,
 )
 from custom_components.circuitsetup_energy_analyzer.managers import processing_pipeline
+from custom_components.circuitsetup_energy_analyzer.models import BaselineStats
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("update", [False, True])
+async def test_ux_learning_progress_scans_baselines_once_per_refresh(
+    update: bool,
+) -> None:
+    class CountingBaselines(dict):
+        scans = 0
+
+        def items(self):
+            self.scans += 1
+            return super().items()
+
+    coordinator = EnergyAnalyzerCoordinator(
+        SimpleNamespace(states=SimpleNamespace(get=lambda _entity_id: None), data={}),
+        entry_data={
+            "circuits": [
+                {"circuit_id": circuit_id, "name": circuit_id, "sensors": []}
+                for circuit_id in ("garage", "garage:freezer", "kitchen")
+            ]
+        },
+    )
+    baseline = BaselineStats("reactive_power", 12, 3.0, 1.0, 2.0, 4.0, 0.8)
+    baselines = CountingBaselines(
+        {
+            "garage:freezer:pq1:abc:off:load:4:reactive_power": baseline,
+            "garage:freezer:pq1:abc:off:load:13:reactive_power": baseline,
+        }
+    )
+    pending = CountingBaselines(
+        {
+            "garage:freezer:pq1:abc:off:load:4:reactive_power": [1.0] * 4,
+            "garage:freezer:pq1:abc:off:load:13:reactive_power": [1.0] * 2,
+            "garage:freezer:reactive_power": [1.0] * 3,
+            "kitchen:voltage": [120.0],
+        }
+    )
+    coordinator.store_data.baselines = baselines
+    coordinator._baseline_values = pending
+
+    if update:
+        await coordinator.async_process_update(changed_entities=())
+    else:
+        coordinator.refresh_all_ux_state(coordinator.current_time())
+
+    progress = coordinator.state.learning_progress_by_circuit
+    assert progress["garage:freezer"]["learned_feature_count"] == 1
+    assert progress["garage:freezer"]["baseline_confidence"] == 0.8
+    assert progress["garage:freezer"]["pending_feature_samples"] == {
+        "reactive_power": 4,
+    }
+    assert progress["garage"]["learned_feature_count"] == 0
+    assert progress["garage"]["pending_feature_samples"] == {}
+    assert progress["kitchen"]["pending_feature_samples"] == {"voltage": 1}
+    assert (baselines.scans, pending.scans) == (1, 1)
+
+    pending["garage:freezer:reactive_power"].extend([2.0, 3.0])
+    coordinator.refresh_ux_state_for_circuit(
+        "garage:freezer", coordinator.current_time()
+    )
+    assert progress["garage:freezer"]["pending_feature_samples"] == {
+        "reactive_power": 5,
+    }
+    assert progress["garage"]["pending_feature_samples"] == {}
+    assert (baselines.scans, pending.scans) == (2, 2)
 
 
 @pytest.mark.asyncio

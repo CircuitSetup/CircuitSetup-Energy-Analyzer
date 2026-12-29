@@ -75,8 +75,15 @@ class SourceSampleBuilder:
         left_sample = build_circuit_sample(left_config, states, now)
         right_sample = build_circuit_sample(right_config, states, now)
         leg_samples = (left_sample, right_sample)
-        right_times = dict(right_sample.source_updated_at_by_role)
         aggregated = aggregate_dual_phase(config.circuit_id, left_sample, right_sample)
+        left_times, right_times = (
+            dict(leg.source_updated_at_by_role) for leg in leg_samples
+        )
+        if aggregated.average_power_factor is not None:
+            for leg, times in zip(leg_samples, (left_times, right_times), strict=True):
+                # A zero-VA leg contributes its VA reading, but no PF reading.
+                if leg.apparent_power == 0 and SensorRole.APPARENT_POWER in times:
+                    times[SensorRole.POWER_FACTOR] = times[SensorRole.APPARENT_POWER]
         peak_current = _max_sample_value(leg_samples, "peak_current")
         quality_issues = aggregated.quality_issues
         untagged_peaks = tuple(
@@ -136,7 +143,7 @@ class SourceSampleBuilder:
             ),
             dual_source_times=tuple(
                 (role, stamp, right_times[role])
-                for role, stamp in left_sample.source_updated_at_by_role
+                for role, stamp in left_times.items()
                 if role in right_times
             ),
         )

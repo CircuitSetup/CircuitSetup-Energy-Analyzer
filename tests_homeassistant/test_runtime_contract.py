@@ -84,15 +84,43 @@ async def test_watch_accepts_only_fresh_unchanged_reports_and_unsubscribes(hass)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stop_before_expiry", [False, True], ids=["expire", "stop"])
 async def test_power_quality_tracks_unchanged_writes_and_silent_expiry(
-    hass, monkeypatch
+    hass, monkeypatch, stop_before_expiry
 ):
-    watts, var = "sensor.meter_watts", "sensor.meter_var"
+    watts, va, var = "sensor.meter_watts", "sensor.meter_va", "sensor.meter_var"
     attrs = {"unit_of_measurement": "W"}
-    hass.states.async_set(watts, "4", attrs)
-    hass.states.async_set(var, "-1", {"unit_of_measurement": "var"})
+    loop = asyncio.get_running_loop()
+    monotonic_start = loop.time()
+    monkeypatch.setattr(loop, "slow_callback_duration", 1.0)
+    wall_start = datetime.now(UTC)
+    elapsed = 0.0
+    running_analysis = None
+
+    def report(entity_id, value, attributes, *, at=None):
+        at = elapsed if at is None else at
+        stamp = wall_start + timedelta(seconds=at)
+        hass.states.async_set(entity_id, value, attributes, timestamp=stamp.timestamp())
+
+    def report_power(*, at=None):
+        report(watts, "4", attrs, at=at)
+        report(va, "110", {"unit_of_measurement": "VA"}, at=at)
+
+    async def advance_to(target):
+        nonlocal elapsed
+        while elapsed < target:
+            elapsed = min(target, elapsed + 0.25)
+            for _ in range(4):
+                await asyncio.sleep(0)
+            # Executor throughput should not advance the simulated meter clock.
+            if running_analysis and not running_analysis.done():
+                await running_analysis
+
+    monkeypatch.setattr(loop, "time", lambda: monotonic_start + elapsed)
+    var_attrs = {"unit_of_measurement": "var"}
+    report_power(at=-5)
+    report(var, "-1", var_attrs, at=-4)
     updated = hass.states.get(watts).last_updated
-    offset = timedelta()
     coordinator = EnergyAnalyzerCoordinator(
         hass,
         store_data=FeatureStoreData(
@@ -118,18 +146,15 @@ async def test_power_quality_tracks_unchanged_writes_and_silent_expiry(
                     "mode": "single_phase",
                     "sensors": [
                         {"entity_id": watts, "role": "real_power"},
+                        {"entity_id": va, "role": "apparent_power"},
                         {"entity_id": var, "role": "reactive_power"},
                     ],
                 }
             ]
         },
-        now_fn=lambda: max(
-            hass.states.get(watts).last_reported, hass.states.get(var).last_reported
-        ) + offset,
+        now_fn=lambda: wall_start + timedelta(seconds=elapsed),
     )
     manager = coordinator.source_updates
-    monkeypatch.setattr(manager, "_debounce_seconds", 0.001)
-    monkeypatch.setattr(manager, "_analysis_interval_seconds", 0)
     monkeypatch.setattr(
         coordinator._power_quality_processor, "_learning_mature", lambda *_: True
     )
@@ -141,28 +166,85 @@ async def test_power_quality_tracks_unchanged_writes_and_silent_expiry(
             if a.feature == "reactive_shift_under_stable_real_power"
         ]
 
-    await coordinator.async_start([watts, var])
+    await coordinator.async_start([watts, va, var])
+    process_update = coordinator.async_process_update
+    pass_times = []
+
+    async def record_analysis(**kwargs):
+        nonlocal running_analysis
+        running_analysis = asyncio.current_task()
+        pass_times.append(elapsed)
+        return await process_update(**kwargs)
+
+    monkeypatch.setattr(coordinator, "async_process_update", record_analysis)
     try:
-        for index in range(18):
-            hass.states.async_set(watts, "4", attrs)
-            hass.states.async_set(
-                var, "-1" if index < 15 else "-100", {"unit_of_measurement": "var"}
-            )
-            await hass.async_block_till_done()
-            task = manager.source_update_task
-            if task:
-                await task
-            assert hass.states.get(watts).last_updated == updated
-            assert bool(quality_alerts()) == (index == 17)
+        report_power()
+        for _ in range(4):
+            await asyncio.sleep(0)
+        await advance_to(1)
+        report(var, "-1", var_attrs)
+        await advance_to(5)
+        report_power()
+        await advance_to(5.99)
+        assert not pass_times
+        # New watts during the wait must still get a pass for their late VAR.
+        await advance_to(6.25)
+        report_power()
+        await advance_to(7.25)
+        assert len(pass_times) == 1
+        await advance_to(7.5)
+        report(var, "-1", var_attrs)
+        await advance_to(14)
+        assert len(pass_times) == 2
+        history = coordinator._power_quality_processor._history["charger"]
+        assert history.last_at == wall_start + timedelta(seconds=6.25)
+        assert history.last_times[SensorRole.REACTIVE_POWER] == (
+            wall_start + timedelta(seconds=7.5),
+        )
+
+        first_expiry = None
+        for index in range(3, 60):
+            await advance_to(index * 5)
+            if quality_alerts():
+                expiry = manager._quality_expiry_handle
+                assert expiry is not None
+                if first_expiry is None:
+                    first_expiry = expiry
+                elif first_expiry.cancelled() and expiry.when() > first_expiry.when():
+                    break
+            report_power()
+            await advance_to(index * 5 + 1)
+            report(var, "-1" if index < 40 else "-100", var_attrs)
+        else:
+            pytest.fail("Staggered meter writes did not trigger and re-arm an alert")
+
+        await advance_to(elapsed + 8)
         [alert] = quality_alerts()
-        assert alert.repeated_count == 3
+        assert alert.repeated_count >= 3
         assert alert.baseline_value == -1
         assert alert.observed_value == -100
-        assert manager._quality_expiry_handle is not None
-        offset = timedelta(seconds=61)
-        manager._quality_expiry_handle._run()
-        await manager.source_update_task
-        assert not quality_alerts()
+        assert hass.states.get(watts).last_updated == updated
+        expiry = manager._quality_expiry_handle
+        assert expiry is not None
+        deadline = expiry.when() - monotonic_start
+        assert deadline == pytest.approx(
+            (alert.timestamp - wall_start).total_seconds() + 60, abs=0.01
+        )
+        await advance_to(deadline - 0.25)
+        assert quality_alerts()
+        assert manager.source_update_task is None
+        if stop_before_expiry:
+            await coordinator.async_stop()
+            assert expiry.cancelled()
+            pass_count = len(pass_times)
+            await advance_to(deadline + 7)
+            assert len(pass_times) == pass_count
+        else:
+            await advance_to(deadline + 0.25)
+            assert manager.source_update_task is not None
+            await advance_to(deadline + 7)
+            assert pass_times[-1] >= deadline
+            assert not quality_alerts()
     finally:
         await coordinator.async_stop()
     assert manager._quality_expiry_handle is None
