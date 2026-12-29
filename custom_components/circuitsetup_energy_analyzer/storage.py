@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -946,7 +947,14 @@ class FeatureStore:
 
         self._hass = hass
         store_options = {}
-        if "serialize_in_event_loop" in signature(HAStore).parameters:
+        # HA's constructor can reference types imported only for type checking.
+        if sys.version_info >= (3, 14):
+            from annotationlib import Format
+
+            parameters = signature(HAStore, annotation_format=Format.STRING).parameters
+        else:
+            parameters = signature(HAStore).parameters
+        if "serialize_in_event_loop" in parameters:
             store_options["serialize_in_event_loop"] = False
         self._store: Store[dict[str, Any]] = _CurrentOnlyStore(
             hass,

@@ -25,6 +25,8 @@ from ..normalize import NormalizedCircuitSample
 from ..operating_detection import resolve_operating_detection
 from ..power_quality import (
     MAX_QUALITY_AGE_SECONDS,
+    QUALITY_ALIGNMENT_SECONDS,
+    QUALITY_SECONDARY_ROLES,
     PowerQualityEvidence,
     comparable_watts,
     extract_power_quality_features,
@@ -50,16 +52,20 @@ class _CircuitHistory:
     centers: dict[str, float] = field(default_factory=dict)
     current: str = ""
     last_at: datetime | None = None
+    waiting_since: datetime | None = None
     last_times: dict[SensorRole, tuple[datetime, ...]] = field(default_factory=dict)
     recent_watts: deque[float] = field(default_factory=lambda: deque(maxlen=3))
     episode: tuple[str, str, bool, float] | None = None
     active: AlertEvidence | None = None
+    acknowledged: bool = False
+    recovered_key: str | None = None
 
     def interrupt(self, policy: AlertPolicy) -> None:
         if self.episode:
             policy.reset_episode(self.config.circuit_id, self.episode[0])
         self.episode = None
         self.active = None
+        self.acknowledged = False
 
     def match(
         self, mode: str, watts: float, stored: Mapping[str, BaselineStats]
@@ -71,19 +77,24 @@ class _CircuitHistory:
                 for key, center in self.centers.items()
                 if key.startswith(prefix) and comparable_watts(watts, center)
             ),
-            key=lambda key: abs(watts - self.centers[key]),
+            key=lambda key: (
+                key + "real_power" not in stored,
+                abs(watts - self.centers[key]),
+            ),
             default=None,
         )
         if nearest is not None:
-            # Keep hysteresis near a boundary, but recognize a known plateau.
+            # A provisional range must never take samples from a learned one.
             if (
                 self.current.startswith(prefix)
                 and comparable_watts(watts, self.centers[self.current])
                 and (
-                    self.current + "real_power" not in stored
-                    or nearest + "real_power" not in stored
-                    or 2 * abs(watts - self.centers[nearest])
-                    >= abs(watts - self.centers[self.current])
+                    nearest + "real_power" not in stored
+                    or (
+                        self.current + "real_power" in stored
+                        and 2 * abs(watts - self.centers[nearest])
+                        >= abs(watts - self.centers[self.current])
+                    )
                 )
             ):
                 return self.current
@@ -113,8 +124,9 @@ class _CircuitHistory:
 
 def _aligned_sample(
     sample: NormalizedCircuitSample, stamp: datetime, history: _CircuitHistory
-) -> NormalizedCircuitSample | None:
+) -> tuple[NormalizedCircuitSample, dict[SensorRole, tuple[datetime, ...]]] | None:
     """Only compare measurements from the same meter update, including both legs."""
+    accepted: dict[SensorRole, tuple[datetime, ...]] = {}
     times = dict(sample.source_updated_at_by_role)
     pairs = {role: (a, b) for role, a, b in sample.dual_source_times}
     split = bool(pairs) or (
@@ -127,7 +139,7 @@ def _aligned_sample(
         if not stamps or not all(
             at is not None
             and at.tzinfo is not None
-            and abs((at - stamp).total_seconds()) <= 2
+            and abs((at - stamp).total_seconds()) <= QUALITY_ALIGNMENT_SECONDS
             and at <= sample.timestamp
             for at in stamps
         ):
@@ -138,23 +150,19 @@ def _aligned_sample(
             or any(at <= old for at, old in zip(stamps, previous, strict=True))
         ):
             return False
-        history.last_times[role] = stamps
+        accepted[role] = stamps
         return True
 
     if not aligned(SensorRole.REAL_POWER):
         return None
     missing = {
         role.value: None
-        for role in (
-            SensorRole.APPARENT_POWER,
-            SensorRole.REACTIVE_POWER,
-            SensorRole.POWER_FACTOR,
-        )
+        for role in QUALITY_SECONDARY_ROLES
         if getattr(sample, role.value) is not None and not aligned(role)
     }
     if split and (sample.apparent_power is None or "apparent_power" in missing):
         missing["power_factor"] = None
-    return replace(sample, **missing) if missing else sample
+    return (replace(sample, **missing) if missing else sample), accepted
 
 
 @dataclass(slots=True)
@@ -190,6 +198,25 @@ class PowerQualityProcessor:
         for key in list(self._baseline_values):
             if key.startswith(f"{circuit_id}:pq1:"):
                 del self._baseline_values[key]
+
+    def acknowledge(self, alert: AlertEvidence) -> None:
+        """Keep a retired episode out of the active list until it ends."""
+        history = self._history.get(alert.circuit_id)
+        if history and history.active and (
+            history.active.features["notification_key"]
+            == alert.features.get("notification_key")
+        ):
+            history.active = None
+            history.acknowledged = True
+
+    def confirmed_recovery(self, alert: AlertEvidence) -> bool:
+        """Only a comparable, normal reading can establish recovery."""
+        history = self._history.get(alert.circuit_id)
+        return bool(
+            history
+            and history.recovered_key
+            and history.recovered_key == alert.features.get("notification_key")
+        )
 
     def _restore(
         self, config: CircuitConfig, stored: dict[str, BaselineStats]
@@ -288,6 +315,7 @@ class PowerQualityProcessor:
         result = PowerQualityResult()
         if history is None or history.config != circuit_config:
             history, result.store_dirty = self._restore(circuit_config, stored)
+        history.recovered_key = None
 
         mature = self._learning_mature(circuit_config, context.now)
         watts = sample.real_power
@@ -319,6 +347,7 @@ class PowerQualityProcessor:
             or not 0 <= (context.now - stamp).total_seconds() <= MAX_QUALITY_AGE_SECONDS
         ):
             history.interrupt(policy)
+            history.waiting_since = None
             history.current = ""
             history.recent_watts.clear()
             result.clear_power_quality_state = circuit_id
@@ -327,6 +356,13 @@ class PowerQualityProcessor:
         if history.last_at is not None:
             gap = (stamp - history.last_at).total_seconds()
             if gap <= 0:
+                if (
+                    history.episode
+                    and history.episode[1] not in extract_power_quality_features(sample)
+                ):
+                    history.interrupt(policy)
+                    result.clear_power_quality_state = circuit_id
+                    return result
                 if history.active:
                     result.preserved_alerts.append(history.active)
                 return result
@@ -340,12 +376,30 @@ class PowerQualityProcessor:
                 history.interrupt(policy)
                 history.current = ""
                 history.recent_watts.clear()
-        aligned = _aligned_sample(sample, stamp, history)
-        if aligned is None:
+        readings = _aligned_sample(sample, stamp, history)
+        if readings is None:
             history.interrupt(policy)
             history.recent_watts.clear()
             result.clear_power_quality_state = circuit_id
             return result
+        aligned, accepted = readings
+        # Faster watt reports must not restart the wait for a stalled channel.
+        waiting_since = history.waiting_since or stamp
+        if (
+            (context.now - waiting_since).total_seconds() < QUALITY_ALIGNMENT_SECONDS
+            and any(
+                s.role in QUALITY_SECONDARY_ROLES
+                and s.role not in accepted
+                and getattr(sample, s.role.value) is not None
+                for s in circuit_config.sensors
+            )
+        ):
+            history.waiting_since = waiting_since
+            if history.active:
+                result.preserved_alerts.append(history.active)
+            return result
+        history.waiting_since = None
+        history.last_times.update(accepted)
         history.last_at = stamp
         mode = (
             f"{state}:{sample.power_flow_direction or circuit_config.power_flow.value}"
@@ -381,6 +435,12 @@ class PowerQualityProcessor:
             power_quality_state_updates(circuit_id, scores, evidence)
         )
         if not mature or evidence is None:
+            if mature and history.active and any(
+                score.feature == history.active.value_metric
+                and score.score < policy.min_average_score
+                for score in scores
+            ):
+                history.recovered_key = history.active.features["notification_key"]
             history.interrupt(policy)
             return result
 
@@ -394,6 +454,8 @@ class PowerQualityProcessor:
             history.interrupt(policy)
             policy.reset_episode(circuit_id, evidence.feature)
             history.episode = episode
+        if history.acknowledged:
+            return result
 
         details = dict(evidence.features)
         reference_w = baselines["real_power"].median
@@ -405,6 +467,12 @@ class PowerQualityProcessor:
             baseline_power_w=reference_w,
             sample_count=baselines[evidence.metric].sample_count,
             relationship_threshold=policy.min_average_score,
+        )
+        # The policy's first_seen slides with its confirmation window.
+        details["notification_key"] = (
+            history.active.features["notification_key"]
+            if history.active
+            else sha256(f"{key}{episode}:{stamp.isoformat()}".encode()).hexdigest()[:20]
         )
         if "reactive_power" in baselines:
             details["var_delta"] = (

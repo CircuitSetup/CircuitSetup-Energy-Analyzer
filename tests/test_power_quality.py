@@ -25,7 +25,6 @@ from custom_components.circuitsetup_energy_analyzer.notifications import (
 )
 from custom_components.circuitsetup_energy_analyzer.power_quality import (
     MIN_RELATIONSHIP_SCORE,
-    MOTOR_PROFILES,
     RESISTIVE_PROFILES,
     extract_power_quality_features,
     relationship_rms_score,
@@ -53,10 +52,8 @@ RELATIONSHIP_EVIDENCE_FEATURES = {
 }
 
 
-def test_mini_split_is_a_motor_not_resistive_load() -> None:
-    assert ApplianceProfile.MINI_SPLIT in MOTOR_PROFILES
+def test_heat_pump_profiles_are_not_resistive_loads() -> None:
     assert ApplianceProfile.MINI_SPLIT not in RESISTIVE_PROFILES
-    assert ApplianceProfile.HEAT_PUMP in MOTOR_PROFILES
     assert ApplianceProfile.HEAT_PUMP not in RESISTIVE_PROFILES
 
 
@@ -147,6 +144,7 @@ class Meter:
                     else t,
                 )
                 for role, t in times.items()
+                if self.config.mode is CircuitMode.DUAL_PHASE
             ),
         )
         context = SimpleNamespace(
@@ -155,7 +153,7 @@ class Meter:
                 energy_usage_evidence_by_circuit=self.energy_evidence,
                 operating_state_snapshot_by_circuit={
                     "fridge": {"state": state, "stable_state": state}
-                }
+                },
             ),
             store_data=self.store,
         )
@@ -249,6 +247,53 @@ def test_episode_respects_configured_meter_gap():
     assert meter.read(4, -100).alerts
 
 
+@pytest.mark.parametrize("watts", [100, 101, 104])
+def test_provisional_range_cannot_absorb_shift_at_known_plateau(watts):
+    meter = Meter()
+    meter.learn(100, -1, state="running")
+    meter.read(105.2, -1, state="running")
+    results = [meter.read(watts, -100, state="running") for _ in range(18)]
+    assert [i for i, result in enumerate(results, 1) if result.alerts] == [3]
+    assert [
+        b.median
+        for b in meter.store.baselines.values()
+        if b.feature == "reactive_power"
+    ] == [-1]
+
+
+@pytest.mark.parametrize("va", [None, 110])
+def test_late_var_completes_the_same_watt_report_once(va):
+    meter = Meter()
+    meter.config = replace(
+        meter.config,
+        sensors=(SensorRef("sensor.var", SensorRole.REACTIVE_POWER),),
+    )
+    for i in range(18):
+        var = -1 if i < 15 else -100
+        meter.read(4, var, va=va, skew=4)
+        result = meter.read(4, var, va=va, seconds=0)
+        assert bool(result.alerts) == (i == 17)
+        assert not meter.read(4, var, va=va, seconds=0).alerts
+    assert result.alerts[0].baseline_value == -1
+
+
+def test_continuous_watts_and_va_can_learn_while_one_var_leg_is_silent():
+    meter = Meter()
+    meter.config = replace(
+        meter.config,
+        sensors=(
+            SensorRef("sensor.var", SensorRole.REACTIVE_POWER),
+            SensorRef("sensor.va", SensorRole.APPARENT_POWER),
+        ),
+    )
+    for second in range(1, 46):
+        meter.read(4, -1, va=10, seconds=1, skew=second + 3)
+    assert {b.feature for b in meter.store.baselines.values()} == {
+        "real_power",
+        "apparent_power",
+    }
+
+
 def test_range_selection_prefers_current_until_outside_then_nearest():
     meter = Meter()
     meter.learn(100, -1, state="running")
@@ -289,9 +334,10 @@ def test_shift_during_energy_learning_notifies_once_when_ready():
 def test_overlap_uses_a_clearly_closer_learned_plateau():
     meter = Meter()
     meter.learn(100, 0, state="running")
-    meter.read(106, 100, state="running")
-    for _ in range(14):
-        meter.read(102, 100, state="running")
+    other = Meter()
+    other.learn(102, 100, state="running")
+    meter.store.baselines.update(other.store.baselines)
+    meter = Meter(meter.store)
     meter.read(96, 0, state="running")
     for _ in range(4):
         result = meter.read(102, 100, state="running")
@@ -728,8 +774,7 @@ def test_select_evidence_requires_scored_real_power_for_stable_shift() -> None:
 
     evidence = select_power_quality_evidence(config(), scores)
 
-    assert evidence is not None
-    assert evidence.feature != "reactive_shift_under_stable_real_power"
+    assert evidence is None
 
 
 def test_select_evidence_confidence_uses_lowest_contributor() -> None:
@@ -851,7 +896,7 @@ def test_select_evidence_treats_electric_heat_as_resistive_load() -> None:
     assert evidence.feature == "resistive_load_became_reactive"
 
 
-def test_select_evidence_treats_hvac_compressor_as_motor_load() -> None:
+def test_select_evidence_requires_comparable_motor_power() -> None:
     scores = score_power_quality_features(
         extract_power_quality_features(
             sample(
@@ -877,16 +922,19 @@ def test_select_evidence_treats_hvac_compressor_as_motor_load() -> None:
         scores,
     )
 
-    assert evidence is not None
-    assert evidence.feature == "motor_relationship_changed"
+    assert evidence is None
 
 
 @pytest.mark.parametrize(
-    "profile",
-    [ApplianceProfile.WASHER, ApplianceProfile.DISHWASHER],
+    ("profile", "mode"),
+    [
+        (ApplianceProfile.WASHER, CircuitMode.SINGLE_PHASE),
+        (ApplianceProfile.DISHWASHER, CircuitMode.SINGLE_PHASE),
+        (ApplianceProfile.EV_CHARGER, CircuitMode.DUAL_PHASE),
+    ],
 )
-def test_select_evidence_treats_washing_appliances_as_motor_load(
-    profile: ApplianceProfile,
+def test_select_evidence_rejects_relationship_change_at_different_load(
+    profile: ApplianceProfile, mode: CircuitMode
 ) -> None:
     scores = score_power_quality_features(
         extract_power_quality_features(
@@ -909,12 +957,33 @@ def test_select_evidence_treats_washing_appliances_as_motor_load(
     )
 
     evidence = select_power_quality_evidence(
-        config(profile, CircuitMode.SINGLE_PHASE),
+        config(profile, mode),
         scores,
     )
 
-    assert evidence is not None
-    assert evidence.feature == "motor_relationship_changed"
+    assert evidence is None
+
+
+@pytest.mark.parametrize(
+    ("profile", "mode"),
+    [
+        (ApplianceProfile.HVAC_COMPRESSOR, CircuitMode.SINGLE_PHASE),
+        (ApplianceProfile.EV_CHARGER, CircuitMode.DUAL_PHASE),
+    ],
+)
+def test_processor_compares_relationships_within_each_load_range(profile, mode):
+    meter = Meter()
+    meter.config = config(profile, mode)
+    meter.learn(800, 80, va=804, state="running")
+    meter.learn(1200, 300, va=1237, state="running")
+
+    for i in range(3):
+        result = meter.read(800, 300, va=854, state="running")
+        assert len(result.alerts) == len(result.notifications) == int(i == 2)
+    alert = result.alerts[0]
+    assert alert.feature == "reactive_shift_under_stable_real_power"
+    assert alert.features["baseline_power_w"] == 800
+    assert alert.baseline_value == 80
 
 
 def test_select_evidence_ignores_raw_var_when_real_power_changed() -> None:

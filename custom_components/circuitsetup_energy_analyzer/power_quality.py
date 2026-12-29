@@ -12,10 +12,15 @@ from .models import (
     CircuitConfig,
     CircuitMode,
     CircuitSample,
+    SensorRole,
 )
 
 DEFAULT_LOAD_FLOOR_W = 80.0
 MAX_QUALITY_AGE_SECONDS = 60
+QUALITY_ALIGNMENT_SECONDS = 2
+QUALITY_SECONDARY_ROLES = frozenset(
+    {SensorRole.REACTIVE_POWER, SensorRole.APPARENT_POWER, SensorRole.POWER_FACTOR}
+)
 MIN_RELATIONSHIP_SCORE = 1.5
 
 UNITLESS_FEATURE_SPREAD_FLOORS = {
@@ -33,24 +38,6 @@ RELATIONSHIP_FEATURE_FAMILIES = {
     "apparent_to_real_ratio": "apparent",
 }
 
-MOTOR_PROFILES = frozenset(
-    {
-        ApplianceProfile.REFRIGERATOR,
-        ApplianceProfile.FREEZER,
-        ApplianceProfile.HVAC,
-        ApplianceProfile.HVAC_COMPRESSOR,
-        ApplianceProfile.HEAT_PUMP,
-        ApplianceProfile.MINI_SPLIT,
-        ApplianceProfile.HVAC_BLOWER,
-        ApplianceProfile.WASHER,
-        ApplianceProfile.DISHWASHER,
-        ApplianceProfile.POOL_PUMP,
-        ApplianceProfile.WATER_PUMP,
-        ApplianceProfile.WELL_PUMP,
-        ApplianceProfile.SUMP_PUMP,
-        ApplianceProfile.MOTOR_LOAD,
-    }
-)
 RESISTIVE_PROFILES = frozenset(
     {
         ApplianceProfile.WATER_HEATER,
@@ -319,53 +306,6 @@ def select_power_quality_evidence(
                 apparent_score,
                 material_family_scores,
                 include_real_power=True,
-            ),
-        )
-
-    if config.mode is CircuitMode.DUAL_PHASE and rms_score >= min_relationship_score:
-        selected = _strongest(reactive_score, pf_score, apparent_score)
-        if not _score_high(selected, min_relationship_score):
-            return None
-        return _evidence(
-            "split_phase_relationship_changed",
-            "Possible issue: the combined split-phase W/VAR/VA/PF relationship "
-            "changed from its learned baseline across recent observations.",
-            selected,
-            rms_score,
-            evidence_features,
-            by_feature,
-            _contributor_feature_names(
-                selected,
-                material_family_scores,
-                include_real_power=(
-                    stable_real
-                    and selected.feature in {"reactive_power", "apparent_power"}
-                ),
-            ),
-        )
-
-    if (
-        config.appliance_profile in MOTOR_PROFILES
-        and rms_score >= min_relationship_score
-    ):
-        selected = _strongest(reactive_score, pf_score, apparent_score)
-        if not _score_high(selected, min_relationship_score):
-            return None
-        return _evidence(
-            "motor_relationship_changed",
-            "Possible issue: motor-load W/VAR/VA/PF behavior changed from its "
-            "learned baseline across recent observations.",
-            selected,
-            rms_score,
-            evidence_features,
-            by_feature,
-            _contributor_feature_names(
-                selected,
-                material_family_scores,
-                include_real_power=(
-                    stable_real
-                    and selected.feature in {"reactive_power", "apparent_power"}
-                ),
             ),
         )
 

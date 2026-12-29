@@ -298,6 +298,84 @@ def test_power_factor_weights_leg_percentages_by_apparent_power(mode):
     assert sample().power_factor is None
 
 
+@pytest.mark.parametrize(
+    ("inactive_va", "active_pf_delay", "inactive_va_delay", "expected"),
+    [
+        (0, 0, 0, 0.95),
+        (100, 0, 0, None),
+        (0, 3, 0, None),
+        (0, 0, 3, None),
+    ],
+    ids=["zero-va", "missing-loaded-pf", "stale-active-pf", "stale-zero-va"],
+)
+@pytest.mark.parametrize("active_leg", ["a", "b"])
+def test_dual_phase_processor_learns_pf_from_contributing_legs(
+    inactive_va, active_pf_delay, inactive_va_delay, expected, active_leg
+):
+    now = [datetime(2026, 11, 1, 12, tzinfo=UTC)]
+    inactive_leg = "b" if active_leg == "a" else "a"
+    coordinator = _coordinator(
+        now,
+        [
+            ("sensor.active_w", "real_power", active_leg, 855, "W", now[0]),
+            ("sensor.inactive_w", "real_power", inactive_leg, 0, "W", now[0]),
+            ("sensor.active_va", "apparent_power", active_leg, 900, "VA", now[0]),
+            (
+                "sensor.inactive_va",
+                "apparent_power",
+                inactive_leg,
+                inactive_va,
+                "VA",
+                now[0],
+            ),
+            ("sensor.active_pf", "power_factor", active_leg, 95, "%", now[0]),
+            (
+                "sensor.inactive_pf",
+                "power_factor",
+                inactive_leg,
+                "unavailable",
+                "%",
+                now[0],
+            ),
+        ],
+    )
+    config = coordinator.circuit_configs[0]
+    context = SimpleNamespace(
+        now=now[0],
+        store_data=coordinator.store_data,
+        state=SimpleNamespace(
+            operating_state_snapshot_by_circuit={
+                "dryer": {"state": "running", "stable_state": "running"}
+            },
+        ),
+    )
+    delays = {
+        "sensor.active_pf": active_pf_delay,
+        "sensor.inactive_va": inactive_va_delay,
+    }
+    for _ in range(15):
+        now[0] += timedelta(seconds=10)
+        for entity, state in coordinator.hass.states.items():
+            state.last_updated = now[0] - timedelta(seconds=delays.get(entity, 0))
+        # A stale secondary must not prevent learning watts after the alignment wait.
+        for age in (0, 2):
+            context.now = now[0] + timedelta(seconds=age)
+            sample = coordinator.source_samples.sample_for_config(config, context.now)
+            coordinator._power_quality_processor.process(sample, config, context)
+
+    baselines = coordinator.store_data.baselines
+    assert any(
+        key.startswith("dryer:pq1:") and key.endswith(":real_power")
+        for key in baselines
+    )
+    learned_pf = [
+        stats.median
+        for key, stats in baselines.items()
+        if key.startswith("dryer:pq1:") and key.endswith(":power_factor")
+    ]
+    assert learned_pf == ([] if expected is None else pytest.approx([expected]))
+
+
 @pytest.mark.asyncio
 async def test_startup_and_silent_expiry_refresh_only_displayed_power(monkeypatch):
     now = [datetime(2026, 11, 1, 12, tzinfo=UTC)]

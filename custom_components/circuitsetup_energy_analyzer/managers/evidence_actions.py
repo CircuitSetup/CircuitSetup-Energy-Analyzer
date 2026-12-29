@@ -59,11 +59,14 @@ class EvidenceActionController:
     async def async_acknowledge_alert(self, alert_id: str) -> bool:
         """Acknowledge an active alert evidence item."""
         coordinator = self._coordinator
-        if self.alert_for_id(alert_id) is None:
+        alert = self.alert_for_id(alert_id)
+        if alert is None:
             return False
         await coordinator.notification_controller.async_dismiss_alert_notification(
             alert_id
         )
+        if alert.feature in notifications.POWER_QUALITY_ALERT_FEATURES:
+            coordinator._power_quality_processor.acknowledge(alert)
         self.retire_alert_id(alert_id)
         now = coordinator.current_time()
         coordinator.refresh_all_ux_state(now)
@@ -524,14 +527,15 @@ class EvidenceActionController:
 
     def alert_for_id(self, alert_id: str) -> AlertEvidence | None:
         """Return a stored or active alert by notification id."""
-        alerts = list(self._coordinator.store_data.alerts)
         for active_alerts in getattr(
             self._coordinator.state,
             "active_alerts_by_circuit",
             {},
         ).values():
-            alerts.extend(active_alerts)
-        for alert in alerts:
+            for alert in active_alerts:
+                if notifications.notification_id_for_alert(alert) == alert_id:
+                    return alert
+        for alert in reversed(self._coordinator.store_data.alerts):
             if notifications.notification_id_for_alert(alert) == alert_id:
                 return alert
         return None

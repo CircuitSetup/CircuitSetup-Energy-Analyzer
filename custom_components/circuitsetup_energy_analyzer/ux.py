@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -412,12 +412,40 @@ def data_quality_checklist(
     }
 
 
+type LearningBaselineInputs = tuple[list[BaselineStats], dict[str, int]]
+
+
+def group_learning_baselines(
+    circuit_ids: Iterable[str],
+    baselines: Mapping[str, BaselineStats],
+    baseline_buffer_counts: Iterable[tuple[str, int]],
+) -> dict[str, LearningBaselineInputs]:
+    """Collect stored stats and maximum pending feature counts for a UX refresh."""
+    grouped: dict[str, LearningBaselineInputs] = {
+        circuit_id: ([], {}) for circuit_id in circuit_ids
+    }
+
+    def owner(key: str) -> str:
+        # Circuit IDs can contain colons. Only pq1 has a range before the feature.
+        prefix = key.rpartition(":")[0]
+        return prefix if prefix in grouped else prefix.rpartition(":pq1:")[0]
+
+    for key, baseline in baselines.items():
+        if inputs := grouped.get(owner(key)):
+            inputs[0].append(baseline)
+    for key, count in baseline_buffer_counts:
+        if inputs := grouped.get(owner(key)):
+            feature = key.rpartition(":")[2]
+            pending = inputs[1]
+            pending[feature] = max(pending.get(feature, 0), int(count))
+    return grouped
+
+
 def learning_progress(
     config: CircuitConfig,
     *,
     events: Sequence[CircuitEvent],
-    baselines: Mapping[str, BaselineStats],
-    baseline_buffer_counts: Mapping[str, int],
+    baseline_inputs: LearningBaselineInputs,
     now: datetime,
     learning: bool,
     suppression_reason: str | None,
@@ -426,11 +454,7 @@ def learning_progress(
     circuit_events = [
         event for event in events if event.circuit_id == config.circuit_id
     ]
-    circuit_baselines = _values_for_circuit(config.circuit_id, baselines)
-    pending_samples = _pending_samples_for_circuit(
-        config.circuit_id,
-        baseline_buffer_counts,
-    )
+    circuit_baselines, pending_samples = baseline_inputs
     confidences = [baseline.confidence for baseline in circuit_baselines]
 
     return {
@@ -516,30 +540,6 @@ def _coverage(expected_roles: set[SensorRole], present_roles: set[SensorRole]) -
     if not expected_roles:
         return 1.0
     return round(len(expected_roles & present_roles) / len(expected_roles), 3)
-
-
-def _values_for_circuit(
-    circuit_id: str,
-    values: Mapping[str, BaselineStats],
-) -> list[BaselineStats]:
-    prefix = f"{circuit_id}:"
-    return [value for key, value in values.items() if str(key).startswith(prefix)]
-
-
-def _pending_samples_for_circuit(
-    circuit_id: str,
-    baseline_buffer_counts: Mapping[str, int],
-) -> dict[str, int]:
-    prefix = f"{circuit_id}:"
-    pending: dict[str, int] = {}
-    for key, value in baseline_buffer_counts.items():
-        if not key.startswith(prefix):
-            continue
-        feature = key[len(prefix):]
-        if feature.startswith("pq1:"):
-            feature = feature.rsplit(":", 1)[-1]
-        pending[feature] = max(pending.get(feature, 0), int(value))
-    return pending
 
 
 def _baseline_age_days(events: Sequence[CircuitEvent], now: datetime) -> float:

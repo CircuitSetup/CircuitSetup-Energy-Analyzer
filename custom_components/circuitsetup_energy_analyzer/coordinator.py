@@ -72,6 +72,7 @@ from .storage import (
     FeatureStoreData,
 )
 from .ux import (
+    LearningBaselineInputs,
     canonicalize_sensitivity_config,
 )
 from .watch_runtime import WatchRuntime
@@ -895,6 +896,9 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
         )
         events_by_circuit = _items_by_circuit(self.store_data.events)
         alerts_by_circuit = _items_by_circuit(self.store_data.alerts)
+        learning_baselines = self.ux_state.learning_baselines_by_circuit(
+            config.circuit_id for config, _ in samples
+        )
         for config, sample in samples:
             self._refresh_ux_state(
                 config,
@@ -903,6 +907,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
                 context,
                 circuit_events=events_by_circuit.get(config.circuit_id, ()),
                 circuit_alerts=alerts_by_circuit.get(config.circuit_id, ()),
+                baseline_inputs=learning_baselines[config.circuit_id],
             )
             await asyncio.sleep(0)
             if config.circuit_id not in processing_circuit_ids:
@@ -1948,6 +1953,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
         *,
         circuit_events: Iterable[CircuitEvent] | None = None,
         circuit_alerts: Iterable[AlertEvidence] | None = None,
+        baseline_inputs: LearningBaselineInputs | None = None,
     ) -> None:
         self.ux_state.refresh_config(
             config,
@@ -1956,6 +1962,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             context,
             circuit_events=circuit_events,
             circuit_alerts=circuit_alerts,
+            baseline_inputs=baseline_inputs,
         )
 
     def _latest_alert_for_circuit(self: Self, circuit_id: str) -> AlertEvidence | None:
