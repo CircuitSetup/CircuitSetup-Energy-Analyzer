@@ -322,7 +322,10 @@ async def history_action(
                 "result": {"status": "running"},
             }
             coordinator._nilm_history_job = job
-            job["task"] = hass.async_create_task(_run(hass, coordinator, source, job))
+            task = hass.async_create_task(_run(hass, coordinator, source, job))
+            job["task"] = task
+            # Keep the preview without retaining a failed replay's traceback.
+            task.add_done_callback(lambda _: job.pop("task", None))
     elif not job or job["source"] != source or token != job["token"]:
         return {"status": "expired"}
     elif action == "apply":

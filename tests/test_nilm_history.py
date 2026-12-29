@@ -685,6 +685,35 @@ def test_inferred_scale_median_includes_every_supported_run():
     assert period.observed == 2
 
 
+@pytest.mark.parametrize("status", ["no_references", "error"])
+async def test_finished_replay_releases_task_but_keeps_status(monkeypatch, status):
+    import asyncio
+    from types import SimpleNamespace
+
+    from custom_components.circuitsetup_energy_analyzer import nilm_history_ha as ha
+
+    def references(*args):
+        if status == "error":
+            raise RuntimeError("replay failed")
+        return []
+
+    monkeypatch.setattr(ha, "reference_configs", references)
+    hass = SimpleNamespace(async_create_task=asyncio.create_task)
+    meter = SimpleNamespace(circuit_configs=())
+    source = SimpleNamespace(circuit_id="mains")
+    started = await ha.history_action(hass, meter, source, "start", "")
+    task = meter._nilm_history_job["task"]
+    if status == "error":
+        with pytest.raises(RuntimeError, match="replay failed"):
+            await task
+    else:
+        await task
+
+    assert "task" not in meter._nilm_history_job
+    result = await ha.history_action(hass, meter, source, "status", started["token"])
+    assert result["status"] == status
+
+
 async def test_coordinator_stop_cancels_history_replay(monkeypatch):
     import asyncio
     from types import SimpleNamespace
