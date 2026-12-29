@@ -1809,14 +1809,16 @@ async def _dispatch_service(hass: Any, service: str, data: dict[str, Any]) -> No
                 circuit_id,
                 data.get(ATTR_NOTE, ""),
                 data.get(ATTR_DURATION),
-                data.get(ATTR_RELEARN_ON_END, False),
+                _boolean_value(
+                    data.get(ATTR_RELEARN_ON_END, False), ATTR_RELEARN_ON_END
+                ),
             )
         elif service == SERVICE_END_MAINTENANCE:
             await _call_if_present(
                 coordinator,
                 "async_end_maintenance",
                 circuit_id,
-                data.get(ATTR_RELEARN, False),
+                _boolean_value(data.get(ATTR_RELEARN, False), ATTR_RELEARN),
             )
 
 

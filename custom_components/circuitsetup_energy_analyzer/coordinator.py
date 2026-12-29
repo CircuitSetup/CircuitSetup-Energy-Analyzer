@@ -323,6 +323,23 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
         if self._startup_store_dirty:
             await self._async_save_store(self.current_time())
             self._startup_store_dirty = False
+        entities = self._with_schedule_entities(source_entities)
+        await self.source_updates.async_start(
+            tuple(dict.fromkeys((*entities, *self.watch.context_entities())))
+        )
+        self.watch.start_reports(SOURCE_STATE_UPDATE_DEBOUNCE_SECONDS)
+        await self.associations.async_start()
+        self._refresh_expected_schedule_interval_listener()
+        self.refresh_source_values()
+        listen = getattr(getattr(self.hass, "bus", None), "async_listen_once", None)
+        if listen is not None and self._unsub_shutdown is None:
+            self._unsub_shutdown = listen(
+                EVENT_HOMEASSISTANT_STOP, self._async_shutdown
+            )
+
+    def _with_schedule_entities(
+        self, source_entities: Iterable[str]
+    ) -> tuple[str, ...]:
         entities = [
             str(entity_id)
             for entity_id in source_entities
@@ -341,17 +358,14 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
             entity_id = str(raw.get("schedule_entity_id") or "").strip()
             if entity_id.startswith("schedule."):
                 entities.append(entity_id)
-        entities.extend(self.watch.context_entities())
-        await self.source_updates.async_start(tuple(dict.fromkeys(entities)))
-        self.watch.start_reports(SOURCE_STATE_UPDATE_DEBOUNCE_SECONDS)
-        await self.associations.async_start()
+        return tuple(dict.fromkeys(entities))
+
+    def refresh_schedule_subscriptions(self) -> None:
+        """Apply edited schedules without reloading learned state from disk."""
+        entities = self._with_schedule_entities(self.source_entities)
+        if entities != self.source_entities:
+            self.source_updates.replace_state_listener(entities)
         self._refresh_expected_schedule_interval_listener()
-        self.refresh_source_values()
-        listen = getattr(getattr(self.hass, "bus", None), "async_listen_once", None)
-        if listen is not None and self._unsub_shutdown is None:
-            self._unsub_shutdown = listen(
-                EVENT_HOMEASSISTANT_STOP, self._async_shutdown
-            )
 
     async def _async_shutdown(self: Self, _event: Any) -> None:
         # Home Assistant already removed the one-time listener.
@@ -1037,7 +1051,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
     async def async_pause_alerts(
         self: Self,
         circuit_id: str,
-        duration: str | None = None,
+        duration: str | timedelta | Mapping[str, Any] | None = None,
     ) -> None:
         """Pause alert notifications for a circuit."""
         await self.evidence_actions.async_pause_alerts(circuit_id, duration)
@@ -1444,7 +1458,7 @@ class EnergyAnalyzerCoordinator(DataUpdateCoordinator):
         self: Self,
         circuit_id: str,
         note: str = "",
-        duration: str | None = None,
+        duration: str | timedelta | Mapping[str, Any] | None = None,
         relearn_on_end: bool = False,
     ) -> None:
         """Mark one circuit in maintenance and pause appliance notifications."""

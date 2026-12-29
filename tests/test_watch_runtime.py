@@ -5,11 +5,16 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
+
+from custom_components.circuitsetup_energy_analyzer import services
+from custom_components.circuitsetup_energy_analyzer.const import DOMAIN
 from custom_components.circuitsetup_energy_analyzer.coordinator import (
     EnergyAnalyzerCoordinator,
 )
 from custom_components.circuitsetup_energy_analyzer.panel import (
     appliance_detail_payload,
+    async_set_appliance_expected_schedule,
     setup_health_payload,
 )
 
@@ -105,6 +110,92 @@ async def test_ingest_before_latest_state_analysis_and_panel_evidence():
     assert "va" in coverage[0]["metrics_available"]
     assert "reference" not in watch
     assert not c.store_data.alerts
+
+
+async def test_schedule_edit_preserves_unflushed_watch_and_replaces_schedule():
+    c, now = make_coordinator()
+    c.watch.store = AsyncMock()
+    for n in range(12):
+        await feed(c, now, n)
+    await c.watch.async_flush(now[0], force=True)
+    c.watch.store.async_load.return_value = deepcopy(
+        c.watch.store.async_save.await_args.args[0]
+    )
+    for n in range(12, 24):
+        await feed(c, now, n)
+    c.started = True
+    c.source_entities = ("sensor.cool_active_power", "schedule.old")
+    try:
+        result = await async_set_appliance_expected_schedule(
+            [c],
+            circuit_id="cold",
+            assignment_id=None,
+            values={"enabled": True, "schedule_entity_id": "schedule.new"},
+        )
+        assert result["status"] == "saved"
+        assert c.watch.detail("cold")["samples_today"] == 24
+        assert "schedule.new" in c.source_entities
+        assert "schedule.old" not in c.source_entities
+        assert "sensor.cool_active_power" in c.source_entities
+    finally:
+        await c.async_stop()
+
+
+async def test_maintenance_selector_duration_expires_without_relearning(monkeypatch):
+    from custom_components.circuitsetup_energy_analyzer import coordinator
+
+    deadlines = []
+    monkeypatch.setattr(
+        coordinator,
+        "async_track_point_in_time",
+        lambda hass, handler, due: deadlines.append(due),
+    )
+    c, now = make_coordinator()
+    c.hass.data[DOMAIN] = {"meter": c}
+    c.async_relearn_baseline = AsyncMock()
+    data = services.MAINTENANCE_START_SERVICE_SCHEMA(
+        {
+            "circuit_id": "cold",
+            "duration": {"hours": 2, "minutes": 0, "seconds": 0},
+            "relearn_on_end": "false",
+        }
+    )
+    await services._dispatch_service(c.hass, "start_maintenance", data)
+    assert c.evidence_actions.alerts_paused("cold")
+    assert deadlines == [START + timedelta(hours=2)]
+    now[0] += timedelta(hours=2)
+    await c.evidence_actions.async_expire_maintenance_if_due(now[0])
+    assert not c.evidence_actions.alerts_paused("cold")
+    c.async_relearn_baseline.assert_not_awaited()
+
+
+async def test_maintenance_string_false_does_not_erase_learning():
+    c, _ = make_coordinator()
+    c.hass.data[DOMAIN] = {"meter": c}
+    c.async_relearn_baseline = AsyncMock()
+    await c.async_start_maintenance("cold")
+    await services._dispatch_service(
+        c.hass, "end_maintenance", {"circuit_id": "cold", "relearn": "false"}
+    )
+    c.async_relearn_baseline.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"duration": {"hours": 0}},
+        {"duration": "bad"},
+        {"relearn_on_end": "invalid"},
+    ],
+)
+async def test_invalid_maintenance_input_leaves_circuit_active(extra):
+    c, _ = make_coordinator()
+    c.hass.data[DOMAIN] = {"meter": c}
+    with pytest.raises(services.ServiceValidationError):
+        await services._dispatch_service(
+            c.hass, "start_maintenance", {"circuit_id": "cold", **extra}
+        )
+    assert not c.evidence_actions.alerts_paused("cold")
 
 
 async def test_separate_checkpoint_restart_maintenance_and_mapping_change():

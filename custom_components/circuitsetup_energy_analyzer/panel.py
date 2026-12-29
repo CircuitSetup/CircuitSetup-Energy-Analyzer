@@ -830,10 +830,8 @@ async def async_set_appliance_expected_schedule(
         if callable(save):
             clock = getattr(coordinator, "current_time", None)
             await save(clock() if callable(clock) else datetime.now(UTC))
-        if getattr(coordinator, "started", False):
-            restart = getattr(coordinator, "async_start", None)
-            if callable(restart):
-                await restart(getattr(coordinator, "source_entities", ()))
+        if existing != stored and getattr(coordinator, "started", False):
+            coordinator.refresh_schedule_subscriptions()
         return {"status": "saved", "expected_schedule_settings": stored}
     return {"status": "not_found", "expected_schedule_settings": None}
 
