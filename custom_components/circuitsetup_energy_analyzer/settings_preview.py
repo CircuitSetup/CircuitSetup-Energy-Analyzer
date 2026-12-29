@@ -2,12 +2,17 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from math import isfinite
 from typing import Any
 
-from .local_time import mapping_datetime
+from .local_time import TimeZone, local_day_time, mapping_datetime
 from .localized_text import translation_text
+from .usage import (
+    DEFAULT_USAGE_WINDOW_DAYS,
+    comparable_energy_days,
+    completed_energy_days,
+)
 
 PREVIEW_HISTORY_DAYS = 14
 PREVIEW_SAMPLE_LIMIT = 500
@@ -35,7 +40,6 @@ _STATE_CHANGE_SETTINGS = frozenset(
     {"operating_on_threshold_w", "operating_off_threshold_w"}
 )
 _CONTEXT_FEATURE_BY_SETTING = {
-    "daily_spike_ratio": "daily_energy_kwh",
     "demand_limit_w": "peak_demand_w",
     "standby_threshold_w": "standby_power_w",
 }
@@ -74,18 +78,56 @@ class _Observation:
     value: float
     label: str
     threshold_selected: bool
+    baseline_kwh: float | None
 
 
 def setting_preview_observations(
     store_data: Any,
     circuit_id: str,
     setting_key: str,
+    *,
+    window_days: int | None = None,
+    time_zone: TimeZone = None,
 ) -> list[dict[str, Any]]:
     """Extract threshold inputs from retained analyzer history without mutation."""
     observations: list[dict[str, Any]] = []
-    contextual = getattr(
-        store_data, "contextual_baseline_samples_by_circuit", {}
-    )
+    if setting_key == "daily_spike_ratio":
+        history = getattr(store_data, "energy_usage_by_circuit", {}).get(circuit_id, {})
+        settings = getattr(store_data, "energy_usage_settings_by_circuit", {}).get(
+            circuit_id, {}
+        )
+        window = window_days or settings.get("window_days", DEFAULT_USAGE_WINDOW_DAYS)
+        if not isinstance(window, int) or window <= 0:
+            window = DEFAULT_USAGE_WINDOW_DAYS
+        days = completed_energy_days(
+            [
+                day
+                for day in comparable_energy_days(history)
+                if _number_or_none(day.get("usage_kwh")) is not None
+                and isinstance(day.get("date"), str)
+            ]
+        )
+        for index in range(window, len(days)):
+            day = days[index]
+            try:
+                stamp = date.fromisoformat(day["date"])
+            except ValueError:
+                continue
+            baseline = round(
+                sum(row["usage_kwh"] for row in days[index - window : index]), 3
+            )
+            if baseline > 0:
+                observations.append(
+                    {
+                        "timestamp": local_day_time(
+                            stamp, time(12), time_zone
+                        ).isoformat(),
+                        "label": f"{stamp:%b} {stamp.day}",
+                        "value": round(day["usage_kwh"], 3),
+                        "baseline_kwh": baseline,
+                    }
+                )
+    contextual = getattr(store_data, "contextual_baseline_samples_by_circuit", {})
     raw_samples = (
         contextual.get(circuit_id, ()) if isinstance(contextual, Mapping) else ()
     )
@@ -93,22 +135,15 @@ def setting_preview_observations(
     matching_samples = [
         raw
         for raw in raw_samples
-        if isinstance(raw, Mapping) and raw.get("feature") == expected_feature
+        if expected_feature
+        and isinstance(raw, Mapping)
+        and raw.get("feature") == expected_feature
     ]
-    daily_baseline = _median(
-        value
-        for raw in matching_samples
-        if (value := _number_or_none(raw.get("value"))) is not None
-    )
     for raw in matching_samples:
         value = _number_or_none(raw.get("value"))
         timestamp = mapping_datetime(raw.get("timestamp"))
         if value is None or timestamp is None:
             continue
-        if setting_key == "daily_spike_ratio":
-            if daily_baseline is None or daily_baseline <= 0.0:
-                continue
-            value = max((value / daily_baseline) - 1.0, 0.0)
         observations.append(_preview_observation(timestamp, value))
 
     if setting_key in _STATE_CHANGE_SETTINGS:
@@ -143,9 +178,7 @@ def setting_preview_observations(
 
     deduplicated: dict[tuple[str, float], dict[str, Any]] = {}
     for item in observations:
-        deduplicated.setdefault(
-            (str(item["timestamp"]), float(item["value"])), item
-        )
+        deduplicated.setdefault((str(item["timestamp"]), float(item["value"])), item)
     return sorted(
         deduplicated.values(),
         key=lambda item: _instant(datetime.fromisoformat(str(item["timestamp"]))),
@@ -239,10 +272,10 @@ def build_setting_impact_preview(
         )
 
     current_matches = [
-        _matches(setting_key, item.value, current_threshold) for item in retained
+        _matches(setting_key, item, current_threshold) for item in retained
     ]
     candidate_matches = [
-        _matches(setting_key, item.value, candidate_threshold) for item in retained
+        _matches(setting_key, item, candidate_threshold) for item in retained
     ]
     added = tuple(
         item.label
@@ -327,13 +360,16 @@ def _observation_from_mapping(raw: Mapping[str, Any]) -> _Observation | None:
         value=value,
         label=label,
         threshold_selected=raw.get("threshold_selected") is True,
+        baseline_kwh=_number_or_none(raw.get("baseline_kwh")),
     )
 
 
-def _matches(setting_key: str, value: float, threshold: float) -> bool:
+def _matches(setting_key: str, item: _Observation, threshold: float) -> bool:
+    if setting_key == "daily_spike_ratio" and item.baseline_kwh is not None:
+        return 0 < round(item.baseline_kwh * threshold, 3) < item.value
     if setting_key in _BELOW_THRESHOLD_SETTINGS:
-        return value < threshold
-    return value > threshold
+        return item.value < threshold
+    return item.value > threshold
 
 
 def _alert_preview_value(alert: Any, setting_key: str) -> float | None:
@@ -385,9 +421,7 @@ def _alert_preview_value(alert: Any, setting_key: str) -> float | None:
 
 
 def _state_change_count(states: list[bool]) -> int:
-    return sum(
-        left != right for left, right in zip(states, states[1:], strict=False)
-    )
+    return sum(left != right for left, right in zip(states, states[1:], strict=False))
 
 
 def _number_or_none(value: Any) -> float | None:
@@ -420,16 +454,6 @@ def _first_number(values: Mapping[str, Any], *keys: str) -> float | None:
         if value is not None:
             return value
     return None
-
-
-def _median(values: Iterable[float]) -> float | None:
-    ordered = sorted(values)
-    if not ordered:
-        return None
-    middle = len(ordered) // 2
-    if len(ordered) % 2:
-        return ordered[middle]
-    return (ordered[middle - 1] + ordered[middle]) / 2.0
 
 
 def _instant(value: datetime) -> datetime:

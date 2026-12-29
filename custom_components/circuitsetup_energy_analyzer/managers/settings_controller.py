@@ -67,6 +67,8 @@ from ..settings_advisor import (
     RecommendationStatus,
     SettingRecommendation,
     build_settings_recommendations,
+    decision_from_dict,
+    decision_to_dict,
     recommendation_evidence_fingerprint,
     recommendation_id_for,
     recommendation_to_dict,
@@ -1360,7 +1362,7 @@ class SettingsController:
             ),
         ):
             by_circuit.setdefault(recommendation.circuit_id, []).append(
-                recommendation_to_dict(recommendation),
+                recommendation_to_dict(recommendation, include_undo=False),
             )
             if recommendation.status is RecommendationStatus.PENDING:
                 pending_count_by_circuit[recommendation.circuit_id] = (
@@ -1896,21 +1898,21 @@ class SettingsController:
         ):
             return
 
-        for setting_key, value in recommendation.apply_payload.items():
-            self.set_recommendation_setting_value(
-                recommendation.circuit_id,
-                str(setting_key),
-                value,
-            )
-        if any(
-            key in OPERATING_DETECTION_OVERRIDE_FIELDS
-            for key in recommendation.apply_payload
-        ):
-            self.set_recommendation_setting_value(
-                recommendation.circuit_id,
-                OPERATING_DETECTION_SOURCE,
-                OperatingThresholdSource.LEARNED_RECOMMENDATION.value,
-            )
+        circuit = recommendation.circuit_id
+        changes = _recommendation_changes(recommendation)
+        settings = self.advanced_settings_for_circuit(circuit)
+        options = coordinator.options.get(CONF_ADVANCED_SETTINGS, {}).get(circuit, {})
+        decisions = coordinator.store_data.settings_recommendation_decisions
+        undo = {
+            "settings": {k: settings[k] for k in changes if k in settings},
+            "options": {k: options[k] for k in changes if k in options},
+            "decisions": {
+                key: decision_to_dict(decisions[key])
+                for field in recommendation.apply_payload
+                if (key := recommendation_unique_key(circuit, field)) in decisions
+            },
+        }
+        self._patch_recommendation_settings(circuit, changes)
         await coordinator.config_entry_controller.async_persist_options()
 
         now = coordinator.current_time()
@@ -1944,6 +1946,7 @@ class SettingsController:
         coordinator.store_data.settings_recommendations[recommendation_id] = replace(
             recommendation,
             status=RecommendationStatus.APPLIED,
+            undo=undo,
         )
         coordinator.store_persistence.mark_dirty()
         self.refresh_settings_recommendation_state(now)
@@ -1966,19 +1969,48 @@ class SettingsController:
         ):
             return False
 
-        self.set_recommendation_setting_value(
-            recommendation.circuit_id,
-            recommendation.setting_key,
-            recommendation.current_value,
-        )
+        circuit = recommendation.circuit_id
+        decisions = coordinator.store_data.settings_recommendation_decisions
+        undo = recommendation.undo
+        if undo is None:
+            # Legacy cards retained only the primary value.
+            self.set_recommendation_setting_value(
+                circuit, recommendation.setting_key, recommendation.current_value
+            )
+            decisions.pop(recommendation.unique_key, None)
+        else:
+            changes = _recommendation_changes(recommendation)
+            current = self.advanced_settings_for_circuit(circuit)
+            options = coordinator.options.get(CONF_ADVANCED_SETTINGS, {}).get(
+                circuit, {}
+            )
+            if any(
+                current.get(k) != value or options.get(k) != value
+                for k, value in changes.items()
+            ):
+                return False
+            keys = {
+                recommendation_unique_key(circuit, field)
+                for field in recommendation.apply_payload
+            }
+            previous = {
+                key: decision_from_dict(undo["decisions"][key])
+                for key in keys
+                if key in undo["decisions"]
+            }
+            self._patch_recommendation_settings(
+                circuit,
+                {k: undo["settings"].get(k) for k in changes},
+                options={k: undo["options"].get(k) for k in changes},
+            )
+            for key in keys:
+                decisions.pop(key, None)
+            decisions.update(previous)
         await coordinator.config_entry_controller.async_persist_options()
-        coordinator.store_data.settings_recommendation_decisions.pop(
-            recommendation.unique_key,
-            None,
-        )
         coordinator.store_data.settings_recommendations[recommendation_id] = replace(
             recommendation,
             status=RecommendationStatus.PENDING,
+            undo=None,
         )
         coordinator.store_persistence.mark_dirty()
         now = coordinator.current_time()
@@ -2035,6 +2067,16 @@ class SettingsController:
         value: Any,
     ) -> None:
         """Write one recommendation-backed advanced setting value."""
+        self._patch_recommendation_settings(circuit_id, {setting_key: value})
+
+    def _patch_recommendation_settings(
+        self,
+        circuit_id: str,
+        changes: Mapping[str, Any],
+        *,
+        options: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Patch the affected keys only, preserving independent runtime overrides."""
         coordinator = self._coordinator
         advanced_by_circuit = coordinator.options.setdefault(
             CONF_ADVANCED_SETTINGS,
@@ -2047,12 +2089,17 @@ class SettingsController:
         updated_settings = (
             dict(current_settings) if isinstance(current_settings, Mapping) else {}
         )
-        self.clear_advanced_setting_value(circuit_id, setting_key)
-        if value is None:
-            updated_settings.pop(setting_key, None)
-        else:
-            updated_settings[setting_key] = value
-            self.apply_advanced_settings(circuit_id, {setting_key: value})
+        for key, value in (changes if options is None else options).items():
+            if value is None:
+                updated_settings.pop(key, None)
+            else:
+                updated_settings[key] = value
+        for key, value in changes.items():
+            if value is None:
+                self.clear_advanced_setting_value(circuit_id, key)
+        self.apply_advanced_settings(
+            circuit_id, {k: v for k, v in changes.items() if v is not None}
+        )
         if updated_settings:
             advanced_by_circuit[circuit_id] = updated_settings
         else:
@@ -2102,25 +2149,25 @@ class SettingsController:
                 str(sensitivity)
             )
 
-        _replace_if_present(
+        _merge_if_present(
             store_data.energy_usage_settings_by_circuit,
             circuit_id,
             settings,
             ("window_days", "daily_spike_ratio"),
         )
-        _replace_if_present(
+        _merge_if_present(
             store_data.energy_goal_settings_by_circuit,
             circuit_id,
             settings,
             ("daily_goal_kwh", "goal_alert_ratio"),
         )
-        _replace_if_present(
+        _merge_if_present(
             store_data.activity_alert_settings_by_circuit,
             circuit_id,
             settings,
             ("max_active_minutes", "max_idle_minutes"),
         )
-        _replace_if_present(
+        _merge_if_present(
             store_data.billing_settings_by_circuit,
             circuit_id,
             settings,
@@ -2131,7 +2178,7 @@ class SettingsController:
                 "min_elapsed_days",
             ),
         )
-        _replace_if_present(
+        _merge_if_present(
             store_data.cost_settings_by_circuit,
             circuit_id,
             settings,
@@ -2145,19 +2192,19 @@ class SettingsController:
                 "tou_name",
             ),
         )
-        _replace_if_present(
+        _merge_if_present(
             store_data.demand_settings_by_circuit,
             circuit_id,
             settings,
             ("window_minutes", "demand_limit_w"),
         )
-        _replace_if_present(
+        _merge_if_present(
             store_data.capacity_settings_by_circuit,
             circuit_id,
             settings,
             ("breaker_amps", "warning_ratio"),
         )
-        _replace_if_present(
+        _merge_if_present(
             store_data.standby_settings_by_circuit,
             circuit_id,
             settings,
@@ -2168,7 +2215,7 @@ class SettingsController:
                 "min_samples",
             ),
         )
-        _replace_if_present_as(
+        _merge_if_present_as(
             store_data.leg_imbalance_settings_by_circuit,
             circuit_id,
             settings,
@@ -2177,7 +2224,7 @@ class SettingsController:
                 "leg_imbalance_min_total_power_w": "minimum_total_power_w",
             },
         )
-        _replace_if_present_as(
+        _merge_if_present_as(
             store_data.mains_power_quality_settings_by_circuit,
             circuit_id,
             settings,
@@ -2189,7 +2236,7 @@ class SettingsController:
                 "mains_voltage_imbalance_ratio": "voltage_imbalance_ratio",
             },
         )
-        _replace_if_present(
+        _merge_if_present(
             store_data.metric_consistency_settings_by_circuit,
             circuit_id,
             settings,
@@ -2199,13 +2246,13 @@ class SettingsController:
                 "minimum_apparent_power_va",
             ),
         )
-        _replace_if_present_as(
+        _merge_if_present_as(
             store_data.balance_settings_by_circuit,
             circuit_id,
             settings,
             {"balance_negative_tolerance_w": "negative_tolerance_w"},
         )
-        _replace_if_present_as(
+        _merge_if_present_as(
             store_data.solar_flow_settings_by_circuit,
             circuit_id,
             settings,
@@ -2220,7 +2267,7 @@ class SettingsController:
                 ),
             },
         )
-        _replace_if_present(
+        _merge_if_present(
             store_data.operating_detection_settings_by_circuit,
             circuit_id,
             settings,
@@ -2490,6 +2537,15 @@ class SettingsController:
         )
 
 
+def _recommendation_changes(recommendation: SettingRecommendation) -> dict[str, Any]:
+    changes = dict(recommendation.apply_payload)
+    if any(key in OPERATING_DETECTION_OVERRIDE_FIELDS for key in changes):
+        changes[OPERATING_DETECTION_SOURCE] = (
+            OperatingThresholdSource.LEARNED_RECOMMENDATION.value
+        )
+    return changes
+
+
 def _merged_entry_settings_map(
     entry_data: Mapping[str, Any],
     options: Mapping[str, Any],
@@ -2581,7 +2637,7 @@ def _remove_setting_key(
         settings_by_circuit.pop(circuit_id, None)
 
 
-def _replace_if_present(
+def _merge_if_present(
     target: MutableMapping[str, dict[str, Any]],
     circuit_id: str,
     source: Mapping[str, Any],
@@ -2589,10 +2645,10 @@ def _replace_if_present(
 ) -> None:
     values = {key: source[key] for key in keys if key in source}
     if values:
-        target[circuit_id] = values
+        target.setdefault(circuit_id, {}).update(values)
 
 
-def _replace_if_present_as(
+def _merge_if_present_as(
     target: MutableMapping[str, dict[str, Any]],
     circuit_id: str,
     source: Mapping[str, Any],
@@ -2604,7 +2660,7 @@ def _replace_if_present_as(
         if input_key in source
     }
     if values:
-        target[circuit_id] = values
+        target.setdefault(circuit_id, {}).update(values)
 
 
 def _hvac_advisor_history(

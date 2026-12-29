@@ -164,6 +164,34 @@ def test_supported_settings_and_friendly_limitations() -> None:
     )
 
 
+def test_spike_preview_uses_only_preceding_eligible_completed_days():
+    now = datetime(2026, 7, 13, 12, tzinfo=UTC)
+    days = [
+        {"date": f"2026-07-{i:02}", "usage_kwh": 10, "complete": True}
+        for i in range(1, 8)
+    ]
+    days.extend(
+        [
+            {"date": "2026-07-08", "usage_kwh": 500, "complete": False},
+            {
+                "date": "2026-07-09",
+                "usage_kwh": 800,
+                "complete": True,
+                "baseline_eligible": False,
+            },
+            {"date": "2026-07-10", "usage_kwh": 20, "complete": True},
+        ]
+    )
+    store = FeatureStoreData(energy_usage_by_circuit={"ev": {"days": days}})
+    rows = setting_preview_observations(store, "ev", "daily_spike_ratio")
+    preview = build_setting_impact_preview(
+        "daily_spike_ratio", 0.25, 0.5, rows, now=now
+    )
+    assert preview.observations_evaluated == 1
+    assert (preview.current_alert_count, preview.candidate_alert_count) == (1, 0)
+    assert preview.examples_removed == ("Jul 10",)
+
+
 def test_retained_contextual_samples_feed_setting_preview() -> None:
     now = datetime(2026, 7, 13, 12, tzinfo=UTC)
     store = FeatureStoreData(
