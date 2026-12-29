@@ -40,6 +40,31 @@ def test_feature_store_rejects_non_object_root(raw: object) -> None:
         feature_store_data_from_dict(raw)
 
 
+def test_store_options_do_not_resolve_type_only_annotations(monkeypatch) -> None:
+    from homeassistant.config_entries import ConfigEntry
+    from homeassistant.helpers import storage
+
+    serialization_modes = []
+
+    class Store:
+        def __init__(
+            self,
+            hass,
+            version,
+            key,
+            *,
+            owner: str | ConfigEntry | None = None,
+            serialize_in_event_loop=True,
+        ):
+            serialization_modes.append(serialize_in_event_loop)
+
+    # Simulate HA's type-only import when Python defers annotation evaluation.
+    del ConfigEntry
+    monkeypatch.setattr(storage, "Store", Store)
+    FeatureStore(object(), "test")
+    assert serialization_modes == [False, False, False]
+
+
 @pytest.mark.asyncio
 async def test_feature_store_encodes_json_outside_event_loop(tmp_path, monkeypatch):
     from homeassistant.core import HomeAssistant
