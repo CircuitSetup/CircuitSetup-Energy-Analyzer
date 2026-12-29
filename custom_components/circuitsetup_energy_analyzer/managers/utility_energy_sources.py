@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 from datetime import datetime, timedelta
+from math import isfinite
 from typing import Any
 
 from homeassistant.components.recorder import (
@@ -100,7 +101,8 @@ class UtilityEnergySourceManager:
             return None
         attributes = getattr(raw_state, "attributes", {}) or {}
         unit = attributes.get("unit_of_measurement")
-        return _energy_value_kwh(value, unit)
+        normalized = _energy_value_kwh(value, unit)
+        return normalized if isfinite(normalized) else None
 
     async def statistics_kwh_for_id(
         self,
@@ -244,12 +246,13 @@ class UtilityEnergySourceManager:
         key: tuple[Any, ...],
         now: datetime,
     ) -> Any:
+        cutoff = now - UTILITY_STATISTICS_CACHE_INTERVAL
         cached = self._statistics_cache.get(key)
-        if cached is None:
-            return _UNSET
-        cached_at, value = cached
-        if cached_at <= now and now - cached_at < UTILITY_STATISTICS_CACHE_INTERVAL:
-            return value
+        if cached is not None and cutoff < cached[0] <= now:
+            return cached[1]
+        for expired_key, (cached_at, _) in tuple(self._statistics_cache.items()):
+            if cached_at <= cutoff:
+                del self._statistics_cache[expired_key]
         self._statistics_cache.pop(key, None)
         return _UNSET
 

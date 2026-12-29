@@ -116,3 +116,19 @@ def test_calculate_solar_flow_reports_missing_inputs() -> None:
     assert missing_mains.solar_surplus_status == "missing_mains"
     assert missing_generation.status == "missing_generation"
     assert missing_generation.solar_surplus_status == "missing_generation"
+
+def test_calculate_solar_flow_withholds_totals_with_a_missing_inverter() -> None:
+    result = calculate_solar_flow(
+        mains=SolarFlowInput(circuit_id="mains", real_power_w=-800.0),
+        generation=[
+            SolarFlowInput(circuit_id="inverter_1", real_power_w=600.0),
+            SolarFlowInput(circuit_id="inverter_2", real_power_w=None),
+        ],
+    )
+
+    assert result.status == result.solar_surplus_status == "missing_generation"
+    assert result.solar_generation_w == 0.0
+    assert result.site_consumption_w == 0.0
+    assert result.grid_export_w == 800.0
+    assert "site_consumption_w" not in result.features
+    assert "solar_generation_w" not in result.features

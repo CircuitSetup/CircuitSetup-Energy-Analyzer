@@ -3,6 +3,8 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from custom_components.circuitsetup_energy_analyzer import nilm, ux
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -265,64 +267,133 @@ def test_recorder_history_handles_unit_changes_and_missing_state():
     ]
 
 
-async def test_history_rebuild_is_scoped_to_unreviewed_unchanged_events():
+@pytest.mark.parametrize("replace_off_edge", (False, True))
+async def test_history_rebuild_replaces_sessions_before_saving(replace_off_edge):
+    from copy import deepcopy
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock
 
-    from custom_components.circuitsetup_energy_analyzer.managers import nilm_controller
+    from custom_components.circuitsetup_energy_analyzer.coordinator import (
+        EnergyAnalyzerCoordinator,
+    )
     from custom_components.circuitsetup_energy_analyzer.processors.nilm_sample import (
         _nilm_edge_to_storage,
     )
+    from custom_components.circuitsetup_energy_analyzer.storage import FeatureStoreData
 
-    raw = nilm.NilmEdge(NOW, 2000)
-    fixed = nilm.NilmEdge(NOW, 1000)
-    stored = [_nilm_edge_to_storage(raw)]
-    data = SimpleNamespace(
-        nilm_signatures={"m": []},
-        nilm_unmatched_edges_by_circuit={"m": stored},
-        nilm_appliance_assignments_by_circuit={"m": [{"assignment_id": "keep"}]},
-        nilm_label_intervals_by_circuit={},
-    )
-    meter = SimpleNamespace(
-        store_data=data,
-        current_time=lambda: NOW,
-        store_persistence=SimpleNamespace(
-            mark_dirty=lambda: None, async_save_if_dirty=AsyncMock()
+    raw = [
+        nilm.NilmEdge(NOW, 2000, direction="on"),
+        nilm.NilmEdge(
+            NOW + timedelta(hours=1),
+            -2000 if replace_off_edge else -1000,
+            direction="off",
         ),
+    ]
+    fixed = [replace(raw[0], delta_w=1000), replace(raw[1], delta_w=-1000)]
+    signatures = [
+        nilm.NilmSignature("on-corrected", 1000, occurrence_count=4),
+        nilm.NilmSignature("off-corrected", -1000, occurrence_count=4),
+    ]
+    stored = [_nilm_edge_to_storage(edge) for edge in raw]
+    stale = {
+        "session_id": "old-gain",
+        "on_edge_id": nilm._nilm_edge_id(raw[0]),
+        "off_edge_id": nilm._nilm_edge_id(raw[1]),
+        "start": NOW.isoformat(),
+        "end": raw[1].timestamp.isoformat(),
+        "median_power_w": 2000,
+        "estimated_energy_kwh": 2,
+    }
+    retained = {
+        "session_id": "older",
+        "start": (NOW - timedelta(days=2, hours=1)).isoformat(),
+        "end": (NOW - timedelta(days=2)).isoformat(),
+        "median_power_w": 500,
+        "estimated_energy_kwh": 0.5,
+    }
+    data = FeatureStoreData(
+        nilm_signatures={"m": [{"signature_id": "old-on", "median_delta_w": 2000}]},
+        nilm_unmatched_edges_by_circuit={"m": stored},
+        nilm_session_history_by_circuit={"m": [stale, retained], "other": [retained]},
+        nilm_unknown_loads_by_circuit={
+            "m": {
+                "unknown_estimated_energy_today_kwh": 2,
+                "session_history_coverage": {
+                    "configured_max_items": 2000,
+                    "source_count_before_retention": 3,
+                    "retained_count": 2,
+                    "dropped_count": 1,
+                    "was_truncated": True,
+                    "oldest_retained_at": retained["start"],
+                    "newest_retained_at": stale["end"],
+                    "_retention_identity_components_complete": True,
+                    "_retention_identity_components": [[["session", "dropped"]]],
+                },
+            }
+        },
     )
-    ctrl = nilm_controller.NilmController(
-        meter, label_interval_max_items=10, assignment_max_items=10
+    meter = EnergyAnalyzerCoordinator(
+        SimpleNamespace(data={}),
+        store_data=data,
+        now_fn=lambda: NOW + timedelta(hours=2),
     )
-    assert not ctrl.can_rebuild_history("m")
+    ctrl = meter.nilm_controller
+    processor = ctrl._sample_processor
+    processor.unmatched_edges_by_circuit["m"] = raw
+    processor.detectors["m"] = nilm.NilmEdgeDetector()
+    processor._evaluated_signature_circuits.add("m")
+
+    data.nilm_appliance_assignments_by_circuit["m"] = [{"assignment_id": "keep"}]
+    assert not await ctrl.async_rebuild_history("m", stored, fixed, signatures)
     data.nilm_appliance_assignments_by_circuit.clear()
-    assert ctrl.can_rebuild_history("m")
-    assert not await ctrl.async_rebuild_history("m", [], [fixed], [])
-    assert data.nilm_unmatched_edges_by_circuit["m"] == stored
+    stale["assignment_id"] = "reviewed-legacy"
+    assert not await ctrl.async_rebuild_history("m", stored, fixed, signatures)
+    stale.pop("assignment_id")
+    assert not await ctrl.async_rebuild_history("m", [], fixed, signatures)
+    old_data = deepcopy(data)
 
-    from unittest.mock import Mock
+    async def check_save():
+        rows = data.nilm_session_history_by_circuit["m"]
+        assert {row["session_id"] for row in rows} >= {"older"}
+        assert all(row["session_id"] != "old-gain" for row in rows)
+        off_edge_id = nilm._nilm_edge_id(fixed[1])
+        matching = [row for row in rows if row.get("off_edge_id") == off_edge_id]
+        assert len(matching) == 1, (rows, data.nilm_signatures["m"])
+        (corrected,) = matching
+        assert corrected["on_edge_id"] == nilm._nilm_edge_id(fixed[0])
+        assert corrected["estimated_energy_kwh"] == pytest.approx(1)
+        inventory = data.nilm_unknown_loads_by_circuit["m"]
+        assert inventory["unknown_estimated_energy_today_kwh"] == pytest.approx(1)
+        coverage = inventory["session_history_coverage"]
+        assert coverage["source_count_before_retention"] == 3
+        assert coverage["retained_count"] == 2
+        assert coverage["dropped_count"] == 1
 
-    import pytest
+    async def failed_save(*args):
+        await check_save()
+        raise OSError("write error")
 
-    processor = SimpleNamespace(
-        unmatched_edges_by_circuit={"m": [raw]},
-        _evaluated_signature_circuits={"m"},
-        detectors={"m": object()},
-    )
-    ctrl._sample_processor = processor
-    ctrl.signature_payloads = Mock(return_value=[{"median_delta_w": 1000}])
-    store = meter.store_persistence.async_save_if_dirty
-    store.side_effect = OSError("write error")
-    with pytest.raises(OSError):
-        await ctrl.async_rebuild_history("m", stored, [fixed], [object()])
-    assert processor.unmatched_edges_by_circuit["m"] == [raw]
-    assert data.nilm_unmatched_edges_by_circuit["m"] == stored
+    meter.store_persistence.async_save_if_dirty = failed_save
+    with pytest.raises(OSError, match="write error"):
+        await ctrl.async_rebuild_history("m", stored, fixed, signatures)
+    assert data == old_data
+    assert processor.unmatched_edges_by_circuit["m"] == raw
     assert "m" in processor.detectors
-    store.side_effect = None
-    assert await ctrl.async_rebuild_history("m", stored, [fixed], [object()])
-    assert processor.unmatched_edges_by_circuit["m"] == [fixed]
-    assert data.nilm_unmatched_edges_by_circuit["m"][0]["delta_w"] == 1000
+    assert "m" in processor._evaluated_signature_circuits
+
+    async def save(*args):
+        await check_save()
+
+    meter.store_persistence.async_save_if_dirty = save
+    other = data.nilm_session_history_by_circuit["other"]
+    assert await ctrl.async_rebuild_history("m", stored, fixed, signatures)
+    assert data.nilm_session_history_by_circuit["other"] is other
+    assert (
+        meter.state.nilm_unknown_loads_by_circuit["m"]
+        == data.nilm_unknown_loads_by_circuit["m"]
+    )
+    assert processor.unmatched_edges_by_circuit["m"] == fixed
     assert "m" not in processor.detectors
-    assert not await ctrl.async_rebuild_history("m", stored, [fixed], [object()])
+    assert not await ctrl.async_rebuild_history("m", stored, fixed, signatures)
 
 
 async def test_workspace_evaluation_rejects_arbitrary_entities(monkeypatch):
@@ -530,6 +601,44 @@ def test_common_gain_jump_does_not_learn_a_shutoff():
         assert test.process(genuine)
 
 
+async def test_unload_during_history_apply_discards_detached_rebuild():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from custom_components.circuitsetup_energy_analyzer import nilm_history_ha as ha
+    from custom_components.circuitsetup_energy_analyzer.coordinator import (
+        EnergyAnalyzerCoordinator,
+    )
+    from custom_components.circuitsetup_energy_analyzer.processors.nilm_sample import (
+        _nilm_edge_to_storage,
+    )
+    from custom_components.circuitsetup_energy_analyzer.storage import FeatureStoreData
+
+    edge = nilm.NilmEdge(NOW, 2000, direction="on")
+    stored = [_nilm_edge_to_storage(edge)]
+    data = FeatureStoreData(nilm_unmatched_edges_by_circuit={"m": stored})
+    meter = EnergyAnalyzerCoordinator(
+        SimpleNamespace(data={}), store_data=data, now_fn=lambda: NOW
+    )
+    meter.store_persistence.async_save_if_dirty = AsyncMock()
+    run = meter.pipeline.async_run
+
+    async def stop_before_commit(*args, **kwargs):
+        result = await run(*args, **kwargs)
+        if kwargs["operation"] == "nilm_rebuild_history":
+            await ha.async_stop_history(meter)
+        return result
+
+    meter.pipeline.async_run = stop_before_commit
+    applied = await meter.nilm_controller.async_rebuild_history(
+        "m", stored, [replace(edge, delta_w=1000)],
+        [nilm.NilmSignature("on-corrected", 1000, occurrence_count=4)],
+    )
+    assert not applied
+    assert data.nilm_unmatched_edges_by_circuit["m"] == stored
+    meter.store_persistence.async_save_if_dirty.assert_not_awaited()
+
+
 async def test_history_job_is_bound_to_the_meter_source_and_preview():
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -574,3 +683,78 @@ def test_inferred_scale_median_includes_every_supported_run():
     (period,) = h.scale_periods(refs, mains)
     assert period.count == 12
     assert period.observed == 2
+
+
+@pytest.mark.parametrize("status", ["no_references", "error"])
+async def test_finished_replay_releases_task_but_keeps_status(monkeypatch, status):
+    import asyncio
+    from types import SimpleNamespace
+
+    from custom_components.circuitsetup_energy_analyzer import nilm_history_ha as ha
+
+    def references(*args):
+        if status == "error":
+            raise RuntimeError("replay failed")
+        return []
+
+    monkeypatch.setattr(ha, "reference_configs", references)
+    hass = SimpleNamespace(async_create_task=asyncio.create_task)
+    meter = SimpleNamespace(circuit_configs=())
+    source = SimpleNamespace(circuit_id="mains")
+    started = await ha.history_action(hass, meter, source, "start", "")
+    task = meter._nilm_history_job["task"]
+    if status == "error":
+        with pytest.raises(RuntimeError, match="replay failed"):
+            await task
+    else:
+        await task
+
+    assert "task" not in meter._nilm_history_job
+    result = await ha.history_action(hass, meter, source, "status", started["token"])
+    assert result["status"] == status
+
+
+async def test_coordinator_stop_cancels_history_replay(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from custom_components.circuitsetup_energy_analyzer import nilm_history_ha as ha
+    from custom_components.circuitsetup_energy_analyzer.coordinator import (
+        EnergyAnalyzerCoordinator,
+    )
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+    tasks = []
+
+    async def replay(*args):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            await asyncio.sleep(0)
+            cancelled.set()
+
+    def create_task(coro):
+        task = asyncio.create_task(coro)
+        tasks.append(task)
+        return task
+
+    monkeypatch.setattr(ha, "_run", replay)
+    hass = SimpleNamespace(data={}, async_create_task=create_task)
+    coordinator = EnergyAnalyzerCoordinator(hass)
+    source = SimpleNamespace(circuit_id="mains")
+    try:
+        job = await ha.history_action(hass, coordinator, source, "start", "")
+        assert job["status"] == "running"
+        await started.wait()
+        await coordinator.async_stop()
+        assert cancelled.is_set()
+        assert tasks[0].cancelled()
+        result = await ha.history_action(hass, coordinator, source, "start", "")
+        assert result["status"] == "expired"
+        assert len(tasks) == 1
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

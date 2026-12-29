@@ -512,3 +512,13 @@ async def test_saved_feedback_clear_only_current_notification_rule() -> None:
     assert await controller.async_clear_feedback("one", common["decided_at"])
     assert set(feedback) == {"two", "three"}
     assert coordinator.saved == [coordinator.now]
+
+def test_historical_alert_lookup_prefers_latest_occurrence() -> None:
+    newest = _alert("dryer", "runtime")
+    oldest = replace(newest, timestamp=newest.timestamp - timedelta(days=1))
+    coordinator = _ActionCoordinator()
+    coordinator.store_data.alerts = [newest, oldest]
+
+    controller = EvidenceActionController(coordinator)
+
+    assert controller.alert_for_id(notification_id_for_alert(newest)) == newest

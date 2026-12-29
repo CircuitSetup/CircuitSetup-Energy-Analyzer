@@ -54,22 +54,23 @@ def calculate_solar_flow(
             high_solar_surplus_threshold_w=high_solar_surplus_threshold_w,
         )
 
-    generation_inputs = [item for item in generation if item.real_power_w is not None]
-    if not generation_inputs:
+    mains_net_power = _round_w(float(mains.real_power_w))
+    grid_import = max(mains_net_power, 0.0)
+    grid_export = max(-mains_net_power, 0.0)
+    if not generation or any(item.real_power_w is None for item in generation):
         return _result(
-            mains_net_power_w=float(mains.real_power_w),
+            mains_net_power_w=mains_net_power,
+            grid_import_w=grid_import,
+            grid_export_w=grid_export,
             status="missing_generation",
             solar_surplus_status="missing_generation",
             solar_surplus_threshold_w=solar_surplus_threshold_w,
             high_solar_surplus_threshold_w=high_solar_surplus_threshold_w,
         )
 
-    mains_net_power = _round_w(float(mains.real_power_w))
     solar_generation = _round_w(
-        sum(max(float(item.real_power_w or 0.0), 0.0) for item in generation_inputs)
+        sum(max(float(item.real_power_w or 0.0), 0.0) for item in generation)
     )
-    grid_import = _round_w(max(mains_net_power, 0.0))
-    grid_export = _round_w(max(-mains_net_power, 0.0))
     raw_site_consumption = solar_generation + mains_net_power
 
     inconsistent_export = grid_export > solar_generation + abs(export_tolerance_w)
@@ -133,7 +134,7 @@ def calculate_solar_flow(
         load_shift_available_w=load_shift_available,
         solar_surplus_threshold_w=surplus_threshold,
         high_solar_surplus_threshold_w=high_surplus_threshold,
-        generation_circuit_count=len(generation_inputs),
+        generation_circuit_count=len(generation),
         status=status,
         solar_surplus_status=solar_surplus_status,
     )
@@ -167,6 +168,29 @@ def _result(
     load_shift_available_w = _round_w(load_shift_available_w)
     solar_surplus_threshold_w = _round_w(solar_surplus_threshold_w)
     high_solar_surplus_threshold_w = _round_w(high_solar_surplus_threshold_w)
+    features = {
+        "mains_net_power_w": mains_net_power_w,
+        "grid_import_w": grid_import_w,
+        "grid_export_w": grid_export_w,
+        "solar_surplus_threshold_w": solar_surplus_threshold_w,
+        "high_solar_surplus_threshold_w": high_solar_surplus_threshold_w,
+        "generation_circuit_count": float(max(int(generation_circuit_count), 0)),
+    }
+    if status == "missing_mains":
+        for key in ("mains_net_power_w", "grid_import_w", "grid_export_w"):
+            features.pop(key)
+    elif status != "missing_generation":
+        features.update(
+            {
+                "solar_generation_w": solar_generation_w,
+                "site_consumption_w": site_consumption_w,
+                "solar_used_on_site_w": solar_used_on_site_w,
+                "self_consumption_percent": round(float(self_consumption_percent), 1),
+                "solar_powered_percent": round(float(solar_powered_percent), 1),
+                "solar_surplus_w": solar_surplus_w,
+                "load_shift_available_w": load_shift_available_w,
+            }
+        )
     return SolarFlowResult(
         mains_net_power_w=mains_net_power_w,
         solar_generation_w=solar_generation_w,
@@ -183,21 +207,7 @@ def _result(
         generation_circuit_count=max(int(generation_circuit_count), 0),
         status=status,
         solar_surplus_status=solar_surplus_status or status,
-        features={
-            "mains_net_power_w": mains_net_power_w,
-            "solar_generation_w": solar_generation_w,
-            "grid_import_w": grid_import_w,
-            "grid_export_w": grid_export_w,
-            "site_consumption_w": site_consumption_w,
-            "solar_used_on_site_w": solar_used_on_site_w,
-            "self_consumption_percent": round(float(self_consumption_percent), 1),
-            "solar_powered_percent": round(float(solar_powered_percent), 1),
-            "solar_surplus_w": solar_surplus_w,
-            "load_shift_available_w": load_shift_available_w,
-            "solar_surplus_threshold_w": solar_surplus_threshold_w,
-            "high_solar_surplus_threshold_w": high_solar_surplus_threshold_w,
-            "generation_circuit_count": float(max(int(generation_circuit_count), 0)),
-        },
+        features=features,
     )
 
 

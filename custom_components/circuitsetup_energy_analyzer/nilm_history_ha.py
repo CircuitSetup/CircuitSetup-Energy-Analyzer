@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -293,10 +294,22 @@ async def _run(hass, coordinator, source, job):
         raise
 
 
+async def async_stop_history(coordinator) -> None:
+    """Invalidate the preview and wait for the replay task to stop."""
+    coordinator._nilm_history_stopped = True
+    job = getattr(coordinator, "_nilm_history_job", None)
+    coordinator._nilm_history_job = None
+    if job and (task := job.get("task")) and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 async def history_action(
     hass, coordinator, source, action: str, token: str
 ) -> dict[str, Any]:
     """Run one bounded task per meter. The browser cannot supply edges or entities."""
+    if getattr(coordinator, "_nilm_history_stopped", False):
+        return {"status": "expired"}
     job = getattr(coordinator, "_nilm_history_job", None)
     if action == "start":
         if job and job["result"]["status"] == "running":
@@ -309,7 +322,10 @@ async def history_action(
                 "result": {"status": "running"},
             }
             coordinator._nilm_history_job = job
-            hass.async_create_task(_run(hass, coordinator, source, job))
+            task = hass.async_create_task(_run(hass, coordinator, source, job))
+            job["task"] = task
+            # Keep the preview without retaining a failed replay's traceback.
+            task.add_done_callback(lambda _: job.pop("task", None))
     elif not job or job["source"] != source or token != job["token"]:
         return {"status": "expired"}
     elif action == "apply":

@@ -30,6 +30,14 @@ def _add_setting_impact_preview(payload: dict[str, Any], coordinator: Any) -> No
         return
     clock = getattr(coordinator, "current_time", None)
     now = clock() if callable(clock) else datetime.now(UTC)
+    window = None
+    if setting_key == "daily_spike_ratio" and hasattr(
+        coordinator, "settings_controller"
+    ):
+        config = coordinator.circuit_registry.config_for_circuit(circuit_id)
+        window = coordinator.settings_controller.energy_usage_settings_for_config(
+            config, circuit_id
+        ).window_days
     preview = build_setting_impact_preview(
         setting_key,
         payload["current_value"],
@@ -38,6 +46,12 @@ def _add_setting_impact_preview(payload: dict[str, Any], coordinator: Any) -> No
             getattr(coordinator, "store_data", None),
             circuit_id,
             setting_key,
+            window_days=window,
+            time_zone=getattr(
+                getattr(getattr(coordinator, "hass", None), "config", None),
+                "time_zone",
+                None,
+            ),
         ),
         now=now,
     )

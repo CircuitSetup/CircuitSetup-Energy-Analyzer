@@ -159,35 +159,44 @@ def solar_flow_state_updates(
     contextual_evidence: Mapping[str, Any] | None = None,
 ) -> list[StateUpdate]:
     """Build state updates for a solar flow calculation."""
+    readings = result.features
+    shift_evidence = dict(load_shift.features)
+    if "solar_generation_w" not in readings:
+        shift_evidence.pop("solar_coverage_percent", None)
+        shift_evidence.pop("solar_load_shift_available_w", None)
+    if "grid_import_w" not in readings:
+        shift_evidence.pop("grid_import_w", None)
     return [
         StateUpdate(
             ("solar_generation_w_by_circuit", circuit_id),
-            result.solar_generation_w,
+            readings.get("solar_generation_w"),
         ),
         StateUpdate(
             ("solar_site_consumption_w_by_circuit", circuit_id),
-            result.site_consumption_w,
+            readings.get("site_consumption_w"),
         ),
         StateUpdate(
             ("solar_grid_import_w_by_circuit", circuit_id),
-            result.grid_import_w,
+            readings.get("grid_import_w"),
         ),
         StateUpdate(
             ("solar_grid_export_w_by_circuit", circuit_id),
-            result.grid_export_w,
+            readings.get("grid_export_w"),
         ),
         StateUpdate(
             ("solar_self_consumption_percent_by_circuit", circuit_id),
-            result.self_consumption_percent,
+            readings.get("self_consumption_percent"),
         ),
         StateUpdate(
             ("solar_powered_percent_by_circuit", circuit_id),
-            result.solar_powered_percent,
+            readings.get("solar_powered_percent"),
         ),
-        StateUpdate(("solar_surplus_w_by_circuit", circuit_id), result.solar_surplus_w),
+        StateUpdate(
+            ("solar_surplus_w_by_circuit", circuit_id), readings.get("solar_surplus_w")
+        ),
         StateUpdate(
             ("solar_load_shift_w_by_circuit", circuit_id),
-            result.load_shift_available_w,
+            readings.get("load_shift_available_w"),
         ),
         StateUpdate(
             ("solar_flexible_load_power_w_by_circuit", circuit_id),
@@ -195,7 +204,7 @@ def solar_flow_state_updates(
         ),
         StateUpdate(
             ("solar_flexible_load_coverage_percent_by_circuit", circuit_id),
-            load_shift.solar_coverage_percent,
+            shift_evidence.get("solar_coverage_percent"),
         ),
         StateUpdate(("solar_flow_status_by_circuit", circuit_id), result.status),
         StateUpdate(
@@ -217,7 +226,7 @@ def solar_flow_state_updates(
         ),
         StateUpdate(
             ("solar_load_shift_evidence_by_circuit", circuit_id),
-            load_shift.features,
+            shift_evidence,
         ),
     ]
 
@@ -228,6 +237,8 @@ def _solar_contextual_evidence(
     result: SolarFlowResult,
     context: ProcessingContext,
 ) -> tuple[dict[str, Any], bool]:
+    if result.status in {"missing_generation", "missing_mains"}:
+        return {}, False
     context_key = _solar_context_key(config, result, context)
     raw_samples = context.store_data.contextual_baseline_samples_by_circuit.get(
         config.circuit_id,

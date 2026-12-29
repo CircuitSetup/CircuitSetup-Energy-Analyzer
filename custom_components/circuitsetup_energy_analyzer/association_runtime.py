@@ -94,8 +94,6 @@ class AssociationRuntime:
             hass.states.async_all(), registry.entities, excluded
         )
         self.subscribed = frozenset(ids)
-        if not ids:
-            return
         if self.store:
             try:
                 data = await self.store.async_load()
@@ -121,10 +119,9 @@ class AssociationRuntime:
                         operation="association_restore",
                     )
                     for token, choice in data["decisions"].items():
-                        key, entity, _, watts = token.rsplit("|", 3)
+                        key, _, _, watts = token.rsplit("|", 3)
                         if (
                             key in valid
-                            and entity in self.subscribed
                             and int(watts) > 0
                             and choice in {"confirm", "ignore"}
                             and len(self._decisions) < 512
@@ -137,7 +134,7 @@ class AssociationRuntime:
                 self._model = Learner()
                 self._rows = []
                 self._decisions.clear()
-        if self._stopped:
+        if self._stopped or not ids:
             return
         self._unsub = async_track_state_change_event(hass, list(ids), self.handle)
 
@@ -325,7 +322,7 @@ class AssociationRuntime:
                 return token
         return prefix + str(round(row["watts"]))
 
-    def rows(self, key):
+    def _candidate_rows(self, key):
         config = self.configs.get(key)
         if not config:
             return []
@@ -377,12 +374,51 @@ class AssociationRuntime:
             )
         return result[:16]
 
+    def rows(self, key):
+        candidates = self._candidate_rows(key)
+        if key not in self.configs:
+            return candidates
+        visible_ids = {row["id"] for row in candidates}
+        for token, decision in self._decisions.items():
+            circuit_id, entity_id, relationship, watts = token.rsplit("|", 3)
+            if circuit_id != key or token in visible_ids:
+                continue
+            candidates.append(
+                {
+                    "id": token,
+                    "entry_id": self.owner.entry_id,
+                    "circuit_id": circuit_id,
+                    "entity_id": entity_id,
+                    "name": entity_id,
+                    "relationship": relationship,
+                    "watts": int(watts),
+                    "decision": decision,
+                    "can_map_status": False,
+                    "can_reference": False,
+                    "saved_only": True,
+                }
+            )
+        return candidates
+
     async def review(self, key, token, action):
-        """Apply a user decision only to a current, visible candidate."""
+        """Allow restoring saved decisions and editing current candidates."""
         async with self._lock:
-            row = next((r for r in self.rows(key) if r["id"] == token), None)
-            if not row or action not in ("ignore", "restore", "confirm", "map_status"):
+            if (
+                not isinstance(key, str)
+                or key not in self.configs
+                or not isinstance(token, str)
+                or action not in ("ignore", "restore", "confirm", "map_status")
+            ):
                 raise ValueError("Invalid sensor association")
+            if action == "restore":
+                if token not in self._decisions or token.rsplit("|", 3)[0] != key:
+                    raise ValueError("Invalid sensor association")
+            else:
+                row = next(
+                    (r for r in self._candidate_rows(key) if r["id"] == token), None
+                )
+                if row is None:
+                    raise ValueError("Invalid sensor association")
             if self.store is None:
                 raise ValueError("Sensor association storage unavailable")
             if (

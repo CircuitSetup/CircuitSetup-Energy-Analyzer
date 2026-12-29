@@ -378,3 +378,65 @@ async def test_maintenance_isolates_silent_meter_and_delayed_signals(
     assert [r.delta for r in runtime._model.runs["branch"]] == [50] * 6
     assert not runtime.rows("branch")
     await runtime.async_stop()
+
+@pytest.mark.parametrize(
+    "availability", ["expired", "unavailable", "unsubscribed", "outside_rank"]
+)
+async def test_saved_sensor_association_can_be_restored_without_current_candidate(
+    monkeypatch, availability
+):
+    owner, _ = await learn(monkeypatch)
+    runtime = owner.associations
+    (row,) = runtime.rows("branch")
+    token = row["id"]
+    await runtime.review("branch", token, "ignore")
+
+    if availability == "expired":
+        now = owner.current_time() + timedelta(days=365)
+        owner._now_fn = lambda: now
+    elif availability == "unavailable":
+        owner.hass.states[row["entity_id"]].state = "unavailable"
+    elif availability == "unsubscribed":
+        # A saved decision must survive restart even if discovery finds no sensors.
+        await runtime.async_stop()
+        previous_store = runtime.store
+        saved_checkpoint = previous_store.async_save.await_args.args[0]
+        previous_store.async_load.return_value = saved_checkpoint
+        owner, _, _ = make()
+        owner.hass.states.pop(row["entity_id"])
+        runtime = owner.associations
+        runtime.store = previous_store
+        await runtime.async_start()
+    else:
+        (candidate,) = runtime._rows
+        for i in range(16):
+            entity = f"switch.other_{i}"
+            owner.hass.states[entity] = SimpleNamespace(
+                entity_id=entity, state="off", attributes={}
+            )
+            runtime.subscribed |= {entity}
+            runtime._rows.append(
+                {**candidate, "entity_id": entity, "watts": 50 * (i + 1)}
+            )
+
+    rows = appliance_detail_payload([owner], circuit_id="branch")["detail"][
+        "sensor_associations"
+    ]
+    (saved,) = [item for item in rows if item.get("saved_only")]
+    assert saved["id"] == token and saved["entry_id"] == owner.entry_id
+    assert saved["saved_only"] and saved["decision"] == "ignore"
+    assert not saved["can_map_status"] and not saved["can_reference"]
+    for circuit_id, candidate_id, action in (
+        ("other", token, "restore"),
+        ("branch", token + "0", "restore"),
+        ("branch", token, "confirm"),
+        ("branch", token, "map_status"),
+    ):
+        with pytest.raises(ValueError, match="Invalid sensor association"):
+            await runtime.review(circuit_id, candidate_id, action)
+
+    await runtime.review("branch", token, "restore")
+
+    assert not any(item.get("saved_only") for item in runtime.rows("branch"))
+    assert runtime.store.async_save.await_args.args[0]["decisions"] == {}
+    await runtime.async_stop()

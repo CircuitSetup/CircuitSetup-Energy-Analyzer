@@ -213,20 +213,28 @@ class AnalyzerState:
     balance_evidence_by_circuit: dict[str, dict[str, Any]] = field(
         default_factory=dict
     )
-    solar_generation_w_by_circuit: dict[str, float] = field(default_factory=dict)
-    solar_site_consumption_w_by_circuit: dict[str, float] = field(default_factory=dict)
-    solar_grid_import_w_by_circuit: dict[str, float] = field(default_factory=dict)
-    solar_grid_export_w_by_circuit: dict[str, float] = field(default_factory=dict)
-    solar_self_consumption_percent_by_circuit: dict[str, float] = field(
+    solar_generation_w_by_circuit: dict[str, float | None] = field(default_factory=dict)
+    solar_site_consumption_w_by_circuit: dict[str, float | None] = field(
         default_factory=dict
     )
-    solar_powered_percent_by_circuit: dict[str, float] = field(default_factory=dict)
-    solar_surplus_w_by_circuit: dict[str, float] = field(default_factory=dict)
-    solar_load_shift_w_by_circuit: dict[str, float] = field(default_factory=dict)
+    solar_grid_import_w_by_circuit: dict[str, float | None] = field(
+        default_factory=dict
+    )
+    solar_grid_export_w_by_circuit: dict[str, float | None] = field(
+        default_factory=dict
+    )
+    solar_self_consumption_percent_by_circuit: dict[str, float | None] = field(
+        default_factory=dict
+    )
+    solar_powered_percent_by_circuit: dict[str, float | None] = field(
+        default_factory=dict
+    )
+    solar_surplus_w_by_circuit: dict[str, float | None] = field(default_factory=dict)
+    solar_load_shift_w_by_circuit: dict[str, float | None] = field(default_factory=dict)
     solar_flexible_load_power_w_by_circuit: dict[str, float] = field(
         default_factory=dict
     )
-    solar_flexible_load_coverage_percent_by_circuit: dict[str, float] = field(
+    solar_flexible_load_coverage_percent_by_circuit: dict[str, float | None] = field(
         default_factory=dict
     )
     solar_flow_status_by_circuit: dict[str, str] = field(default_factory=dict)

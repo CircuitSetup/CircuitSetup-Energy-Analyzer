@@ -308,14 +308,25 @@ class ProcessingPipeline:
         _, solar_alerts = await self._async_apply_feature_result(solar_result)
         alerts.extend(solar_alerts)
 
-        for circuit_id in coordinator.store_data.utility_comparison_settings_by_circuit:
+        settings_by_circuit = (
+            coordinator.store_data.utility_comparison_settings_by_circuit
+        )
+        for circuit_id in tuple(settings_by_circuit):
+            settings = settings_by_circuit.get(circuit_id)
             config = coordinator.circuit_registry.config_for_circuit(circuit_id)
-            if config is None:
+            if config is None or settings is None:
                 continue
+            settings_snapshot = dict(settings)
             result = await self._utility_comparison_processor.process(
                 config,
                 context,
             )
+            if (
+                coordinator.store_data.utility_comparison_settings_by_circuit.get(circuit_id)
+                != settings_snapshot
+                or coordinator.circuit_registry.config_for_circuit(circuit_id) != config
+            ):
+                continue
             _, new_alerts = await self._async_apply_feature_result(result)
             if any(
                 update.path[0] == "utility_cost_rate_by_circuit"

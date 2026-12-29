@@ -362,3 +362,33 @@ async def test_recorder_statistics_skip_generic_executor_fallback() -> None:
     assert statistics == {}
     assert generic_jobs == []
     assert statistics_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_statistics_cache_expires_keys_for_previous_periods() -> None:
+    manager = UtilityEnergySourceManager(_coordinator(), statistics_during_period=None)
+    first = datetime(2026, 6, 5, tzinfo=UTC)
+    for day in range(5):
+        end = first + timedelta(days=day)
+        await manager.statistics_kwh_sum_for_entities(
+            ("sensor.fridge_energy",), end, "day", end - timedelta(days=1), end
+        )
+
+    assert len(manager._statistics_cache) == 1
+
+
+@pytest.mark.parametrize("invalid", ["NaN", "inf", "-inf"])
+def test_nonfinite_energy_entity_is_excluded_from_partial_sum(invalid: str) -> None:
+    now = datetime(2026, 6, 5, tzinfo=UTC)
+    manager = UtilityEnergySourceManager(
+        _coordinator(
+            states={
+                "sensor.available_energy": ("10", "kWh"),
+                "sensor.invalid_energy": (invalid, "kWh"),
+            }
+        )
+    )
+
+    assert manager.energy_kwh_sum_for_entities(
+        ("sensor.available_energy", "sensor.invalid_energy"), now
+    ) == (10.0, ("sensor.available_energy",))

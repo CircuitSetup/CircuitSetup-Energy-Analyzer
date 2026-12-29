@@ -73,14 +73,20 @@ class SourceUpdateManager:
     async def async_start(self, source_entities: Iterable[str]) -> None:
         """Start listening to configured source entity state changes."""
         self._stop_quality_reports()
+        self.cancel_pending_source_update()
+        self._coordinator.started = True
+        self._schedule_loop_lag_sample()
+        self.replace_state_listener(source_entities)
+        if self._unsub_state_change is not None:
+            self._start_quality_reports()
+
+    def replace_state_listener(self, source_entities: Iterable[str]) -> None:
+        """Rebind state changes without discarding queued samples or quality reports."""
         if self._unsub_state_change is not None:
             self._unsub_state_change()
             self._unsub_state_change = None
-        self.cancel_pending_source_update()
 
         self.source_entities = tuple(source_entities)
-        self._coordinator.started = True
-        self._schedule_loop_lag_sample()
 
         if self._track_state_change_event is None or not self.source_entities:
             return
@@ -93,8 +99,6 @@ class SourceUpdateManager:
             )
         except AttributeError:
             self._unsub_state_change = None
-        else:
-            self._start_quality_reports()
 
     def _start_quality_reports(self) -> None:
         """Observe unchanged meter writes without counting coordinator refreshes."""

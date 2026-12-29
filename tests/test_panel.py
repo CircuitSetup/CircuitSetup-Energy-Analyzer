@@ -486,7 +486,7 @@ def test_panel_module_version_advances_combined_frontend() -> None:
         PANEL_MODULE_VERSION,
     )
 
-    assert PANEL_MODULE_VERSION == "20261220-1"
+    assert PANEL_MODULE_VERSION == "20261228-1"
 
 
 def test_nilm_finished_alert_exposes_completion_decisions() -> None:
@@ -8584,6 +8584,19 @@ def test_setup_health_payload_uses_requested_entry_id() -> None:
     assert payload["status"] == "ok"
     assert payload["requested_entry_id"] == "entry-2"
     assert payload["next_step"] == "Configure breaker amps for HVAC"
+
+
+def test_detailed_insights_scope_retained_histories_to_requested_meter():
+    from custom_components.circuitsetup_energy_analyzer.panel import (
+        appliance_insights_payload,
+    )
+
+    meters = [_coordinator(config=_config("hvac")) for _ in range(2)]
+    meters[0].entry_id, meters[1].entry_id = "a", "b"
+    assert appliance_insights_payload(meters)["count"] == 2
+    result = appliance_insights_payload(meters, entry_id="b")
+    assert [item["entry_id"] for item in result["items"]] == ["b"]
+    assert appliance_insights_payload(meters, entry_id="missing")["items"] == []
 
 
 def test_appliance_insights_payload_exposes_status_and_items() -> None:

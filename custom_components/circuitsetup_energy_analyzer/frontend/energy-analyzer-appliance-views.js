@@ -1134,6 +1134,11 @@ export function createApplianceViewMethods({
       const button = (action, label = action) => `<button type="button" class="secondary" data-sensor-decision="${action}" data-association-id="${this._escape(row.id)}" data-association-source="${workspace ? "nilm" : "detail"}">${text(label)}</button>`;
       const confirmed = row.decision === "confirm";
       const ignored = row.decision === "ignore";
+      if (row.saved_only) return `<article class="metric" data-association-card style="overflow-wrap:anywhere">
+        <strong>${this._escape(row.entity_id)}</strong>
+        <p>${text(row.relationship)} · ${this._escape(this._formatMetricValue(row.watts))} W${confirmed ? ` · ${text("confirmed")}` : ""}</p>
+        <div class="actions">${button("restore", confirmed ? "undo" : "restore")}</div>
+      </article>`;
       const evidence = row.evidence;
       const lag = evidence.start - evidence.signal;
       const scale = Math.max(10, Math.abs(lag) + 3);
@@ -1159,11 +1164,13 @@ export function createApplianceViewMethods({
         ${confirmed && row.assignment_id && row.can_reference ? button("reference") : ""}
       </article>`;
     };
-    const ignored = rows.filter(row => row.decision === "ignore");
+    const ignored = rows.filter(row => row.decision === "ignore" && !row.saved_only);
+    const saved = rows.filter(row => row.saved_only);
     return `<section class="panel section-surface" data-sensor-associations>
       <h2>${text("title")}</h2>
-      <div class="grid">${rows.filter(row => row.decision !== "ignore").map(render).join("")}</div>
+      <div class="grid">${rows.filter(row => row.decision !== "ignore" && !row.saved_only).map(render).join("")}</div>
       ${ignored.length ? `<details><summary>${text("ignored")}</summary>${ignored.map(render).join("")}</details>` : ""}
+      ${saved.length ? `<details><summary>${text("saved_decisions")}</summary>${saved.map(render).join("")}</details>` : ""}
       <p role="status" data-association-feedback></p>
     </section>`;
   }

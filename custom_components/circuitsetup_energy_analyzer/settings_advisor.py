@@ -134,6 +134,7 @@ class SettingRecommendation:
     created_at: datetime
     expires_at: datetime
     advisor_version: int = ADVISOR_VERSION
+    undo: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "evidence", MappingProxyType(dict(self.evidence)))
@@ -214,6 +215,8 @@ def recommendation_id_for(
 
 def recommendation_to_dict(
     recommendation: SettingRecommendation,
+    *,
+    include_undo: bool = True,
 ) -> dict[str, Any]:
     """Serialize a setting recommendation for JSON storage."""
     return {
@@ -236,6 +239,11 @@ def recommendation_to_dict(
         "created_at": recommendation.created_at.isoformat(),
         "expires_at": recommendation.expires_at.isoformat(),
         "advisor_version": recommendation.advisor_version,
+        **(
+            {"undo": dict(recommendation.undo)}
+            if include_undo and recommendation.undo is not None
+            else {}
+        ),
     }
 
 
@@ -262,6 +270,7 @@ def recommendation_from_dict(raw: Mapping[str, Any]) -> SettingRecommendation:
         created_at=datetime.fromisoformat(str(raw["created_at"])),
         expires_at=datetime.fromisoformat(str(raw["expires_at"])),
         advisor_version=int(raw.get("advisor_version", ADVISOR_VERSION)),
+        undo=raw.get("undo") if isinstance(raw.get("undo"), Mapping) else None,
     )
 
 

@@ -573,6 +573,10 @@ def appliance_insights_payload(
             learning=learning,
             data_problem=data_problem,
         )
+    if entry_id:
+        coordinator_list = tuple(
+            c for c in coordinator_list if _coordinator_entry_id(c) == entry_id
+        )
     items = appliance_insights_for_coordinators(coordinator_list)
     coordinators_by_entry = {
         str(getattr(coordinator, "entry_id", "") or ""): coordinator
@@ -830,10 +834,8 @@ async def async_set_appliance_expected_schedule(
         if callable(save):
             clock = getattr(coordinator, "current_time", None)
             await save(clock() if callable(clock) else datetime.now(UTC))
-        if getattr(coordinator, "started", False):
-            restart = getattr(coordinator, "async_start", None)
-            if callable(restart):
-                await restart(getattr(coordinator, "source_entities", ()))
+        if existing != stored and getattr(coordinator, "started", False):
+            coordinator.refresh_schedule_subscriptions()
         return {"status": "saved", "expected_schedule_settings": stored}
     return {"status": "not_found", "expected_schedule_settings": None}
 

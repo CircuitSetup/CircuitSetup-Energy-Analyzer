@@ -177,23 +177,6 @@ _SERVICES_KEY = "_services_setup"
 _SENSITIVITY_SERVICE_OPTIONS = ("quiet", "balanced", "sensitive")
 
 
-class _FallbackSchema:
-    def __init__(
-        self,
-        required: tuple[str, ...] = (),
-        optional: tuple[str, ...] = (),
-    ) -> None:
-        self.required = required
-        self.optional = optional
-
-    def __call__(self, data: Mapping[str, Any] | None) -> dict[str, Any]:
-        values = dict(data or {})
-        missing = [field for field in self.required if field not in values]
-        if missing:
-            raise ValueError(f"Missing required field: {', '.join(missing)}")
-        return values
-
-
 def _schema(required: tuple[str, ...] = (), optional: tuple[str, ...] = ()) -> Callable:
     import voluptuous as vol
 
@@ -1809,14 +1792,16 @@ async def _dispatch_service(hass: Any, service: str, data: dict[str, Any]) -> No
                 circuit_id,
                 data.get(ATTR_NOTE, ""),
                 data.get(ATTR_DURATION),
-                data.get(ATTR_RELEARN_ON_END, False),
+                _boolean_value(
+                    data.get(ATTR_RELEARN_ON_END, False), ATTR_RELEARN_ON_END
+                ),
             )
         elif service == SERVICE_END_MAINTENANCE:
             await _call_if_present(
                 coordinator,
                 "async_end_maintenance",
                 circuit_id,
-                data.get(ATTR_RELEARN, False),
+                _boolean_value(data.get(ATTR_RELEARN, False), ATTR_RELEARN),
             )
 
 
@@ -2230,6 +2215,16 @@ async def _dispatch_alert_id_action(
             if entry_id
             else _loaded_coordinators(hass)
         )
+        if not entry_id and len(target_coordinators) > 1:
+            target_coordinators = [
+                coordinator
+                for coordinator in target_coordinators
+                if _coordinator_has_alert_id(coordinator, alert_id)
+            ]
+            if len(target_coordinators) > 1:
+                raise ServiceValidationError(
+                    "Alert matches multiple energy analyzer entries. Pass entry_id."
+                )
     else:
         circuit_id = _service_circuit_id(hass, data)
         target_coordinators = (
@@ -2253,6 +2248,22 @@ async def _dispatch_alert_id_action(
             translation_key="alert_not_found",
             translation_placeholders={"alert_id": str(alert_id)},
         )
+
+
+def _coordinator_has_alert_id(coordinator: Any, alert_id: str) -> bool:
+    lookup = getattr(
+        getattr(coordinator, "evidence_actions", None), "alert_for_id", None
+    )
+    if callable(lookup):
+        return lookup(alert_id) is not None
+    active = getattr(
+        getattr(coordinator, "state", None), "active_alerts_by_circuit", {}
+    )
+    stored = getattr(getattr(coordinator, "store_data", None), "alerts", ())
+    return any(_alert_id_from_alert(alert) == alert_id for alert in stored) or any(
+        alert_id in _active_alert_ids_for_circuit(coordinator, circuit_id)
+        for circuit_id in active
+    )
 
 
 def _single_active_alert_id_for_circuit(

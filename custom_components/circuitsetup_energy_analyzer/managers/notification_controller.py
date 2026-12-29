@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import logging
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -33,6 +34,9 @@ _LIFECYCLE_MESSAGES = {
     "learning_completed": "{appliance} finished learning its normal behavior.",
     "alert_recovered": "{appliance} returned to its expected behavior.",
 }
+_LOGGER = logging.getLogger(__name__)
+_WEEKLY_DIGEST_RETRY_DELAY = timedelta(minutes=15)
+_WEEKLY_DIGEST_MAX_ATTEMPTS = 3
 
 
 def _is_self_mature_cold_storage_alert(alert: AlertEvidence) -> bool:
@@ -78,7 +82,12 @@ class NotificationController:
         )
         self.notified_alert_ids: set[str] = set()
         self._managed_alert_notification_ids: set[str] = set()
+        self._startup_alert_notification_ids: set[str] = set()
         self._alert_notifications_initialized = False
+        self._weekly_digest_in_flight = False
+        self._weekly_digest_retry_key: tuple[str, str, str] | None = None
+        self._weekly_digest_retry_after: datetime | None = None
+        self._weekly_digest_attempts = 0
         self.settings_recommendation_notification_episode_key = (
             self._stored_settings_recommendation_episode_key()
         )
@@ -110,7 +119,7 @@ class NotificationController:
         if decision.action != "send":
             self.notified_alert_ids.add(alert_id)
             self._queue_notification(
-                alert_id=alert_id,
+                alert=alert,
                 appliance_key=appliance_key,
                 category=category,
                 action=decision.action,
@@ -170,24 +179,24 @@ class NotificationController:
                 if isinstance(item, dict)
                 if item.get("alert_id")
             )
-        recoverable_ids = (
-            set(self._managed_alert_notification_ids) | summary_recovery_ids
-        )
         if not self._alert_notifications_initialized:
-            self._managed_alert_notification_ids.update(
+            self._startup_alert_notification_ids.update(
                 notifications.notification_id_for_alert(alert)
                 for alert in getattr(self._coordinator.store_data, "alerts", ())
                 if not self._is_lifecycle_alert(alert)
             )
             self._alert_notifications_initialized = True
-        tracked_alert_ids = (
-            self._managed_alert_notification_ids | summary_recovery_ids
-        )
         active_alert_ids = self._active_alert_ids()
-        alerts_by_id = {
-            notifications.notification_id_for_alert(alert): alert
-            for alert in getattr(self._coordinator.store_data, "alerts", ())
-        }
+        self._managed_alert_notification_ids.update(
+            self._startup_alert_notification_ids & active_alert_ids
+        )
+        self._startup_alert_notification_ids.difference_update(active_alert_ids)
+        recoverable_ids = self._managed_alert_notification_ids | summary_recovery_ids
+        dismissible_ids = (
+            self._managed_alert_notification_ids | self._startup_alert_notification_ids
+        )
+        tracked_alert_ids = dismissible_ids | summary_recovery_ids
+        alerts_by_id = self._stored_alert_index()
         # A still-active warning may have qualified during a temporary suppression.
         active = getattr(self._coordinator.state, "active_alerts_by_circuit", {})
         for circuit_id, alerts in active.items():
@@ -200,19 +209,17 @@ class NotificationController:
                 if alert.feature not in notifications.POWER_QUALITY_ALERT_FEATURES:
                     continue
                 alert_id = notifications.notification_id_for_alert(alert)
-                if alert_id in alerts_by_id and alert_id not in self.notified_alert_ids:
+                if (
+                    (alert_id, None) in alerts_by_id
+                    and alert_id not in self.notified_alert_ids
+                ):
                     await self.async_notify_alert(alert)
         recovered_by_appliance: dict[
             tuple[str, str],
             tuple[str, AlertEvidence],
         ] = {}
         for alert_id in sorted(tracked_alert_ids - active_alert_ids):
-            recovered_alert = (
-                alerts_by_id.get(alert_id) if alert_id in recoverable_ids else None
-            )
-            recovered_appliance_key = (
-                self._appliance_key(recovered_alert) if recovered_alert else ""
-            )
+            recovered_alert = alerts_by_id.get((alert_id, None))
             if (
                 evaluated_circuit_ids is not None
                 and (
@@ -221,12 +228,13 @@ class NotificationController:
                 )
             ):
                 continue
-            if alert_id in self._managed_alert_notification_ids:
+            if alert_id in dismissible_ids:
                 await self.async_dismiss_alert_notification(alert_id)
             else:
                 self.notified_alert_ids.discard(alert_id)
             if (
-                recovered_alert is not None
+                alert_id in recoverable_ids
+                and recovered_alert is not None
                 and not self._coordinator.evidence_actions.alerts_paused(
                     recovered_alert.circuit_id
                 )
@@ -243,7 +251,7 @@ class NotificationController:
                 and not any(
                     self._is_actionable_alert(active_alert)
                     and self._appliance_key(active_alert)
-                    == recovered_appliance_key
+                    == self._appliance_key(recovered_alert)
                     for active_alert in getattr(
                         self._coordinator.state,
                         "active_alerts_by_circuit",
@@ -252,7 +260,7 @@ class NotificationController:
                 )
             ):
                 recovered_by_appliance[
-                    (recovered_alert.circuit_id, recovered_appliance_key)
+                    (recovered_alert.circuit_id, self._appliance_key(recovered_alert))
                 ] = (
                     alert_id,
                     recovered_alert,
@@ -296,14 +304,14 @@ class NotificationController:
             alert_id
             for alert_id in self._managed_alert_notification_ids
             if alert_id in active_alert_ids
-            or (alert := alerts_by_id.get(alert_id)) is None
+            or (alert := alerts_by_id.get((alert_id, None))) is None
             or alert.circuit_id not in evaluated_circuit_ids
         }
         self.notified_alert_ids = {
             alert_id
             for alert_id in self.notified_alert_ids
             if alert_id in active_alert_ids
-            or (alert := alerts_by_id.get(alert_id)) is None
+            or (alert := alerts_by_id.get((alert_id, None))) is None
             or alert.circuit_id not in evaluated_circuit_ids
         }
         self._set_summary_recovery_alert_ids(
@@ -312,7 +320,7 @@ class NotificationController:
                 alert_id
                 for alert_id in summary_recovery_ids
                 if alert_id in active_alert_ids
-                or (alert := alerts_by_id.get(alert_id)) is None
+                or (alert := alerts_by_id.get((alert_id, None))) is None
                 or alert.circuit_id not in evaluated_circuit_ids
             },
         )
@@ -387,10 +395,9 @@ class NotificationController:
         decision, appliance_key, category = self._delivery_decision(alert)
         if decision.action == "suppress":
             return
-        alert_id = notifications.notification_id_for_alert(alert)
         if decision.action != "send":
             self._queue_notification(
-                alert_id=alert_id,
+                alert=alert,
                 appliance_key=appliance_key,
                 category=category,
                 action=decision.action,
@@ -416,6 +423,7 @@ class NotificationController:
             ),
         )
         self._managed_alert_notification_ids.discard(alert_id)
+        self._startup_alert_notification_ids.discard(alert_id)
         self.notified_alert_ids.discard(alert_id)
 
     async def async_dismiss_circuit_alert_notifications(
@@ -479,6 +487,22 @@ class NotificationController:
             for alert in alerts
         }
 
+    def _stored_alert_index(
+        self, *, include_occurrences: bool = False
+    ) -> dict[tuple[str, datetime | None], AlertEvidence]:
+        alerts: dict[tuple[str, datetime | None], AlertEvidence] = {}
+        for alert in getattr(self._coordinator.store_data, "alerts", ()):
+            alert_id = notifications.notification_id_for_alert(alert)
+            latest = alerts.get((alert_id, None))
+            if (
+                latest is None
+                or alert.timestamp.timestamp() > latest.timestamp.timestamp()
+            ):
+                alerts[alert_id, None] = alert
+            if include_occurrences:
+                alerts.setdefault((alert_id, alert.timestamp.astimezone(UTC)), alert)
+        return alerts
+
     async def async_dispatch_due(self, now: datetime) -> None:
         """Deliver deferred alerts whose local quiet window has ended."""
         state = self._delivery_state()
@@ -489,27 +513,33 @@ class NotificationController:
         if not pending and (not isinstance(daily_queue, list) or not daily_queue):
             return
         remaining: list[dict[str, Any]] = []
-        alerts_by_id = {
-            notifications.notification_id_for_alert(alert): alert
-            for alert in getattr(self._coordinator.store_data, "alerts", ())
-        }
+        alerts_by_id = self._stored_alert_index(include_occurrences=True)
         active_alert_ids = self._active_alert_ids()
         for item in pending:
             if not isinstance(item, dict):
                 continue
             due = mapping_datetime(item.get("defer_until"))
             alert_id = str(item.get("alert_id") or "")
-            alert = alerts_by_id.get(alert_id)
-            if due is None or alert is None or due > now:
+            if due is not None and due > now:
                 remaining.append(item)
                 continue
+            alert = alerts_by_id.get(_queued_alert_key(item))
             if (
-                (
+                alert is None
+                or (
                     alert_id not in active_alert_ids
                     and not self._is_lifecycle_alert(alert)
                 )
                 or not self._delivery_allowed(alert)
             ):
+                continue
+            decision, appliance_key, category = self._delivery_decision(alert, now=now)
+            if decision.action == "defer":
+                remaining.append(
+                    {**item, "defer_until": decision.defer_until.isoformat()}
+                )
+                continue
+            if decision.action != "send":
                 continue
             await notifications.async_create_alert_notification(
                 self._coordinator.hass,
@@ -522,8 +552,8 @@ class NotificationController:
             if not self._is_lifecycle_alert(alert):
                 self._managed_alert_notification_ids.add(alert_id)
             self._record_delivery(
-                str(item.get("appliance_key") or f"circuit:{alert.circuit_id}"),
-                str(item.get("category") or "unusual_runtime"),
+                appliance_key,
+                category,
                 now,
             )
         if remaining != pending:
@@ -533,6 +563,8 @@ class NotificationController:
 
     async def async_refresh_weekly_digest(self, now: datetime) -> None:
         """Build at most one opt-in digest per local week."""
+        if self._weekly_digest_in_flight:
+            return
         settings = getattr(
             self._coordinator.store_data,
             "weekly_digest_settings",
@@ -543,6 +575,9 @@ class NotificationController:
         if not isinstance(settings, dict):
             settings = {}
             self._coordinator.store_data.weekly_digest_settings = settings
+        enabled = settings.get("enabled") is True
+        if not enabled and not weekly_queue:
+            return
         configured_zone = str(
             getattr(getattr(self._coordinator.hass, "config", None), "time_zone", "UTC")
             or "UTC"
@@ -551,34 +586,49 @@ class NotificationController:
             time_zone = ZoneInfo(configured_zone)
         except (KeyError, ValueError):
             time_zone = ZoneInfo("UTC")
-        _, week_end = completed_week_bounds(now, time_zone)
+        week_start, week_end = completed_week_bounds(now, time_zone)
+        digest_key = digest_idempotence_key(week_start)
         due_weekly: list[dict[str, Any]] = []
         pending_weekly: list[dict[str, Any]] = []
-        blocked_weekly = False
-        alerts_by_id = {
-            notifications.notification_id_for_alert(alert): alert
-            for alert in getattr(self._coordinator.store_data, "alerts", ())
-        }
         for item in weekly_queue if isinstance(weekly_queue, list) else ():
             if not isinstance(item, dict):
                 continue
             queued_at = mapping_datetime(item.get("queued_at"))
             if (
                 queued_at is not None
-                and self._local_time(queued_at).date() <= week_end
+                and queued_at.astimezone(time_zone).date() <= week_end
             ):
-                alert = alerts_by_id.get(str(item.get("alert_id") or ""))
-                if alert is None or not self._delivery_allowed(alert):
-                    blocked_weekly = True
-                    continue
                 due_weekly.append(item)
             else:
                 pending_weekly.append(item)
+        if due_weekly:
+            alerts_by_id = self._stored_alert_index(include_occurrences=True)
+            eligible = [
+                item
+                for item in due_weekly
+                if (alert := alerts_by_id.get(_queued_alert_key(item))) is not None
+                and self._delivery_allowed(alert)
+                and self._delivery_decision(alert, now=now)[0].action == "queue_weekly"
+            ]
+            if eligible != due_weekly:
+                state["weekly"] = eligible + pending_weekly
+                self._mark_store_dirty()
+            due_weekly = eligible
         has_due_weekly = bool(due_weekly)
-        if blocked_weekly:
-            state["weekly"] = due_weekly + pending_weekly
-            self._mark_store_dirty()
-        if settings.get("enabled") is not True and not has_due_weekly:
+        if not has_due_weekly and (
+            not enabled or state.get("last_weekly_digest_key") == digest_key
+        ):
+            return
+        delivery = str(settings.get("delivery") or "panel_only")
+        retry_key = (digest_key, delivery, str(settings.get("notify_service") or ""))
+        if retry_key != self._weekly_digest_retry_key:
+            self._weekly_digest_retry_key = retry_key
+            self._weekly_digest_retry_after = None
+            self._weekly_digest_attempts = 0
+        if self._weekly_digest_attempts >= _WEEKLY_DIGEST_MAX_ATTEMPTS or (
+            self._weekly_digest_retry_after is not None
+            and now < self._weekly_digest_retry_after
+        ):
             return
         if not weekly_digest_rollover_ready(
             self._coordinator,
@@ -596,27 +646,45 @@ class NotificationController:
             now=now,
             time_zone=time_zone,
         )
-        digest_key = digest_idempotence_key(digest)
-        if state.get("last_weekly_digest_key") == digest_key and not has_due_weekly:
+        report = digest.as_dict()
+        if settings.get("latest_report") != report:
+            settings["latest_report"] = report
+            self._mark_store_dirty()
+        delivered = False
+        self._weekly_digest_in_flight = True
+        try:
+            if delivery == "persistent_notification":
+                delivered = await notifications.async_create_weekly_digest_notification(
+                    self._coordinator.hass,
+                    digest,
+                    entry_id=getattr(self._coordinator, "entry_id", None),
+                )
+            elif delivery == "mobile_notification":
+                delivered = await self._async_send_mobile_digest(digest, settings)
+            else:
+                delivered = True
+        except Exception:
+            _LOGGER.exception("Could not send the weekly appliance digest")
+        finally:
+            self._weekly_digest_in_flight = False
+        if not delivered:
+            self._weekly_digest_attempts += 1
+            self._weekly_digest_retry_after = now + _WEEKLY_DIGEST_RETRY_DELAY
             return
+        self._weekly_digest_attempts = 0
+        self._weekly_digest_retry_after = None
         state["last_weekly_digest_key"] = digest_key
-        settings["latest_report"] = digest.as_dict()
-        delivery = str(settings.get("delivery") or "panel_only")
-        if delivery == "persistent_notification":
-            await notifications.async_create_weekly_digest_notification(
-                self._coordinator.hass,
-                digest,
-            )
-        elif delivery == "mobile_notification":
-            await self._async_send_mobile_digest(digest, settings)
         if has_due_weekly:
-            state["weekly"] = pending_weekly
+            # A service call can yield while a new alert is queued or pruned.
+            state["weekly"] = [
+                item for item in state.get("weekly", ()) if item not in due_weekly
+            ]
         self._mark_store_dirty()
 
     async def _async_dispatch_daily_summary(
         self,
         now: datetime,
-        alerts_by_id: dict[str, AlertEvidence],
+        alerts_by_id: dict[tuple[str, datetime | None], AlertEvidence],
     ) -> None:
         state = self._delivery_state()
         queue = state.get("daily", [])
@@ -638,18 +706,28 @@ class NotificationController:
                 ready.append(item)
             elif isinstance(item, dict):
                 pending.append(item)
-        alerts_by_ready_id = {
-            alert_id: alerts_by_id[alert_id]
-            for item in ready
-            if (alert_id := str(item.get("alert_id") or "")) in alerts_by_id
-            and self._delivery_allowed(alerts_by_id[alert_id])
-        }
+        alerts_by_ready_id: dict[str, AlertEvidence] = {}
+        for item in ready:
+            key = _queued_alert_key(item)
+            alert = alerts_by_id.get(key)
+            if (
+                alert is not None
+                and self._delivery_allowed(alert)
+                and self._delivery_decision(alert, now=now)[0].action == "queue_daily"
+            ):
+                latest = alerts_by_ready_id.get(key[0])
+                if (
+                    latest is None
+                    or alert.timestamp.timestamp() > latest.timestamp.timestamp()
+                ):
+                    alerts_by_ready_id[key[0]] = alert
         alerts = list(alerts_by_ready_id.values())
         if alerts:
             await notifications.async_create_daily_summary_notification(
                 self._coordinator.hass,
                 alerts,
                 summary_date=(local_now.date() - timedelta(days=1)).isoformat(),
+                entry_id=getattr(self._coordinator, "entry_id", None),
             )
             state["last_daily_summary_date"] = local_now.date().isoformat()
         if pending != queue:
@@ -805,7 +883,9 @@ class NotificationController:
             )
         )
 
-    def _delivery_decision(self, alert: AlertEvidence) -> tuple[Any, str, str]:
+    def _delivery_decision(
+        self, alert: AlertEvidence, *, now: datetime | None = None
+    ) -> tuple[Any, str, str]:
         features = dict(alert.features)
         appliance_key = str(
             features.get("appliance_key") or f"circuit:{alert.circuit_id}"
@@ -835,7 +915,7 @@ class NotificationController:
         )
         source_type = str(features.get("source_type") or "direct_meter")
         preferences = preferences_from_dict(raw, appliance_key=appliance_key)
-        now = self._local_time(self._current_time(alert.timestamp))
+        now = self._local_time(now or self._current_time(alert.timestamp))
         cooldowns = self._delivery_state().get("cooldowns", {})
         last_sent = (
             mapping_datetime(cooldowns.get(f"{appliance_key}|{category}"))
@@ -927,12 +1007,13 @@ class NotificationController:
     def _queue_notification(
         self,
         *,
-        alert_id: str,
+        alert: AlertEvidence,
         appliance_key: str,
         category: str,
         action: str,
         defer_until: datetime | None,
     ) -> None:
+        alert_id = notifications.notification_id_for_alert(alert)
         state = self._delivery_state()
         queue_key = {
             "defer": "deferred",
@@ -946,6 +1027,7 @@ class NotificationController:
         queue.append(
             {
                 "alert_id": alert_id,
+                "alert_timestamp": alert.timestamp.isoformat(),
                 "appliance_key": appliance_key,
                 "category": category,
                 "queued_at": self._current_time().isoformat(),
@@ -1001,14 +1083,22 @@ class NotificationController:
         self,
         digest: Any,
         settings: dict[str, Any],
-    ) -> None:
+    ) -> bool:
         service = str(settings.get("notify_service") or "").strip()
-        if not service.startswith("notify."):
-            return
+        domain, _, service_name = service.partition(".")
         services = getattr(self._coordinator.hass, "services", None)
         call = getattr(services, "async_call", None)
-        if not callable(call):
-            return
+        has_service = getattr(services, "has_service", None)
+        if (
+            domain != "notify"
+            or not service_name
+            or not callable(call)
+            or (callable(has_service) and not has_service(domain, service_name))
+        ):
+            _LOGGER.warning(
+                "Weekly appliance digest notify service is unavailable: %r", service
+            )
+            return False
         counts = [
             (len(digest.biggest_changes), "meaningful changes"),
             (len(digest.top_energy_users), "top energy users"),
@@ -1021,13 +1111,15 @@ class NotificationController:
             f"{count} {label}" for count, label in counts if count
         )
         await call(
-            "notify",
-            service.split(".", 1)[1],
+            domain,
+            service_name,
             {
                 "title": "Weekly Appliance Digest",
                 "message": f"{message}." if message else "No digest items.",
             },
+            blocking=True,
         )
+        return True
 
     def _current_time(self, fallback: datetime | None = None) -> datetime:
         clock = getattr(self._coordinator, "current_time", None)
@@ -1064,6 +1156,14 @@ def _float_or_none(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _queued_alert_key(item: dict[str, Any]) -> tuple[str, datetime | None]:
+    occurred = mapping_datetime(item.get("alert_timestamp"))
+    return (
+        str(item.get("alert_id") or ""),
+        occurred.astimezone(UTC) if occurred else None,
+    )
 
 
 def _items_with_weekly_queue(

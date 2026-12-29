@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import UTC, datetime, time
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -193,3 +193,27 @@ def test_alert_features_use_semantic_notification_categories(
 )
 def test_power_quality_alerts_use_electrical_issue_category(feature: str) -> None:
     assert alert_notification_category(feature) == "electrical_issue"
+
+@pytest.mark.parametrize(
+    ("mode", "action"),
+    [
+        ("disabled", "suppress"),
+        ("daily_summary", "queue_daily"),
+        ("weekly_digest", "queue_weekly"),
+    ],
+)
+def test_quiet_hours_preserve_non_immediate_delivery_modes(mode, action) -> None:
+    preferences = preferences_from_dict(
+        {
+            "delivery_mode": mode,
+            "quiet_hours_start": "22:00",
+            "quiet_hours_end": "07:00",
+        },
+        appliance_key="circuit:dryer",
+    )
+    assert decide_notification_delivery(
+        preferences,
+        category="unusual_runtime",
+        now=datetime(2026, 7, 14, 1, tzinfo=UTC),
+        source_type="direct_meter",
+    ).action == action

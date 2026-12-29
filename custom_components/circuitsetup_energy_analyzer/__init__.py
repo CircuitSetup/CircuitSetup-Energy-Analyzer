@@ -26,6 +26,7 @@ from .const import (
 from .context_sources import strings_from_any
 from .coordinator import EnergyAnalyzerCoordinator
 from .panel import async_setup_panel, async_unload_panel
+from .repairs import async_retire_removed_circuit_issues
 from .services import async_setup_services, async_unload_services
 from .storage import FeatureStore, FeatureStoreData
 
@@ -78,6 +79,9 @@ async def async_setup_entry(
             )
             hass.data[DOMAIN][entry_id] = coordinator
             await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+            await async_retire_removed_circuit_issues(
+                hass, entry_id, {c.circuit_id for c in coordinator.circuit_configs}
+            )
         except (Exception, asyncio.CancelledError):
             hass.data[DOMAIN].pop(entry_id, None)
             try:

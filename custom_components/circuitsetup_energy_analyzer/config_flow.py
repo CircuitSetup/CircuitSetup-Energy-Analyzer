@@ -37,6 +37,7 @@ from .const import (
     CONF_DASHBOARD_LAYOUT,
     CONF_ENABLE_EXPERIMENTAL_NILM,
     CONF_ENTITY_DETAIL_LEVEL,
+    CONF_EXCLUDED_SOURCE_ENTITIES,
     CONF_EXPECTS_WATER_FLOW,
     CONF_EXTRA_SOURCE_ENTITIES,
     CONF_FLOW_MISMATCH_THRESHOLD_MINUTES,
@@ -709,7 +710,19 @@ def validate_options_input(
     ):
         raise SetupValidationError(ERROR_NO_SOURCE_ENTITIES)
     validated[CONF_EXTRA_SOURCE_ENTITIES] = extra_source_entities
-    validated[CONF_SOURCE_ENTITIES] = merged_source_entities
+    excluded = set(
+        _strict_string_list(
+            user_input.get(CONF_EXCLUDED_SOURCE_ENTITIES, []),
+            invalid_error_key=ERROR_INVALID_SOURCE_ENTITIES,
+        )
+    )
+    if CONF_EXCLUDED_SOURCE_ENTITIES in user_input:
+        validated[CONF_EXCLUDED_SOURCE_ENTITIES] = sorted(
+            excluded.intersection(merged_source_entities)
+        )
+    validated[CONF_SOURCE_ENTITIES] = [
+        entity for entity in merged_source_entities if entity not in excluded
+    ]
     validated[CONF_MAINS_SOURCE_ENTITIES] = mains_source_entities
     return validated
 
@@ -3168,6 +3181,7 @@ def _assignment_review_source_entities(config: Mapping[str, Any]) -> list[str]:
                     config.get(CONF_EXTRA_SOURCE_ENTITIES, []),
                     invalid_error_key=ERROR_INVALID_SOURCE_ENTITIES,
                 ),
+                *config.get(CONF_EXCLUDED_SOURCE_ENTITIES, ()),
             ]
         )
     )
@@ -3445,6 +3459,11 @@ def _final_config_from_reviewed_circuits(
 
     final_config = dict(pending_config)
     final_config[CONF_SOURCE_ENTITIES] = assigned_source_entities
+    if CONF_EXCLUDED_SOURCE_ENTITIES in final_config:
+        final_config[CONF_EXCLUDED_SOURCE_ENTITIES] = sorted(
+            set(final_config[CONF_EXCLUDED_SOURCE_ENTITIES])
+            - set(assigned_source_entities)
+        )
     circuit_ids = {
         str(circuit.get("circuit_id") or circuit.get("id") or "")
         for circuit in circuit_list
@@ -3506,6 +3525,15 @@ def _final_config_from_single_assignment_update(
     if replacement is not None and not replaced:
         final_circuits.append(replacement)
     _validate_unique_assignment_sensors(final_circuits)
+    excluded = set(pending_config.get(CONF_EXCLUDED_SOURCE_ENTITIES, ()))
+    excluded.update(selected_entity_ids)
+    for circuit in final_circuits:
+        excluded.difference_update(_sensor_entity_ids_from_circuit(circuit))
+    pending_config = dict(pending_config)
+    if excluded:
+        pending_config[CONF_EXCLUDED_SOURCE_ENTITIES] = sorted(excluded)
+    else:
+        pending_config.pop(CONF_EXCLUDED_SOURCE_ENTITIES, None)
     if not final_circuits:
         return _final_config_from_empty_assignment_update(
             pending_config,
@@ -4269,6 +4297,11 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
         """Edit source devices and source sensors before reviewing assignments."""
         if user_input is not None:
             source_input = dict(user_input)
+            excluded = _entry_value(
+                self._config_entry, CONF_EXCLUDED_SOURCE_ENTITIES, []
+            )
+            if excluded:
+                source_input[CONF_EXCLUDED_SOURCE_ENTITIES] = excluded
             if CONF_MAINS_SOURCE_ENTITIES not in source_input:
                 source_input[CONF_MAINS_SOURCE_ENTITIES] = _entry_value(
                     self._config_entry,
@@ -4359,6 +4392,10 @@ class CircuitSetupEnergyAnalyzerOptionsFlow(_OPTIONS_FLOW_BASE):
             pending_config[CONF_MAINS_SOURCE_ENTITIES] = _strict_string_list(
                 user_input.get(CONF_MAINS_SOURCE_ENTITIES, []),
                 invalid_error_key="invalid_mains_source_entities",
+            )
+            # The first refresh step already filtered inactive device sensors.
+            pending_config[CONF_SOURCE_ENTITIES] = _assignment_review_source_entities(
+                pending_config
             )
             validated = validate_options_input(pending_config)
         except SetupValidationError as err:
@@ -5712,7 +5749,11 @@ def _options_source_payload(config_entry: config_entries.ConfigEntry) -> dict[st
     merged_source_entities = list(
         dict.fromkeys([*extra_source_entities, *source_entities])
     )
-    if not merged_source_entities and not mains_source_entities:
+    if (
+        not merged_source_entities
+        and not mains_source_entities
+        and not options.get(CONF_EXCLUDED_SOURCE_ENTITIES)
+    ):
         raise SetupValidationError(ERROR_NO_SOURCE_ENTITIES)
 
     return {

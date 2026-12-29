@@ -33,8 +33,11 @@ from custom_components.circuitsetup_energy_analyzer.operating_detection import (
     OPERATING_RUNNING_SAMPLE_COUNT,
 )
 from custom_components.circuitsetup_energy_analyzer.settings_advisor import (
+    RecommendationDecision,
     RecommendationStatus,
     SettingRecommendation,
+    recommendation_from_dict,
+    recommendation_to_dict,
 )
 
 
@@ -293,6 +296,45 @@ async def test_expired_recommendation_cannot_be_applied_or_dismissed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("manual_edit", [False, True])
+async def test_paired_recommendation_undo_after_reload(manual_edit):
+    on, off = "operating_on_threshold_w", "operating_off_threshold_w"
+    recommendation = _recommendation(
+        recommendation_id="fridge:operating_on_threshold_w:v1",
+        unique_key=f"fridge:{on}",
+        setting_key=on,
+        current_value=1515,
+        suggested_value=1200,
+        apply_payload={on: 1200, off: 250},
+    )
+    c = _SettingsCoordinator(recommendation)
+    controller = settings_controller.SettingsController(c)
+    old = {off: 320, "operating_on_dwell_seconds": 45}
+    c.options[CONF_ADVANCED_SETTINGS]["fridge"] = dict(old)
+    runtime = c.store_data.operating_detection_settings_by_circuit
+    runtime["fridge"] = dict(old)
+    previous = RecommendationDecision(
+        f"fridge:{off}", RecommendationStatus.DENIED, c.now
+    )
+    decisions = c.store_data.settings_recommendation_decisions
+    decisions[previous.unique_key] = previous
+    key = recommendation.recommendation_id
+    await controller.async_apply_setting_recommendation(key)
+    cards = c.store_data.settings_recommendations
+    cards[key] = recommendation_from_dict(recommendation_to_dict(cards[key]))
+    if manual_edit:
+        controller.set_recommendation_setting_value("fridge", off, 200)
+        assert not await controller.async_undo_setting_recommendation(key)
+        assert runtime["fridge"][off] == 200
+        assert runtime["fridge"][on] == 1200
+        return
+    assert await controller.async_undo_setting_recommendation(key)
+    assert c.options[CONF_ADVANCED_SETTINGS]["fridge"] == old
+    assert runtime["fridge"] == old
+    assert decisions == {previous.unique_key: previous}
+
+
+@pytest.mark.asyncio
 async def test_settings_controller_applies_undoes_and_resets_recommendation() -> None:
     recommendation = _recommendation(
         recommendation_id="fridge:operating_on_threshold_w:v1",
@@ -314,9 +356,12 @@ async def test_settings_controller_applies_undoes_and_resets_recommendation() ->
     applied = coordinator.store_data.settings_recommendations[
         recommendation.recommendation_id
     ]
-    applied_decisions = dict(
-        coordinator.store_data.settings_recommendation_decisions
-    )
+    applied_decisions = dict(coordinator.store_data.settings_recommendation_decisions)
+    assert coordinator.store_data.operating_detection_settings_by_circuit["fridge"] == {
+        "operating_on_threshold_w": 1200.0,
+        "operating_off_threshold_w": 250.0,
+        "operating_detection_source": "learned_recommendation",
+    }
     undo_result = await controller.async_undo_setting_recommendation(
         recommendation.recommendation_id,
     )
@@ -336,7 +381,7 @@ async def test_settings_controller_applies_undoes_and_resets_recommendation() ->
         "fridge:operating_off_threshold_w": (RecommendationStatus.APPLIED, 250.0),
     }
     assert undo_result is True
-    assert recommendation.unique_key not in decisions_after_undo
+    assert decisions_after_undo == {}
     assert reset_result is True
     reset_decision = coordinator.store_data.settings_recommendation_decisions[
         recommendation.unique_key
@@ -441,11 +486,10 @@ async def test_settings_controller_applies_hvac_recommendation_values(
     assert await controller.async_undo_setting_recommendation(
         recommendation.recommendation_id
     )
-    restored = coordinator.options[CONF_ADVANCED_SETTINGS]["fridge"].get(
-        setting_key,
-        default_value,
-    )
-    assert restored == current_value
+    # The pre-apply HVAC default was inherited, not an explicit override.
+    restored = coordinator.options[CONF_ADVANCED_SETTINGS].get("fridge", {})
+    assert setting_key not in restored
+    assert restored.get(setting_key, default_value) == current_value
 
     await controller.async_apply_setting_recommendation(
         recommendation.recommendation_id

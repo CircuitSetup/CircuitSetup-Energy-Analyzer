@@ -2,14 +2,15 @@ from __future__ import annotations
 
 from calendar import monthrange
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
-from .local_time import local_date
+from .local_time import local_date, local_day_time
 
 DEFAULT_BILLING_CYCLE_START_DAY = 1
 DEFAULT_BUDGET_ALERT_RATIO = 1.0
 DEFAULT_BUDGET_MIN_ELAPSED_DAYS = 3
+_MAX_ROLLOVER_INTERVAL = timedelta(minutes=30)
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,17 +82,30 @@ def record_billing_cycle_usage(
 
     last_energy = _float_or_none(history.get("last_energy_kwh"))
     last_sample_at = _datetime_or_none(history.get("last_sample_at"))
-    if (
-        last_energy is not None
-        and last_sample_at is not None
-        and (
+    if last_energy is not None and last_sample_at is not None:
+        delta_kwh = max(float(energy_kwh) - last_energy, 0.0)
+        previous_date = (
             local_date(last_sample_at, time_zone)
             if time_zone and last_sample_at.tzinfo is not None
             else last_sample_at.date()
         )
-        >= cycle_start
-    ):
-        cycle_usage += max(float(energy_kwh) - last_energy, 0.0)
+        if previous_date >= cycle_start:
+            cycle_usage += delta_kwh
+        elif delta_kwh > 0.0 and (timestamp.tzinfo is None) == (
+            last_sample_at.tzinfo is None
+        ):
+            boundary = (
+                local_day_time(cycle_start, time.min, time_zone)
+                if time_zone and timestamp.tzinfo is not None
+                else datetime.combine(cycle_start, time.min, timestamp.tzinfo)
+            )
+            end, start, boundary = (
+                value.astimezone(UTC) if value.tzinfo is not None else value
+                for value in (timestamp, last_sample_at, boundary)
+            )
+            elapsed = end - start
+            if start < boundary <= end and elapsed <= _MAX_ROLLOVER_INTERVAL:
+                cycle_usage += delta_kwh * ((end - boundary) / elapsed)
 
     history["cycle_start"] = cycle_start.isoformat()
     history["cycle_end"] = cycle_end.isoformat()

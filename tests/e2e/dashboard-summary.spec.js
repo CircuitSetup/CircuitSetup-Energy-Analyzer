@@ -27,6 +27,45 @@ async function mount(page, payload = summary, config = {today_summary:true}) {
   return page.locator('circuitsetup-energy-analyzer-summary');
 }
 
+test('historical totals require each elapsed local date exactly once', async ({page}) => {
+  await mount(page);
+  const totals = await page.evaluate(() => {
+    const sum = (dates) => window.__summary._retainedRangeTotals({
+      daily_totals: dates.map(date => ({date, energy_kwh: 5, cost: 1})),
+    }, '2026-03-07', '2026-03-10', '2026-03-10');
+    const dates = ['2026-03-07', '2026-03-09'];
+    return [sum(dates), sum([...dates, dates[0]]), sum([...dates, '2026-03-08'])];
+  });
+  expect(totals).toEqual([
+    {energy: null, cost: null}, {energy: null, cost: null}, {energy: 15, cost: 3},
+  ]);
+});
+
+test('dashboard history shares concurrent reads per meter and releases completed reads', async ({page}) => {
+  await mount(page);
+  const paths = await page.evaluate(async () => {
+    const requests = [];
+    const hass = {
+      connection: {},
+      async callApi(method, path) {
+        requests.push(path);
+        return {items: [], whole_house: []};
+      },
+    };
+    function load(entry_id) {
+      const card = document.createElement('circuitsetup-energy-analyzer-date-range');
+      card._dashboardConfig = {api_path: 'circuitsetup_energy_analyzer/appliance_insights', entry_id};
+      card._hass = hass;
+      return card._loadHistoryBounds();
+    }
+    await Promise.all([load('a'), load('a'), load('b')]);
+    await load('a');
+    return requests;
+  });
+  expect(paths).toEqual(['a', 'b', 'a'].map(id =>
+    'circuitsetup_energy_analyzer/appliance_insights?entry_id=' + id));
+});
+
 test('today summary stays measured and scoped when historical graphs are selected', async({page})=>{
   const card=await mount(page);
   await expect(card.getByRole('heading',{name:"Today's measured summary"})).toBeVisible();

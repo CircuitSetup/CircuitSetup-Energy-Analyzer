@@ -211,42 +211,32 @@ class RunCycleProcessor:
         feature_result.store_dirty = (
             feature_result.store_dirty or baseline_dirty or contextual_samples_removed
         )
-        if evidence is None:
-            feature_result.store_dirty = (
-                feature_result.store_dirty
-                or _record_contextual_cycle_samples(
-                    store_data=context.store_data,
-                    circuit_id=circuit_config.circuit_id,
-                    summary=summary,
-                    context_key=context_key,
-                    now=context.now,
-                    time_zone=context.time_zone,
-                    contextual_samples_cache=context.contextual_samples_cache,
-                    baseline_eligible=contextual_baseline_eligible,
-                )
-            )
-            return feature_result
-        contextual_comparison = _contextual_cycle_comparison(
-            store_data=context.store_data,
-            circuit_id=circuit_config.circuit_id,
-            feature=evidence.feature,
-            observed_value=evidence.observed_value,
-            context_key=context_key,
-            contextual_samples_cache=context.contextual_samples_cache,
-        )
-        feature_result.store_dirty = (
-            feature_result.store_dirty
-            or _record_contextual_cycle_samples(
+        contextual_comparison = (
+            _contextual_cycle_comparison(
                 store_data=context.store_data,
                 circuit_id=circuit_config.circuit_id,
-                summary=summary,
+                feature=evidence.feature,
+                observed_value=evidence.observed_value,
                 context_key=context_key,
                 now=context.now,
-                time_zone=context.time_zone,
                 contextual_samples_cache=context.contextual_samples_cache,
-                baseline_eligible=contextual_baseline_eligible,
             )
+            if evidence is not None
+            else {}
         )
+        contextual_dirty = _record_contextual_cycle_samples(
+            store_data=context.store_data,
+            circuit_id=circuit_config.circuit_id,
+            summary=summary,
+            context_key=context_key,
+            now=context.now,
+            time_zone=context.time_zone,
+            contextual_samples_cache=context.contextual_samples_cache,
+            baseline_eligible=contextual_baseline_eligible,
+        )
+        feature_result.store_dirty = feature_result.store_dirty or contextual_dirty
+        if evidence is None:
+            return feature_result
         if contextual_comparison.get("comparison_basis") == "contextual":
             feature_result.store_dirty = True
         if contextual_comparison.get("status_override") == "context_explained":
@@ -615,20 +605,25 @@ def _contextual_cycle_comparison(
     feature: str,
     observed_value: float,
     context_key: Any,
+    now: datetime,
     contextual_samples_cache: Any,
 ) -> dict[str, Any]:
     raw_samples = store_data.contextual_baseline_samples_by_circuit.get(
         circuit_id,
         [],
     )
+    samples = stored_contextual_samples(
+        circuit_id, raw_samples, cache=contextual_samples_cache
+    )
+    learning_started_at = _learning_started_at(store_data, circuit_id, now)
+    if learning_started_at is not None:
+        samples = [
+            sample for sample in samples if sample.timestamp >= learning_started_at
+        ]
     selected = select_contextual_baseline(
         circuit_id=circuit_id,
         feature=feature,
-        samples=stored_contextual_samples(
-            circuit_id,
-            raw_samples,
-            cache=contextual_samples_cache,
-        ),
+        samples=samples,
         fallback_contexts=daily_energy_fallback_contexts(context_key),
     )
     if selected is None:

@@ -1094,7 +1094,6 @@ async def test_control_entities_apply_to_dict_circuits_from_entry_data(
         options={CONF_ADVANCED_SETTINGS: {"dishwasher": {"daily_goal_kwh": 3.25}}},
         entry_data={},
         store_data=SimpleNamespace(energy_goal_settings_by_circuit={}),
-        circuit_configs=(),
     )
     entry = SimpleNamespace(
         entry_id="entry-1",

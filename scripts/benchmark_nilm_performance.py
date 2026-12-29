@@ -8,6 +8,7 @@ This is deliberately outside ``tests/`` so normal pytest discovery never runs it
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import platform
@@ -21,6 +22,9 @@ from time import perf_counter_ns
 from types import SimpleNamespace
 from typing import Any
 
+from custom_components.circuitsetup_energy_analyzer.coordinator import (
+    EnergyAnalyzerCoordinator,
+)
 from custom_components.circuitsetup_energy_analyzer.models import (
     ApplianceProfile,
     CircuitConfig,
@@ -254,6 +258,38 @@ def _coordinator(session_count: int) -> SimpleNamespace:
     )
 
 
+def _hydration_measurement() -> dict[str, float]:
+    count = max(SESSION_COUNTS)
+    sessions = [
+        {**_session(index), "assignment_id": "load", "median_power_w": 150.0}
+        for index in range(count)
+    ]
+
+    async def hydrate() -> None:
+        store = FeatureStoreData(
+            nilm_signatures={"mains": [{"signature_id": "sig-1"}]},
+            nilm_session_history_by_circuit={"mains": sessions},
+            nilm_appliance_assignments_by_circuit={
+                "mains": [
+                    {
+                        "assignment_id": "load",
+                        "signature_fingerprints": ["sig-1"],
+                        "confirmed_session_ids": [
+                            row["session_id"] for row in sessions
+                        ],
+                    }
+                ]
+            },
+        )
+        coordinator = EnergyAnalyzerCoordinator(
+            SimpleNamespace(data={}), store_data=store, now_fn=lambda: BASE_TIME
+        )
+        await coordinator.nilm_controller.async_hydrate_state_from_store()
+        assert coordinator.state.nilm_signature_count_by_circuit["mains"] == 1
+
+    return _timed(lambda: asyncio.run(hydrate()))
+
+
 def _panel_coordinator(session_count: int) -> SimpleNamespace:
     """Populate every lazy workspace source with representative retained rows."""
 
@@ -453,6 +489,7 @@ def run_benchmarks() -> dict[str, object]:
             "residual_trace": max(TRACE_COUNTS),
         },
         "session_counts": {},
+        "max_retention_hydration": _hydration_measurement(),
         "recurring_loads": {
             "one_load": _recurring_load_measurement((155,)),
             "eight_loads": _recurring_load_measurement(

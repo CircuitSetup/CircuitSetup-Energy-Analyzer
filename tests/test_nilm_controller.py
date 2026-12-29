@@ -11,6 +11,7 @@ import pytest
 from custom_components.circuitsetup_energy_analyzer.managers.nilm_controller import (
     _NILM_WORKER_STORE_FIELDS,
     NilmController,
+    _clean_string_list,
     configured_primary_assignment_id,
     nilm_assignment_publication_reason,
 )
@@ -5366,3 +5367,41 @@ async def test_review_change_survives_inflight_nilm_worker(operation: str) -> No
         assert saved["display_name"] == "Basement pump"
     else:
         assert store.nilm_signatures["mixed"][0]["user_label"] == "Basement pump"
+
+
+@pytest.mark.parametrize("value", ["abc", b"abc", None, 1])
+def test_clean_string_list_rejects_scalar_values(value) -> None:
+    assert _clean_string_list(value) == []
+
+
+def test_clean_string_list_keeps_first_normalized_value() -> None:
+    assert _clean_string_list(iter([" a ", None, False, "A", 2, "2", "a"])) == [
+        "a",
+        "A",
+        "2",
+    ]
+
+
+async def test_label_rollback_does_not_copy_other_circuit_history() -> None:
+    class OtherCircuit(list):
+        def __deepcopy__(self, memo):
+            pytest.fail("The unrelated circuit was copied")
+
+    other = OtherCircuit([{"session_id": "unrelated"}])
+    data = FeatureStoreData(nilm_session_history_by_circuit={"other": other})
+    coordinator = SimpleNamespace(
+        store_data=data, state=object(), async_set_updated_data=lambda _: None
+    )
+    controller = _nilm_controller(coordinator)
+
+    async def fail(circuit_id, **kwargs):
+        data.nilm_session_history_by_circuit[circuit_id] = [{"session_id": "new"}]
+        raise ValueError("save failed")
+
+    controller._async_label_nilm_interval = fail
+    with pytest.raises(ValueError, match="save failed"):
+        await controller.async_label_nilm_interval(
+            "mains", label="Pump", start=None, end=None
+        )
+    assert data.nilm_session_history_by_circuit == {"other": other}
+    assert data.nilm_session_history_by_circuit["other"] is other

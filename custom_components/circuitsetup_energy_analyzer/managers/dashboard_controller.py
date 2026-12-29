@@ -157,7 +157,8 @@ class DashboardController:
                 item_id = _lovelace_dashboard_item_id(existing, payload)
                 update_payload = {
                     key: storage_payload[key]
-                    for key in ("icon", "require_admin", "show_in_sidebar", "title")
+                    # Visibility belongs to the dashboard owner after creation.
+                    for key in ("icon", "title")
                     if key in storage_payload
                 }
                 await _async_lovelace_method_result(

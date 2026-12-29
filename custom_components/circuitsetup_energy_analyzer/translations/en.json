@@ -3140,6 +3140,7 @@
         "confirmed": "Confirmed",
         "ignore": "Ignore",
         "ignored": "Ignored associations",
+        "saved_decisions": "Saved decisions without current suggestions",
         "restore": "Restore",
         "undo": "Undo confirmation",
         "map": "Use as appliance operating status",

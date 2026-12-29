@@ -211,6 +211,10 @@ def infer_sensor_role(
         device_class=normalized_device_class,
         unit=normalized_unit,
     ):
+        if role is SensorRole.CURRENT and re.search(
+            r"\bpeak\s+(?:current|amps?|a)\b", text
+        ):
+            return SensorRole.PEAK_CURRENT
         return role
     if "reactive power" in text:
         return SensorRole.REACTIVE_POWER
@@ -301,7 +305,8 @@ def discovered_sensor_roles(
                     roles[entity_id] = None
                 elif (
                     role := sensor_role_from_metadata(
-                        device_class=sensor.device_class, unit=sensor.unit
+                        device_class=sensor.device_class, unit=sensor.unit,
+                        configured_role=sensor.role,
                     )
                 ) is not None:
                     roles[entity_id] = role

@@ -936,7 +936,7 @@ test("Home summary omits power flow and separates contribution", async ({ page, 
     window.__apiCalls.filter(({ apiPath }) => apiPath.includes("history/period/")).length
   ));
   const insightCalls = await page.evaluate(() => (
-    window.__apiCalls.filter(({ apiPath }) => apiPath.endsWith("/appliance_insights")).length
+    window.__apiCalls.filter(({ apiPath }) => apiPath.split("?")[0].endsWith("/appliance_insights")).length
   ));
   await page.evaluate(() => {
     window.__setDashboardState("sensor.fridge_energy", {
@@ -951,7 +951,7 @@ test("Home summary omits power flow and separates contribution", async ({ page, 
     window.__apiCalls.filter(({ apiPath }) => apiPath.includes("history/period/")).length
   ))).toBe(0);
   expect(await page.evaluate(() => (
-    window.__apiCalls.filter(({ apiPath }) => apiPath.endsWith("/appliance_insights")).length
+    window.__apiCalls.filter(({ apiPath }) => apiPath.split("?")[0].endsWith("/appliance_insights")).length
   ))).toBe(insightCalls);
   expect(historyCalls).toBe(0);
   await toHaveNoViolations(page);
@@ -2328,7 +2328,7 @@ test("home totals use retained completed days without Recorder history", async (
   test.info().annotations.push(
     { type: "allow-browser-error", description: "503 http://127.0.0.1:4173/api/circuitsetup_energy_analyzer/appliance_insights" },
     { type: "allow-browser-error", description: "Failed to load resource: the server responded with a status of 503" },
-    { type: "allow-browser-error", description: "appliance_insights: net::ERR_ABORTED" },
+    { type: "allow-browser-error", description: "appliance_insights?entry_id=entry-1: net::ERR_ABORTED" },
   );
   let insightCalls = 0;
   await mockPanelApi(page, async ({ route, url }) => {
@@ -2553,7 +2553,7 @@ test("home totals retry when the first midnight payload is stale", async ({ page
   await expect(card.locator(".metric").filter({ hasText: "Energy (Jul 11-12)" })).toContainText("14 kWh");
   await expect(card.locator(".bar-row").filter({ hasText: "Fridge" })).toContainText("3 kWh");
   const insightCalls = await page.evaluate(() => (
-    window.__apiCalls.filter(({ apiPath }) => apiPath.endsWith("/appliance_insights")).length
+    window.__apiCalls.filter(({ apiPath }) => apiPath.endsWith("/appliance_insights?entry_id=entry-1")).length
   ));
   const requestKeyBeforeMidnight = await page.evaluate(() => (
     window.__dashboardCard._contributionLoadKey
@@ -2570,14 +2570,15 @@ test("home totals retry when the first midnight payload is stale", async ({ page
   });
 
   await expect.poll(() => page.evaluate(() => (
-    window.__apiCalls.filter(({ apiPath }) => apiPath.endsWith("/appliance_insights")).length
+    window.__apiCalls.filter(({ apiPath }) => apiPath.endsWith("/appliance_insights?entry_id=entry-1")).length
   ))).toBe(insightCalls + 1);
   expect(await page.evaluate(() => window.__dashboardCard._contributionLoadKey))
     .not.toBe(requestKeyBeforeMidnight);
-  await expect(card.locator(".metric").filter({ hasText: "Energy (Jul 11-12)" })).toContainText("10 kWh");
+  await expect.poll(() => page.evaluate(() => Boolean(window.__dashboardCard._rangeTotalsReloadTimer))).toBe(true);
+  await expect(card.locator(".metric").filter({ hasText: "Energy (Jul 11-12)" })).toContainText("Unavailable");
   await page.clock.fastForward(30_000);
   await expect.poll(() => page.evaluate(() => (
-    window.__apiCalls.filter(({ apiPath }) => apiPath.endsWith("/appliance_insights")).length
+    window.__apiCalls.filter(({ apiPath }) => apiPath.endsWith("/appliance_insights?entry_id=entry-1")).length
   ))).toBe(insightCalls + 2);
   await expect(card.locator(".metric").filter({ hasText: "Energy (Jul 11-12)" })).toContainText("14 kWh");
   await expect(card.locator(".metric").filter({ hasText: "Cost (Jul 11-12)" })).toContainText("$3.00");
@@ -2598,6 +2599,7 @@ test("newly mounted home totals retry stale rollover data", async ({ page }) => 
           entry_id: "entry-1",
           circuit_id: "mains",
           daily_totals: [
+            { date: "2026-07-10", energy_kwh: 3, cost: 0.75 },
             { date: "2026-07-11", energy_kwh: 10, cost: 2 },
             ...(insightCalls > 3
               ? [{ date: "2026-07-12", energy_kwh: 4, cost: 1 }]
@@ -2627,7 +2629,8 @@ test("newly mounted home totals retry stale rollover data", async ({ page }) => 
     },
   );
 
-  await expect(card.locator(".metric").filter({ hasText: "Energy (Jul 11-12)" })).toContainText("10 kWh");
+  await expect.poll(() => page.evaluate(() => Boolean(window.__dashboardCard._rangeTotalsReloadTimer))).toBe(true);
+  await expect(card.locator(".metric").filter({ hasText: "Energy (Jul 11-12)" })).toContainText("Unavailable");
   await page.evaluate(() => {
     window.dispatchEvent(new CustomEvent("circuitsetup-dashboard-range-changed", {
       detail: {
@@ -2646,7 +2649,7 @@ test("newly mounted home totals retry stale rollover data", async ({ page }) => 
     await page.clock.fastForward(30_000);
   }
   await expect.poll(() => insightCalls).toBe(4);
-  await expect(card.locator(".metric").filter({ hasText: "Energy (Jul 10-12)" })).toContainText("14 kWh");
+  await expect(card.locator(".metric").filter({ hasText: "Energy (Jul 10-12)" })).toContainText("17 kWh");
 });
 
 test("home totals retry when a configured appliance is missing after rollover", async ({ page }) => {
@@ -3024,7 +3027,7 @@ test("historical appliance totals retry after a transient API failure", async ({
   test.info().annotations.push(
     { type: "allow-browser-error", description: "503 http://127.0.0.1:4173/api/circuitsetup_energy_analyzer/appliance_insights" },
     { type: "allow-browser-error", description: "Failed to load resource: the server responded with a status of 503" },
-    { type: "allow-browser-error", description: "appliance_insights: net::ERR_ABORTED" },
+    { type: "allow-browser-error", description: "appliance_insights?entry_id=entry-1: net::ERR_ABORTED" },
   );
   await page.clock.install({ time: new Date("2026-07-12T22:00:00.000Z") });
   let insightCalls = 0;
@@ -4993,7 +4996,7 @@ test("dashboard date range is bounded by retained history and today", async ({ p
   test.info().annotations.push(
     { type: "allow-browser-error", description: "503 http://127.0.0.1:4173/api/circuitsetup_energy_analyzer/appliance_insights" },
     { type: "allow-browser-error", description: "Failed to load resource: the server responded with a status of 503" },
-    { type: "allow-browser-error", description: "appliance_insights: net::ERR_ABORTED" },
+    { type: "allow-browser-error", description: "appliance_insights?entry_id=entry-1: net::ERR_ABORTED" },
   );
   await page.clock.install({ time: new Date("2026-07-24T12:00:00.000Z") });
   let insightCalls = 0;

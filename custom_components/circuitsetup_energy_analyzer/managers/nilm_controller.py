@@ -5,6 +5,7 @@ import hashlib
 import math
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from copy import copy, deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial, wraps
 from statistics import median
@@ -24,6 +25,7 @@ from ..models import (
 )
 from ..nilm import (
     KnownLoadTopology,
+    _nilm_edge_id,
     build_nilm_assignment_model,
     build_nilm_validation_profile,
     evaluate_nilm_validation_readiness,
@@ -39,7 +41,14 @@ from ..nilm_validation import (
 )
 from ..processors.nilm_sample import _NilmTrackedList
 from ..profiles import nilm_source_kind, supports_direct_appliance_analysis
+from ..unknown_loads import (
+    _coverage_to_payload,
+    _nilm_session_history_text,
+    build_unknown_load_inventory,
+    nilm_session_history_coverage_from_payload,
+)
 
+_MISSING = object()
 _NILM_VALIDATION_OUTCOME_MAX_ITEMS = 64
 _NILM_VALIDATION_PROFILE_MAX_ITEMS = 12
 _NILM_WORKER_CALLBACK_FIELDS = frozenset(
@@ -517,6 +526,18 @@ class NilmController:
         detached_store: Any,
     ) -> None:
         """Publish completed worker-owned runtime and store data on the event loop."""
+        self._apply_worker_runtime(worker)
+        live_store = self._coordinator.store_data
+        for field in _NILM_WORKER_STORE_FIELDS:
+            live_mapping = getattr(live_store, field)
+            detached_mapping = getattr(detached_store, field)
+            if circuit_id in detached_mapping:
+                live_mapping[circuit_id] = detached_mapping[circuit_id]
+            else:
+                live_mapping.pop(circuit_id, None)
+
+    def _apply_worker_runtime(self, worker: Any) -> None:
+        """Publish processor runtime while keeping shared container identities."""
         processor = self._sample_processor
         for name, value in worker.__dict__.items():
             if name in _NILM_WORKER_CALLBACK_FIELDS:
@@ -527,15 +548,6 @@ class NilmController:
                 shared.update(value)
             else:
                 setattr(processor, name, value)
-
-        live_store = self._coordinator.store_data
-        for field in _NILM_WORKER_STORE_FIELDS:
-            live_mapping = getattr(live_store, field)
-            detached_mapping = getattr(detached_store, field)
-            if circuit_id in detached_mapping:
-                live_mapping[circuit_id] = detached_mapping[circuit_id]
-            else:
-                live_mapping.pop(circuit_id, None)
 
     def _apply_sample_result(self, result: Any) -> list[AlertEvidence]:
         coordinator = self._coordinator
@@ -623,13 +635,15 @@ class NilmController:
         """Never replace reviewed, assigned or manually labelled learning data."""
         store = self._coordinator.store_data
         return not (
-            store.nilm_appliance_assignments_by_circuit.get(circuit_id)
+            getattr(self._coordinator, "_nilm_history_stopped", False)
+            or store.nilm_appliance_assignments_by_circuit.get(circuit_id)
             or store.nilm_label_intervals_by_circuit.get(circuit_id)
             or any(
                 item.get(key)
                 for item in store.nilm_signatures.get(circuit_id, ())
                 for key in (
                     "user_label",
+                    "expected",
                     "ignored",
                     "merged_into",
                     "review_state",
@@ -643,7 +657,10 @@ class NilmController:
         self, circuit_id: str, expected: list, rebuilt: list, signatures: list
     ) -> bool:
         """Commit exactly the reviewed preview, serialized with sample workers."""
-        from ..processors.nilm_sample import _nilm_edge_to_storage
+        from ..processors.nilm_sample import (
+            _nilm_edge_to_storage,
+            _nilm_edges_from_storage,
+        )
 
         coordinator = self._coordinator
         store = coordinator.store_data
@@ -657,30 +674,133 @@ class NilmController:
         rows = [_nilm_edge_to_storage(edge) for edge in rebuilt]
         if not rows or None in rows:
             return False
-        old = store.nilm_signatures.get(circuit_id, [])
-        processor = self._sample_processor
-        bucket = processor.unmatched_edges_by_circuit
-        previous = bucket.get(circuit_id, [])
-        try:
-            # Do not carry over patterns trained at the old gain.
-            store.nilm_signatures[circuit_id] = []
-            bucket[circuit_id] = rebuilt
-            store.nilm_unmatched_edges_by_circuit[circuit_id] = rows
-            store.nilm_signatures[circuit_id] = self.signature_payloads(
-                circuit_id, signatures
+        old_edges = _nilm_edges_from_storage(current, max_items=len(current))
+        removed_ids = {_nilm_edge_id(edge) for edge in old_edges} - {
+            _nilm_edge_id(edge) for edge in rebuilt
+        }
+        context = coordinator.context_builder.build(coordinator.current_time())
+        worker, detached_context, _ = await coordinator.pipeline.async_run(
+            self._worker_snapshot,
+            circuit_id,
+            context,
+            (),
+            (),
+            {},
+            0,
+            operation="nilm_snapshot",
+        )
+        detached = detached_context.store_data
+        history = detached.nilm_session_history_by_circuit.get(circuit_id, [])
+        retained = []
+        # A replaced start can still reserve an unchanged shutoff.
+        for session in history:
+            if isinstance(session, Mapping) and removed_ids.intersection(
+                _nilm_session_history_text(session.get(key))
+                for key in ("on_edge_id", "off_edge_id")
+            ):
+                if session.get("assignment_id"):
+                    return False
+            else:
+                retained.append(session)
+        detached.nilm_session_history_by_circuit[circuit_id] = retained
+        detached.nilm_unmatched_edges_by_circuit[circuit_id] = rows
+        detached.nilm_signatures[circuit_id] = []
+        worker.unmatched_edges_by_circuit[circuit_id] = rebuilt
+        worker._evaluated_signature_circuits.discard(circuit_id)
+        worker._hydrated_unmatched_edge_circuits.add(circuit_id)
+        worker.detectors.pop(circuit_id, None)
+        # The live trace has samples in the old gain and cannot score the replay.
+        worker._residual_power_trace_by_circuit.pop(circuit_id, None)
+        worker._residual_trace_metadata_by_circuit.pop(circuit_id, None)
+        worker._residual_trace_source_updated_at_by_circuit.pop(circuit_id, None)
+        worker._inventory_context_by_circuit.pop(circuit_id, None)
+
+        def rebuild_evidence() -> None:
+            existing_inventory = detached.nilm_unknown_loads_by_circuit.get(
+                circuit_id, {}
             )
+            coverage = nilm_session_history_coverage_from_payload(
+                existing_inventory.get("session_history_coverage")
+            )
+            if (
+                len(retained) < len(history)
+                and coverage
+                and coverage.retained_count
+                and coverage.retention_identity_components_complete
+            ):
+                removed_count = min(
+                    len(history) - len(retained), coverage.retained_count
+                )
+                remaining_count = coverage.retained_count - removed_count
+                # Keep the clipped history ledger and stop counting retracted rows.
+                coverage = replace(
+                    coverage,
+                    source_count_before_retention=(
+                        coverage.source_count_before_retention - removed_count
+                    ),
+                    retained_count=remaining_count,
+                    oldest_retained_at=(
+                        coverage.oldest_retained_at if remaining_count else None
+                    ),
+                    newest_retained_at=(
+                        coverage.newest_retained_at if remaining_count else None
+                    ),
+                )
+                existing_inventory["session_history_coverage"] = _coverage_to_payload(
+                    coverage
+                )
+            detached.nilm_signatures[circuit_id] = worker._nilm_signature_payloads(
+                circuit_id, signatures, detached_context
+            )
+            worker.refresh_session_history(circuit_id, detached)
+            detached.nilm_unknown_loads_by_circuit[circuit_id] = (
+                build_unknown_load_inventory(
+                    circuit_id=circuit_id,
+                    signatures=signatures,
+                    edges=rebuilt,
+                    sessions=detached.nilm_session_history_by_circuit[circuit_id],
+                    now=context.now,
+                    time_zone=context.time_zone or "UTC",
+                    session_history_max_items=worker._session_history_max_items,
+                    session_history_coverage=worker._session_history_coverage_by_circuit[
+                        circuit_id
+                    ],
+                    existing_state=existing_inventory,
+                )
+            )
+
+        await coordinator.pipeline.async_run(
+            rebuild_evidence, operation="nilm_rebuild_history"
+        )
+        if (
+            store.nilm_unmatched_edges_by_circuit.get(circuit_id, []) != expected
+            or not self.can_rebuild_history(circuit_id)
+        ):
+            return False
+        fields = (
+            "nilm_session_history_by_circuit",
+            "nilm_session_history_ingress_by_circuit",
+            "nilm_signatures",
+            "nilm_unknown_loads_by_circuit",
+            "nilm_unmatched_edges_by_circuit",
+        )
+        previous = {
+            name: getattr(store, name).get(circuit_id, _MISSING) for name in fields
+        }
+        replacement = {
+            name: getattr(detached, name).get(circuit_id, _MISSING) for name in fields
+        }
+        _restore_circuit_values(store, circuit_id, replacement)
+        try:
             coordinator.store_persistence.mark_dirty()
             await coordinator.store_persistence.async_save_if_dirty(
                 coordinator.current_time()
             )
         except BaseException:
-            store.nilm_signatures[circuit_id] = old
-            bucket[circuit_id] = previous
-            store.nilm_unmatched_edges_by_circuit[circuit_id] = current
+            _restore_circuit_values(store, circuit_id, previous)
             coordinator.store_persistence.mark_dirty()
             raise
-        processor._evaluated_signature_circuits.discard(circuit_id)
-        processor.detectors.pop(circuit_id, None)
+        self._apply_worker_runtime(worker)
         self._refresh_nilm_review_state(circuit_id)
         return True
 
@@ -1442,15 +1562,14 @@ class NilmController:
         """Persist one labeled NILM interval atomically."""
         async with self._review_transaction_lock:
             store_data = self._coordinator.store_data
-            snapshots = {
-                name: deepcopy(getattr(store_data, name))
-                for name in (
-                    "nilm_appliance_assignments_by_circuit",
-                    "nilm_label_intervals_by_circuit",
-                    "nilm_signatures",
-                    "nilm_session_history_by_circuit",
-                )
-            }
+            snapshots = _snapshot_circuit_values(
+                store_data,
+                circuit_id,
+                "nilm_appliance_assignments_by_circuit",
+                "nilm_label_intervals_by_circuit",
+                "nilm_signatures",
+                "nilm_session_history_by_circuit",
+            )
             try:
                 return await self._async_label_nilm_interval(
                     circuit_id,
@@ -1473,8 +1592,7 @@ class NilmController:
                     evidence=evidence,
                 )
             except Exception:
-                for name, snapshot in snapshots.items():
-                    setattr(store_data, name, snapshot)
+                _restore_circuit_values(store_data, circuit_id, snapshots)
                 self._coordinator.async_set_updated_data(self._coordinator.state)
                 raise
 
@@ -1963,15 +2081,14 @@ class NilmController:
                 "NILM label intervals."
             )
 
-        snapshots = {
-            name: deepcopy(getattr(store_data, name))
-            for name in (
-                "nilm_appliance_assignments_by_circuit",
-                "nilm_label_intervals_by_circuit",
-                "nilm_signatures",
-                "nilm_session_history_by_circuit",
-            )
-        }
+        snapshots = _snapshot_circuit_values(
+            store_data,
+            circuit_id,
+            "nilm_appliance_assignments_by_circuit",
+            "nilm_label_intervals_by_circuit",
+            "nilm_signatures",
+            "nilm_session_history_by_circuit",
+        )
         try:
             assignment = (
                 existing_assignment
@@ -2047,8 +2164,7 @@ class NilmController:
             coordinator.async_set_updated_data(coordinator.state)
             await coordinator.store_persistence.async_save_if_dirty(now_dt)
         except Exception:
-            for name, snapshot in snapshots.items():
-                setattr(store_data, name, snapshot)
+            _restore_circuit_values(store_data, circuit_id, snapshots)
             coordinator.store_persistence.mark_dirty()
             coordinator.async_set_updated_data(coordinator.state)
             try:
@@ -2358,19 +2474,18 @@ class NilmController:
         """Assign a NILM signature to a durable appliance assignment."""
         async with self._review_transaction_lock:
             store_data = self._coordinator.store_data
-            snapshots = {
-                name: deepcopy(getattr(store_data, name))
-                for name in (
-                    "nilm_appliance_assignments_by_circuit",
-                    "nilm_signatures",
-                    "nilm_session_history_by_circuit",
-                )
-            }
+            snapshots = _snapshot_circuit_values(
+                store_data,
+                circuit_id,
+                "nilm_appliance_assignments_by_circuit",
+                "nilm_signatures",
+                "nilm_session_history_by_circuit",
+            )
             ignored_signatures = getattr(
                 self._coordinator, "ignored_nilm_signatures", None
             )
             ignored_signatures_snapshot = (
-                deepcopy(ignored_signatures)
+                {key for key in ignored_signatures if key[0] == circuit_id}
                 if isinstance(ignored_signatures, set)
                 else None
             )
@@ -2384,12 +2499,13 @@ class NilmController:
                     assignment_id=assignment_id,
                 )
             except Exception:
-                for name, snapshot in snapshots.items():
-                    setattr(store_data, name, snapshot)
+                _restore_circuit_values(store_data, circuit_id, snapshots)
                 if isinstance(ignored_signatures_snapshot, set) and isinstance(
                     ignored_signatures, set
                 ):
-                    ignored_signatures.clear()
+                    ignored_signatures.difference_update(
+                        {key for key in ignored_signatures if key[0] == circuit_id}
+                    )
                     ignored_signatures.update(ignored_signatures_snapshot)
                 self._refresh_nilm_review_state(circuit_id)
                 raise
@@ -2448,19 +2564,18 @@ class NilmController:
             )
         async with self._review_transaction_lock:
             store_data = self._coordinator.store_data
-            snapshots = {
-                name: deepcopy(getattr(store_data, name))
-                for name in (
-                    "nilm_appliance_assignments_by_circuit",
-                    "nilm_signatures",
-                    "nilm_session_history_by_circuit",
-                )
-            }
+            snapshots = _snapshot_circuit_values(
+                store_data,
+                circuit_id,
+                "nilm_appliance_assignments_by_circuit",
+                "nilm_signatures",
+                "nilm_session_history_by_circuit",
+            )
             ignored_signatures = getattr(
                 self._coordinator, "ignored_nilm_signatures", None
             )
             ignored_signatures_snapshot = (
-                deepcopy(ignored_signatures)
+                {key for key in ignored_signatures if key[0] == circuit_id}
                 if isinstance(ignored_signatures, set)
                 else None
             )
@@ -2476,12 +2591,13 @@ class NilmController:
                     assignment_id=assignment_id,
                 )
             except Exception:
-                for name, snapshot in snapshots.items():
-                    setattr(store_data, name, snapshot)
+                _restore_circuit_values(store_data, circuit_id, snapshots)
                 if isinstance(ignored_signatures_snapshot, set) and isinstance(
                     ignored_signatures, set
                 ):
-                    ignored_signatures.clear()
+                    ignored_signatures.difference_update(
+                        {key for key in ignored_signatures if key[0] == circuit_id}
+                    )
                     ignored_signatures.update(ignored_signatures_snapshot)
                 self._refresh_nilm_review_state(circuit_id)
                 raise
@@ -2655,15 +2771,14 @@ class NilmController:
         """Assign a NILM label interval to a durable appliance assignment."""
         async with self._review_transaction_lock:
             store_data = self._coordinator.store_data
-            snapshots = {
-                name: deepcopy(getattr(store_data, name))
-                for name in (
-                    "nilm_appliance_assignments_by_circuit",
-                    "nilm_label_intervals_by_circuit",
-                    "nilm_signatures",
-                    "nilm_session_history_by_circuit",
-                )
-            }
+            snapshots = _snapshot_circuit_values(
+                store_data,
+                circuit_id,
+                "nilm_appliance_assignments_by_circuit",
+                "nilm_label_intervals_by_circuit",
+                "nilm_signatures",
+                "nilm_session_history_by_circuit",
+            )
             try:
                 return await self._async_assign_nilm_interval(
                     circuit_id,
@@ -2674,8 +2789,7 @@ class NilmController:
                     assignment_id=assignment_id,
                 )
             except Exception:
-                for name, snapshot in snapshots.items():
-                    setattr(store_data, name, snapshot)
+                _restore_circuit_values(store_data, circuit_id, snapshots)
                 self._coordinator.async_set_updated_data(self._coordinator.state)
                 raise
 
@@ -2793,23 +2907,21 @@ class NilmController:
         """Validate assigned NILM sessions against labeled ground truth atomically."""
         async with self._review_transaction_lock:
             store_data = self._coordinator.store_data
-            snapshots = {
-                name: deepcopy(getattr(store_data, name))
-                for name in (
-                    "nilm_appliance_assignments_by_circuit",
-                    "nilm_label_intervals_by_circuit",
-                    "nilm_signatures",
-                    "nilm_session_history_by_circuit",
-                )
-            }
+            snapshots = _snapshot_circuit_values(
+                store_data,
+                circuit_id,
+                "nilm_appliance_assignments_by_circuit",
+                "nilm_label_intervals_by_circuit",
+                "nilm_signatures",
+                "nilm_session_history_by_circuit",
+            )
             try:
                 return await self._async_validate_nilm_assignment_history(
                     circuit_id,
                     assignment_id,
                 )
             except Exception:
-                for name, snapshot in snapshots.items():
-                    setattr(store_data, name, snapshot)
+                _restore_circuit_values(store_data, circuit_id, snapshots)
                 now_dt = self._coordinator.current_time()
                 self._coordinator.store_persistence.mark_dirty()
                 self._coordinator.async_set_updated_data(self._coordinator.state)
@@ -5051,6 +5163,29 @@ def _append_unique(values: Any, value: Any) -> None:
     values.append(text)
 
 
+def _snapshot_circuit_values(
+    store_data: Any, circuit_id: str, *fields: str
+) -> dict[str, Any]:
+    snapshots = {}
+    for field in fields:
+        mapping = getattr(store_data, field)
+        snapshots[field] = (
+            deepcopy(mapping[circuit_id]) if circuit_id in mapping else _MISSING
+        )
+    return snapshots
+
+
+def _restore_circuit_values(
+    store_data: Any, circuit_id: str, snapshots: dict[str, Any]
+) -> None:
+    for name, snapshot in snapshots.items():
+        mapping = getattr(store_data, name)
+        if snapshot is _MISSING:
+            mapping.pop(circuit_id, None)
+        else:
+            mapping[circuit_id] = snapshot
+
+
 def _clean_string_list(values: Any) -> list[str]:
     if isinstance(values, (str, bytes)):
         return []
@@ -5058,12 +5193,9 @@ def _clean_string_list(values: Any) -> list[str]:
         iterator = iter(values)
     except TypeError:
         return []
-    cleaned: list[str] = []
-    for value in iterator:
-        text = str(value or "").strip()
-        if text and text not in cleaned:
-            cleaned.append(text)
-    return cleaned
+    return list(
+        dict.fromkeys(text for value in iterator if (text := str(value or "").strip()))
+    )
 
 
 def _nonnegative_float_value(value: Any, *, default: float) -> float:

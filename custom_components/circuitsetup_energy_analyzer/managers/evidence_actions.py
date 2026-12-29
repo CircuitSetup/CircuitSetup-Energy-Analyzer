@@ -7,6 +7,10 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
+import voluptuous as vol
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+
 from .. import notifications
 from ..alert_feedback import (
     alert_feedback_is_expired,
@@ -38,7 +42,7 @@ class EvidenceActionController:
     async def async_pause_alerts(
         self,
         circuit_id: str,
-        duration: str | None = None,
+        duration: str | timedelta | Mapping[str, Any] | None = None,
     ) -> None:
         """Pause alert notifications for a circuit."""
         if duration is not None:
@@ -78,7 +82,7 @@ class EvidenceActionController:
         self,
         circuit_id: str,
         note: str = "",
-        duration: str | None = None,
+        duration: str | timedelta | Mapping[str, Any] | None = None,
         relearn_on_end: bool = False,
         source: str = "maintenance",
     ) -> None:
@@ -92,10 +96,11 @@ class EvidenceActionController:
             "relearn_on_end": bool(relearn_on_end),
         }
         if duration is not None:
-            payload["duration"] = str(duration)
             expires_at = _duration_expires_at(duration, now)
-            if expires_at is not None:
-                payload["expires_at"] = expires_at.isoformat()
+            payload["duration"] = str(
+                expires_at - now if isinstance(duration, Mapping) else duration
+            )
+            payload["expires_at"] = expires_at.isoformat()
         if source != "maintenance":
             payload["source"] = source
         coordinator.store_data.maintenance_by_circuit[circuit_id] = payload
@@ -535,10 +540,15 @@ class EvidenceActionController:
             for alert in active_alerts:
                 if notifications.notification_id_for_alert(alert) == alert_id:
                     return alert
-        for alert in reversed(self._coordinator.store_data.alerts):
-            if notifications.notification_id_for_alert(alert) == alert_id:
-                return alert
-        return None
+        return max(
+            (
+                alert
+                for alert in self._coordinator.store_data.alerts
+                if notifications.notification_id_for_alert(alert) == alert_id
+            ),
+            key=lambda alert: alert.timestamp.timestamp(),
+            default=None,
+        )
 
     def _nilm_finished_alert_ids_for_session(
         self,
@@ -605,14 +615,19 @@ def _alert_feedback_expires_at(action: str, now: datetime) -> datetime | None:
     return None
 
 
-def _duration_expires_at(duration: Any, now: datetime) -> datetime | None:
-    delta = _duration_delta(duration)
-    if delta is None or delta.total_seconds() <= 0:
-        return None
-    return now + delta
+def _duration_expires_at(duration: Any, now: datetime) -> datetime:
+    try:
+        delta = _duration_delta(duration)
+        if delta is not None and delta > timedelta(0):
+            return now + delta
+    except (vol.Invalid, ValueError, TypeError, OverflowError) as err:
+        raise ServiceValidationError("Invalid maintenance duration") from err
+    raise ServiceValidationError("Maintenance duration must be positive")
 
 
 def _duration_delta(duration: Any) -> timedelta | None:
+    if isinstance(duration, Mapping):
+        return cv.positive_time_period_dict(dict(duration))
     if isinstance(duration, timedelta):
         return duration
     text = str(duration or "").strip()

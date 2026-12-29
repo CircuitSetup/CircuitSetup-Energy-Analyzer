@@ -3344,8 +3344,9 @@ async def test_processing_pipeline_applies_cross_circuit_feature_results() -> No
         store_data = SimpleNamespace(
             utility_comparison_settings_by_circuit={"mains": {}}
         )
+        config = object()
         circuit_registry = SimpleNamespace(
-            config_for_circuit=lambda circuit_id: object()
+            config_for_circuit=lambda circuit_id, config=config: config
         )
         state_reducer = SimpleNamespace(apply_updates=lambda state, updates: None)
 
@@ -7806,9 +7807,12 @@ def test_mains_balance_processor_updates_state_for_mains_circuit() -> None:
 
 
 def test_solar_flow_processor_updates_flow_and_load_shift_state() -> None:
-    from custom_components.circuitsetup_energy_analyzer import processors
+    from custom_components.circuitsetup_energy_analyzer import processors, sensor
     from custom_components.circuitsetup_energy_analyzer.coordinator import (
         AnalyzerState,
+    )
+    from custom_components.circuitsetup_energy_analyzer.managers.state_reducer import (
+        apply_state_update,
     )
     from custom_components.circuitsetup_energy_analyzer.processors.base import (
         ProcessingContext,
@@ -7854,7 +7858,7 @@ def test_solar_flow_processor_updates_flow_and_load_shift_state() -> None:
         mode=CircuitMode.DUAL_PHASE,
     )
 
-    def sample(circuit_id: str, watts: float) -> NormalizedCircuitSample:
+    def sample(circuit_id: str, watts: float | None) -> NormalizedCircuitSample:
         return NormalizedCircuitSample(
             timestamp=now,
             circuit_id=circuit_id,
@@ -7941,6 +7945,25 @@ def test_solar_flow_processor_updates_flow_and_load_shift_state() -> None:
             "state": "idle",
         },
     ]
+
+    incomplete = processor.process(
+        [
+            (mains, sample("mains", -500.0)),
+            (solar, sample("solar", 2000.0)),
+            (replace(solar, circuit_id="east"), sample("east", None)),
+        ],
+        context,
+    )
+    for update in [*result.state_updates, *incomplete.state_updates]:
+        apply_state_update(context.state, update.path, update.value)
+    state = context.state
+    assert sensor.solar_flow_status_value(state, "mains") == "missing_generation"
+    assert sensor.solar_generation_power_value(state, "mains") is None
+    assert sensor.solar_surplus_power_value(state, "mains") is None
+    assert state.solar_grid_export_w_by_circuit["mains"] == 500.0
+    assert state.solar_site_consumption_w_by_circuit["mains"] is None
+    assert state.solar_flexible_load_coverage_percent_by_circuit["mains"] is None
+    assert not incomplete.store_dirty
 
 
 def test_solar_flow_processor_ignores_mixed_flexible_loads() -> None:

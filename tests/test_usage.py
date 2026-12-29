@@ -586,3 +586,47 @@ def test_energy_comparability_reset_preserves_observed_learning_maturity() -> No
     assert result.baseline_day_count == 0
     assert result.spike is None
     assert result.learning_complete is True
+
+def test_bracketed_zero_usage_day_counts_in_baseline_after_positive_delta() -> None:
+    history = {}
+    start = datetime(2026, 7, 7, 0, 5, tzinfo=UTC)
+    for offset, energy in (
+        (timedelta(), 100.0),
+        (timedelta(hours=23, minutes=50), 104.0),
+        (timedelta(days=1), 104.0),
+        (timedelta(days=1, hours=23, minutes=50), 104.0),
+        (timedelta(days=2), 104.0),
+    ):
+        result = record_energy_usage(
+            history,
+            circuit_id="fridge",
+            timestamp=start + offset,
+            energy_kwh=energy,
+            settings=EnergyUsageSettings(),
+        )
+
+    assert result.baseline_day_count == 2
+    assert result.average_kwh_per_day == 2.0
+
+
+def test_bracketed_day_with_meter_reset_is_not_a_zero_usage_baseline() -> None:
+    history = {}
+    start = datetime(2026, 7, 7, 0, 5, tzinfo=UTC)
+    for offset, energy in (
+        (timedelta(), 100.0),
+        (timedelta(hours=23, minutes=50), 104.0),
+        (timedelta(days=1), 104.0),
+        (timedelta(days=1, hours=12), 2.0),
+        (timedelta(days=1, hours=23, minutes=50), 2.0),
+        (timedelta(days=2), 2.0),
+    ):
+        result = record_energy_usage(
+            history,
+            circuit_id="fridge",
+            timestamp=start + offset,
+            energy_kwh=energy,
+            settings=EnergyUsageSettings(),
+        )
+
+    assert result.baseline_day_count == 1
+    assert result.average_kwh_per_day == 4.0

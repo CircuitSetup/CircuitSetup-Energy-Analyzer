@@ -72,6 +72,8 @@ def _activity_options(meter, circuit, helper_counts, status, summary):
     """Offer confirmed status mappings and unambiguous helpers, never raw loads."""
     candidates = {key for key in _running_helpers(circuit) if helper_counts[key] == 1}
     for row in meter.associations.rows(circuit.circuit_id):
+        if row.get("saved_only"):
+            continue
         if row["decision"] == "confirm" and row["relationship"] == "sustained":
             candidates.add(row["entity_id"])
         elif row["decision"] == "ignore":
