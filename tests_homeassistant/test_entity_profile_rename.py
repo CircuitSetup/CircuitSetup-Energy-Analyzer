@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.circuitsetup_energy_analyzer.const import (
@@ -15,13 +16,18 @@ from custom_components.circuitsetup_energy_analyzer.const import (
     ENTITY_DETAIL_EXPERT,
     ENTITY_DETAIL_SIMPLE,
 )
+from custom_components.circuitsetup_energy_analyzer.repairs import (
+    async_create_data_quality_issue,
+    issue_id_for_circuit_problem,
+)
 from tests_homeassistant.test_lifecycle_gate import _point_custom_components_at_worktree
 
 
 @pytest.mark.usefixtures("enable_custom_integrations", "socket_enabled")
 @pytest.mark.asyncio
+@pytest.mark.parametrize("remove_via_options", [True, False])
 async def test_expert_entity_rename_survives_simple_and_back(
-    hass: Any, monkeypatch: pytest.MonkeyPatch
+    hass: Any, monkeypatch: pytest.MonkeyPatch, remove_via_options: bool
 ) -> None:
     _point_custom_components_at_worktree(monkeypatch)
     hass.states.async_set(
@@ -88,12 +94,24 @@ async def test_expert_entity_rename_survives_simple_and_back(
     assert restored_id == "sensor.my_fridge_quality"
     assert restored.name == "My Quality"
 
-    hass.config_entries.async_update_entry(
-        entry,
-        data={**entry.data, CONF_CIRCUITS: [], CONF_SOURCE_ENTITIES: []},
-    )
+    problem = "missing_required_sensor"
+    for owner in (entry.entry_id, "another-meter"):
+        await async_create_data_quality_issue(hass, "fridge", problem, entry_id=owner)
+    issues = ir.async_get(hass)
+    removed = issue_id_for_circuit_problem(entry.entry_id, "fridge", problem)
+    other = issue_id_for_circuit_problem("another-meter", "fridge", problem)
+    assert issues.async_get_issue(DOMAIN, removed) is not None
+    empty = {CONF_CIRCUITS: [], CONF_SOURCE_ENTITIES: []}
+    if remove_via_options:
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, **empty}
+        )
+    else:
+        hass.config_entries.async_update_entry(entry, data={**entry.data, **empty})
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    assert entry.data[CONF_CIRCUITS] == []
+    assert bool(entry.data[CONF_CIRCUITS]) == remove_via_options
     assert hass.data[DOMAIN][entry.entry_id].circuit_configs == ()
     assert registry.async_get_entity_id("sensor", DOMAIN, uid) is None
+    assert issues.async_get_issue(DOMAIN, removed) is None
+    assert issues.async_get_issue(DOMAIN, other) is not None

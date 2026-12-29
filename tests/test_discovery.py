@@ -37,6 +37,36 @@ class FakeHass:
         self.recorder_statistic_ids: list[str] = []
 
 
+def test_peak_current_with_ha_metadata_stays_with_rms_and_watts():
+    from custom_components.circuitsetup_energy_analyzer.config_parsing import (
+        circuit_configs_from_entry_data,
+    )
+    from custom_components.circuitsetup_energy_analyzer.discovery import (
+        discovered_sensor_roles,
+    )
+
+    current = {"device_class": "current", "unit_of_measurement": "A"}
+    states = [
+        FakeState("sensor.fridge_watts", {"unit_of_measurement": "W"}),
+        FakeState("sensor.fridge_current", current),
+        FakeState("sensor.fridge_peak_current", current),
+    ]
+    ids = [state.entity_id for state in states]
+    for metadata_only in (True, False):
+        roles = discovered_sensor_roles(
+            FakeHass(states), ids, metadata_only=metadata_only
+        )
+        assert roles[ids[2]] is SensorRole.PEAK_CURRENT
+        (fridge,) = circuit_configs_from_entry_data(
+            {"source_entities": ids}, sensor_roles=roles
+        )
+        assert {sensor.entity_id: sensor.role for sensor in fridge.sensors} == {
+            ids[0]: SensorRole.REAL_POWER,
+            ids[1]: SensorRole.CURRENT,
+            ids[2]: SensorRole.PEAK_CURRENT,
+        }
+
+
 def test_metadata_only_roles_preserve_unknowns_and_reject_conflicts():
     from custom_components.circuitsetup_energy_analyzer.discovery import (
         discovered_sensor_roles,

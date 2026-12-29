@@ -83,6 +83,25 @@ def _issue_registry(hass: Any) -> Any:
         return None
 
 
+async def async_retire_removed_circuit_issues(
+    hass: Any, entry_id: str, active: set[str]
+) -> None:
+    """Only retire issues whose complete scoped ID matches this entry."""
+    issues = getattr(_issue_registry(hass), "issues", {})
+    for (domain, issue_id), issue in tuple(issues.items()):
+        if domain != DOMAIN or not isinstance(issue.data, Mapping):
+            continue
+        circuit = issue.data.get("circuit_id")
+        problem = issue.data.get("problem")
+        if (
+            isinstance(circuit, str)
+            and circuit not in active
+            and isinstance(problem, str)
+            and issue_id == issue_id_for_circuit_problem(entry_id, circuit, problem)
+        ):
+            await async_delete_circuit_issue(hass, circuit, problem, entry_id=entry_id)
+
+
 def retire_legacy_circuit_issues(
     hass: Any, entry_id: str, circuit_id: str, problems: Iterable[str]
 ) -> None:

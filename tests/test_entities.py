@@ -1080,9 +1080,9 @@ def test_sensor_helpers_return_diagnostic_values_and_defaults() -> None:
     assert monitored_power_value(state, "unknown") == 0.0
     assert monitored_coverage_value(state, "unknown") == 0.0
     assert balance_status_value(state, "unknown") == "missing_mains"
-    assert solar_generation_power_value(state, "unknown") == 0.0
+    assert solar_generation_power_value(state, "unknown") is None
     assert solar_flow_status_value(state, "unknown") == "missing_mains"
-    assert solar_surplus_power_value(state, "unknown") == 0.0
+    assert solar_surplus_power_value(state, "unknown") is None
     assert solar_surplus_status_value(state, "unknown") == "missing_mains"
     assert utility_comparison_status_value(state, "unknown") == "unconfigured"
     assert billing_cycle_usage_value(state, "unknown") == 0.0
@@ -5278,7 +5278,6 @@ async def test_sensor_setup_entry_uses_entry_data_for_solar_flow_applicability()
     coordinator = _use_entity_detail(
         SimpleNamespace(
             data=AnalyzerState(),
-            circuit_configs=(),
             entry_data={},
         ),
         ENTITY_DETAIL_EXPERT,
@@ -5791,7 +5790,6 @@ async def test_binary_sensor_setup_entry_applies_to_dict_circuits() -> None:
 
     coordinator = SimpleNamespace(
         data=AnalyzerState(),
-        circuit_configs=(),
         options={
             CONF_ENTITY_DETAIL_LEVEL: ENTITY_DETAIL_STANDARD,
             CONF_WATER_FLOW_SENSOR_ENTITIES: ["binary_sensor.water_flow"],

@@ -1548,7 +1548,10 @@ async def test_options_refresh_sources_step_requires_confirmation() -> None:
 
 
 @pytest.mark.asyncio
-async def test_options_refresh_sources_rescans_selected_devices(monkeypatch) -> None:
+@pytest.mark.parametrize("reassign", [False, True])
+async def test_options_refresh_sources_rescans_selected_devices(
+    monkeypatch, reassign
+) -> None:
     import custom_components.circuitsetup_energy_analyzer.config_flow as config_flow
     from custom_components.circuitsetup_energy_analyzer.config_flow import (
         CircuitSetupEnergyAnalyzerOptionsFlow,
@@ -1626,6 +1629,9 @@ async def test_options_refresh_sources_rescans_selected_devices(monkeypatch) -> 
         },
         entry_id="entry-1",
     )
+    current = "sensor.kitchen_refrigerator_current"
+    if reassign:
+        entry.options[config_flow.CONF_EXCLUDED_SOURCE_ENTITIES] = [current]
     config_entries = FakeConfigEntries()
     flow = CircuitSetupEnergyAnalyzerOptionsFlow(entry)
     flow.hass = SimpleNamespace(config_entries=config_entries)
@@ -1674,13 +1680,15 @@ async def test_options_refresh_sources_rescans_selected_devices(monkeypatch) -> 
     )
 
     assert result["type"] == "create_entry"
-    assert result["data"][CONF_SOURCE_ENTITIES] == [
+    expected = [
         "sensor.kitchen_refrigerator_active_power",
-        "sensor.kitchen_refrigerator_current",
         "sensor.attic_unit_active_power",
         "sensor.manual_power",
     ]
+    expected.insert(len(expected) if reassign else 1, current)
+    assert result["data"][CONF_SOURCE_ENTITIES] == expected
     assert result["data"][CONF_EXTRA_SOURCE_ENTITIES] == ["sensor.manual_power"]
+    assert not result["data"].get(config_flow.CONF_EXCLUDED_SOURCE_ENTITIES)
     assert result["data"][CONF_CIRCUITS][0]["circuit_id"] == "fridge"
     assert result["data"][CONF_CIRCUITS][0]["sensors"] == [
         {
@@ -5893,6 +5901,46 @@ async def test_options_assignment_review_can_remove_last_appliance() -> None:
     assert result["data"][CONF_CIRCUITS] == []
     assert result["data"][CONF_SOURCE_ENTITIES] == []
     assert result["data"][CONF_EXTRA_SOURCE_ENTITIES] == ["sensor.microwave_power"]
+
+    entry.options = result["data"]
+    resaved = await CircuitSetupEnergyAnalyzerOptionsFlow(entry).async_step_sources(
+        {CONF_EXTRA_SOURCE_ENTITIES: ["sensor.microwave_power"]}
+    )
+    assert resaved["type"] == "create_entry"
+    assert resaved["data"][CONF_SOURCE_ENTITIES] == []
+    entry.options = resaved["data"]
+    flow = CircuitSetupEnergyAnalyzerOptionsFlow(entry)
+    await flow.async_step_assign()
+    await flow.async_step_select_assignment({"selected_assignment": "microwave"})
+    restored = await flow.async_step_assign(
+        {
+            "include_circuit": True,
+            "circuit_name": "Microwave",
+            "appliance_profile": "microwave",
+            "included_sensors": ["sensor.microwave_power"],
+        }
+    )
+    assert restored["data"][CONF_SOURCE_ENTITIES] == ["sensor.microwave_power"]
+
+
+@pytest.mark.asyncio
+async def test_source_selection_forgets_exclusions_for_removed_sensors() -> None:
+    from custom_components.circuitsetup_energy_analyzer import config_flow
+
+    old, kept, new = "sensor.old_power", "sensor.dryer_power", "sensor.fridge_power"
+    entry = SimpleNamespace(
+        data={},
+        options={
+            CONF_EXTRA_SOURCE_ENTITIES: [old, kept],
+            config_flow.CONF_EXCLUDED_SOURCE_ENTITIES: [old, kept],
+        },
+    )
+    flow = config_flow.CircuitSetupEnergyAnalyzerOptionsFlow(entry)
+    result = await flow.async_step_sources({CONF_EXTRA_SOURCE_ENTITIES: [kept, new]})
+    options = result["data"]
+    assert options[CONF_SOURCE_ENTITIES] == [new]
+    assert options[config_flow.CONF_EXCLUDED_SOURCE_ENTITIES] == [kept]
+    assert old not in config_flow._assignment_review_source_entities(options)
 
 
 def test_power_flow_options_use_human_labels() -> None:
