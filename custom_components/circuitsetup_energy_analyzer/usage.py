@@ -108,24 +108,17 @@ def record_energy_usage(
     today = _calendar_date(timestamp, time_zone).isoformat()
     _update_energy_measurement_period(history, today)
     days = _coerce_days(history.get("days"))
-    _update_day_coverage(
-        history,
-        days,
-        timestamp=timestamp,
-        today=today,
-        time_zone=time_zone,
-    )
     ineligible_date_keys = {day.isoformat() for day in ineligible_dates}
-    for day in days:
-        if day["date"] in ineligible_date_keys:
-            day["baseline_eligible"] = False
     if today in ineligible_date_keys:
         baseline_eligible = False
     last_energy = _float_or_none(history.get("last_energy_kwh"))
     last_sample_at = _datetime_or_none(history.get("last_sample_at"))
     initial_sample = last_energy is None or last_sample_at is None
     delta_kwh = 0.0 if initial_sample else max(float(energy_kwh) - last_energy, 0.0)
-
+    has_observed_positive_delta = (
+        bool(history.get("has_observed_positive_delta"))
+        or any(float(day["usage_kwh"]) > 0.0 for day in days)
+    )
     split = delta_kwh > 0.0 and last_sample_at is not None and _add_cross_day_usage(
         days,
         start=last_sample_at,
@@ -143,6 +136,22 @@ def record_energy_usage(
             delta_kwh,
             baseline_eligible=baseline_eligible,
         )
+    _update_day_coverage(
+        history,
+        days,
+        timestamp=timestamp,
+        today=today,
+        time_zone=time_zone,
+        record_zero_day=(
+            last_energy == energy_kwh
+            and has_observed_positive_delta
+            and baseline_eligible
+        ),
+        meter_reset=last_energy is not None and energy_kwh < last_energy,
+    )
+    for day in days:
+        if day["date"] in ineligible_date_keys:
+            day["baseline_eligible"] = False
 
     history["last_energy_kwh"] = float(energy_kwh)
     history["last_sample_at"] = timestamp.isoformat()
@@ -168,9 +177,9 @@ def record_energy_usage(
     daily_usage_share = (
         round(today_usage / baseline_total, 4) if baseline_total > 0.0 else 0.0
     )
-    has_observed_positive_delta = any(
-        float(day["usage_kwh"]) > 0.0 for day in days
-    )
+    has_observed_positive_delta = has_observed_positive_delta or delta_kwh > 0.0
+    if has_observed_positive_delta:
+        history["has_observed_positive_delta"] = True
     if initial_sample:
         tracking_status = "waiting_for_delta"
         status_reason = "first_cumulative_sample"
@@ -302,17 +311,24 @@ def _prior_days(
     today: str,
     window_days: int,
 ) -> list[dict[str, float]]:
+    return completed_energy_days(days, before=today)[-window_days:]
+
+
+def completed_energy_days(
+    days: Collection[Mapping[str, Any]], *, before: str | None = None
+) -> list[dict[str, Any]]:
+    """Use identical day eligibility for production baselines and their previews."""
     prior = [
         {"date": str(day["date"]), "usage_kwh": float(day["usage_kwh"])}
         for day in days
         if (
-            str(day["date"]) < today
+            (before is None or str(day["date"]) < before)
             and day.get("complete") is True
             and day.get("baseline_eligible") is not False
         )
     ]
     prior.sort(key=lambda day: day["date"])
-    return prior[-window_days:]
+    return prior
 
 
 def _add_daily_usage(
@@ -428,6 +444,8 @@ def _update_day_coverage(
     timestamp: datetime,
     today: str,
     time_zone: TimeZone,
+    record_zero_day: bool,
+    meter_reset: bool,
 ) -> None:
     """Mark a day complete only when samples bracket both local midnights."""
     calendar_timestamp = _calendar_datetime(timestamp, time_zone)
@@ -449,16 +467,22 @@ def _update_day_coverage(
         )
         if bracketed:
             for day in days:
-                if (
-                    day.get("date") == coverage_date
-                    and day.get("complete") is not False
-                ):
-                    day["complete"] = True
+                if day.get("date") == coverage_date:
+                    if day.get("complete") is not False:
+                        day["complete"] = True
                     break
+            else:
+                if record_zero_day and not history.get("coverage_saw_meter_reset"):
+                    days.append(
+                        {"date": coverage_date, "usage_kwh": 0.0, "complete": True}
+                    )
 
     if coverage_date != today:
         history["coverage_date"] = today
         history["coverage_first_sample_at"] = timestamp.isoformat()
+        history.pop("coverage_saw_meter_reset", None)
+    if meter_reset:
+        history["coverage_saw_meter_reset"] = True
     history["coverage_last_sample_at"] = timestamp.isoformat()
 
 

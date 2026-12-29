@@ -243,3 +243,36 @@ def test_mains_nilm_uses_live_metadata_role_for_parallel_sources() -> None:
     assert sample.real_power == 190.0
     assert sample.reactive_power == 20.0
     assert dict(sample.source_updated_at_by_role)[SensorRole.REAL_POWER] == older
+
+@pytest.mark.parametrize("explicit_legs", [False, True])
+def test_mains_nilm_uses_current_sensors_for_leg_amps(explicit_legs: bool) -> None:
+    now = datetime(2026, 7, 1, 12, tzinfo=UTC)
+    readings = {
+        "sensor.mains_l1_power": (SensorRole.REAL_POWER, 900.0, "W", "l1"),
+        "sensor.mains_l2_power": (SensorRole.REAL_POWER, 100.0, "W", "l2"),
+        "sensor.mains_l1_current": (SensorRole.CURRENT, 10.0, "A", "l1"),
+        "sensor.mains_l2_current": (SensorRole.CURRENT, 1.0, "A", "l2"),
+        "sensor.mains_l1_voltage": (SensorRole.VOLTAGE, 110.0, "V", "l1"),
+        "sensor.mains_l2_voltage": (SensorRole.VOLTAGE, 130.0, "V", "l2"),
+    }
+    config = CircuitConfig(
+        circuit_id="mains",
+        name="Mains",
+        mode=CircuitMode.MAINS_NILM,
+        appliance_profile=ApplianceProfile.MAINS_NILM,
+        sensors=tuple(
+            SensorRef(entity_id, role, leg=leg if explicit_legs else None)
+            for entity_id, (role, _, _, leg) in readings.items()
+        ),
+    )
+    states = {
+        entity_id: State(entity_id, str(value), {"unit_of_measurement": unit}, now, now)
+        for entity_id, (_, value, unit, _) in readings.items()
+    }
+
+    sample = SourceSampleBuilder(SimpleNamespace(states=states)).sample_for_config(
+        config, now
+    )
+
+    assert (sample.leg_a_current, sample.leg_b_current) == (10.0, 1.0)
+    assert (sample.leg_a_voltage, sample.leg_b_voltage) == (110.0, 130.0)

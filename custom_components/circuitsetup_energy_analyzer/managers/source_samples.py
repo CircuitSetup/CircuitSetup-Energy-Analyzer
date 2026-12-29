@@ -273,8 +273,12 @@ class SourceSampleBuilder:
             ),
             leg_a_real_power=_sample_value_or_none(leg_a_sample, "real_power"),
             leg_b_real_power=_sample_value_or_none(leg_b_sample, "real_power"),
-            leg_a_current=_sample_value_or_none(leg_a_sample, "current"),
-            leg_b_current=_sample_value_or_none(leg_b_sample, "current"),
+            leg_a_current=_average_leg_sensor_values(
+                sensor_samples, "current", SensorRole.CURRENT, "a"
+            ),
+            leg_b_current=_average_leg_sensor_values(
+                sensor_samples, "current", SensorRole.CURRENT, "b"
+            ),
             leg_a_voltage=_average_leg_sensor_values(
                 sensor_samples,
                 "voltage",

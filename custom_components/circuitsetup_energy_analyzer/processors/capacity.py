@@ -45,11 +45,12 @@ class CapacityProcessor:
         """Record capacity state and return configured capacity alerts."""
         circuit_id = circuit_config.circuit_id
         current_amps = _capacity_current_a(circuit_config, sample)
+        power_w, voltage_v = _capacity_power_and_voltage(circuit_config, sample)
         result = evaluate_circuit_capacity(
             circuit_id=circuit_id,
             current_amps=current_amps,
-            real_power_w=_capacity_power_w(sample),
-            voltage_v=_capacity_voltage_v(circuit_config, sample),
+            real_power_w=power_w,
+            voltage_v=voltage_v,
             settings=self._settings_for_config(circuit_id),
         )
         feature_result = FeatureResult(
@@ -171,7 +172,7 @@ def _capacity_current_a(
 ) -> float | None:
     if peak := getattr(sample, "peak_current", None):
         return peak
-    if config.mode is CircuitMode.DUAL_PHASE:
+    if config.mode in {CircuitMode.DUAL_PHASE, CircuitMode.MAINS_NILM}:
         if (max_leg := getattr(sample, "max_leg_current", None)) is not None:
             return max_leg
         currents = (
@@ -180,27 +181,50 @@ def _capacity_current_a(
         )
         if any(current is not None for current in currents):
             return max(abs(current) for current in currents if current is not None)
-        if sample.current is not None and sample.current > 0:
+        if (
+            config.mode is CircuitMode.DUAL_PHASE
+            and sample.current is not None
+            and sample.current > 0
+        ):
             return sample.current / 2
     return sample.current
 
 
-def _capacity_power_w(sample: NormalizedCircuitSample) -> float | None:
+def _capacity_power_and_voltage(
+    config: CircuitConfig, sample: NormalizedCircuitSample
+) -> tuple[float | None, float | None]:
     power = getattr(sample, "real_power", None)
-    if power is None:
-        return None
-    return abs(float(power))
-
-
-def _capacity_voltage_v(
-    config: CircuitConfig,
-    sample: NormalizedCircuitSample,
-) -> float | None:
     voltage = getattr(sample, "voltage", None)
-    if voltage is None:
-        return None
-    multiplier = 2.0 if config.mode is CircuitMode.DUAL_PHASE else 1.0
-    return abs(float(voltage)) * multiplier
+    split_phase = config.mode is CircuitMode.DUAL_PHASE
+    if config.mode is CircuitMode.MAINS_NILM:
+        leg_powers = (
+            getattr(sample, "leg_a_real_power", None),
+            getattr(sample, "leg_b_real_power", None),
+        )
+        leg_voltages = (
+            getattr(sample, "leg_a_voltage", None),
+            getattr(sample, "leg_b_voltage", None),
+        )
+        split_phase = all(value is not None for value in leg_powers) or all(
+            value is not None for value in leg_voltages
+        )
+        if split_phase:
+            legs = [
+                (abs(leg_power), leg_voltage)
+                for leg_power, leg_voltage in zip(
+                    leg_powers,
+                    (value or voltage for value in leg_voltages),
+                    strict=True,
+                )
+                if leg_power is not None and leg_voltage is not None and leg_voltage > 0
+            ]
+            if len(legs) == 2:
+                return max(legs, key=lambda leg: leg[0] / leg[1])
+    multiplier = 2.0 if split_phase else 1.0
+    return (
+        None if power is None else abs(float(power)),
+        None if voltage is None else abs(float(voltage)) * multiplier,
+    )
 
 
 def _drop_expired_capacity_samples(

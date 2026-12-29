@@ -158,3 +158,21 @@ def test_billing_cycle_uses_home_assistant_local_date_at_rollover() -> None:
         "2026-07-15",
         0.0,
     )
+
+def test_billing_cycle_allocates_bracketed_rollover_delta_to_new_cycle() -> None:
+    history = {
+        "cycle_start": "2026-06-15",
+        "cycle_usage_kwh": 10.0,
+        "last_energy_kwh": 100.0,
+        "last_sample_at": "2026-07-15T03:50:00+00:00",
+    }
+    result = record_billing_cycle_usage(
+        history,
+        circuit_id="pool",
+        timestamp=datetime(2026, 7, 15, 4, 10, tzinfo=UTC),
+        energy_kwh=102.0,
+        settings=BillingCycleSettings(cycle_start_day=15),
+        time_zone="America/New_York",
+    )
+
+    assert result.cycle_usage_kwh == 1.0

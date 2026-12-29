@@ -92,7 +92,7 @@ def compare_utility_energy(
             period_end=period_end,
             utility_data_lag_hours=utility_data_lag_hours,
         )
-    if utility_kwh is None:
+    if utility_kwh is None or not isfinite(utility_kwh):
         return _result(
             "missing_utility",
             settings=settings,
@@ -104,7 +104,7 @@ def compare_utility_energy(
             period_end=period_end,
             utility_data_lag_hours=utility_data_lag_hours,
         )
-    if measured_kwh is None:
+    if measured_kwh is None or not isfinite(measured_kwh):
         return _result(
             "missing_measured",
             settings=settings,
@@ -329,9 +329,11 @@ def _statistics_energy_value(
         if value is None:
             continue
         try:
-            return float(value), key
+            parsed = float(value)
         except (TypeError, ValueError):
             continue
+        if isfinite(parsed):
+            return parsed, key
     return None, ""
 
 

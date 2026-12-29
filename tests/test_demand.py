@@ -341,3 +341,26 @@ def test_record_demand_sample_keeps_low_monthly_demand_quiet() -> None:
     assert result.monthly_peak_cutoff_w == 4000.0
     assert result.monthly_peak_usage_percent == 75.0
     assert result.monthly_peak_warning is None
+
+def test_monthly_demand_ranks_and_retains_peaks_by_window_duration() -> None:
+    history = {
+        "monthly_peak_windows": [
+            {
+                "timestamp": datetime(2026, 6, 3, 10, minute, tzinfo=UTC).isoformat(),
+                "demand_w": 6000.0,
+                "window_minutes": 5,
+            }
+            for minute in range(24)
+        ]
+    }
+    for minute in (0, 15, 30):
+        result = record_demand_sample(
+            history,
+            circuit_id="ev",
+            timestamp=datetime(2026, 6, 3, 12, minute, tzinfo=UTC),
+            real_power_w=1000.0,
+            settings=DemandSettings(window_minutes=15),
+        )
+
+    assert result.monthly_peak_rank == 1
+    assert {row["window_minutes"] for row in history["monthly_peak_windows"]} == {5, 15}

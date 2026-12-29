@@ -590,11 +590,9 @@ def balance_status_value(state: Any, circuit_id: str) -> str:
     return str(status or "missing_mains")
 
 
-def solar_generation_power_value(state: Any, circuit_id: str) -> float:
+def solar_generation_power_value(state: Any, circuit_id: str) -> float | None:
     """Return instantaneous solar generation in watts."""
-    return float(
-        getattr(state, "solar_generation_w_by_circuit", {}).get(circuit_id, 0.0)
-    )
+    return getattr(state, "solar_generation_w_by_circuit", {}).get(circuit_id)
 
 
 def solar_flow_status_value(state: Any, circuit_id: str) -> str:
@@ -607,9 +605,9 @@ def solar_flow_status_value(state: Any, circuit_id: str) -> str:
     )
 
 
-def solar_surplus_power_value(state: Any, circuit_id: str) -> float:
+def solar_surplus_power_value(state: Any, circuit_id: str) -> float | None:
     """Return instantaneous solar export available as surplus power."""
-    return float(getattr(state, "solar_surplus_w_by_circuit", {}).get(circuit_id, 0.0))
+    return getattr(state, "solar_surplus_w_by_circuit", {}).get(circuit_id)
 
 
 def solar_surplus_status_value(state: Any, circuit_id: str) -> str:
@@ -1353,7 +1351,7 @@ _STATUS_EXPLANATIONS: Mapping[str, str] = {
     "missing_energy_data": (
         "This summary needs a cumulative kWh sensor or retained energy evidence."
     ),
-    "missing_generation": "Solar-flow checks need at least one generation circuit.",
+    "missing_generation": "Every generation circuit needs a solar-flow reading.",
     "missing_mains": "This check needs a mains, whole-home, or aggregate source.",
     "missing_measured": "Utility comparison needs a measured kWh source.",
     "missing_metrics": (

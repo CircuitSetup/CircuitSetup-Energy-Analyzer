@@ -324,7 +324,8 @@ def _record_monthly_peak_window(
     monthly_before = [
         window
         for window in windows
-        if _month_key(str(window["timestamp"]), time_zone) == month
+        if window["window_minutes"] == window_minutes
+        and _month_key(str(window["timestamp"]), time_zone) == month
     ]
     monthly_demands = sorted(
         (float(window["demand_w"]) for window in monthly_before),
@@ -497,17 +498,16 @@ def _prune_monthly_peak_windows(
         if (window_time := _datetime_or_none(window["timestamp"])) is not None
         and window_time >= cutoff
     ]
-    by_month: dict[str, list[dict[str, float | int | str]]] = {}
+    by_period: dict[tuple[str, int], list[dict[str, float | int | str]]] = {}
     for window in retained:
-        by_month.setdefault(
-            _month_key(str(window["timestamp"]), time_zone),
-            [],
-        ).append(window)
+        month = _month_key(str(window["timestamp"]), time_zone)
+        duration = int(window["window_minutes"])
+        by_period.setdefault((month, duration), []).append(window)
 
     top_windows: list[dict[str, float | int | str]] = []
-    for month in sorted(by_month):
+    for period in sorted(by_period):
         month_windows = sorted(
-            by_month[month],
+            by_period[period],
             key=lambda window: (
                 -float(window["demand_w"]),
                 str(window["timestamp"]),

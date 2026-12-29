@@ -100,6 +100,8 @@ class UtilityComparisonProcessor:
             utility_period_start=utility_period_start,
             utility_period_end=utility_period_end,
         )
+        if self._settings_for_circuit(circuit_config.circuit_id) != settings:
+            return FeatureResult()
 
         result = compare_utility_energy(
             settings=settings,
@@ -195,13 +197,18 @@ class UtilityComparisonProcessor:
                     utility_period_end,
                 )
             )
-            return measured_kwh, measured_entity_ids, comparison_source, "statistics"
-
-        measured_kwh, measured_entity_ids = self._energy_kwh_sum_for_entities(
-            energy_entities,
-            now,
+            measured_source_type = "statistics"
+        else:
+            measured_kwh, measured_entity_ids = self._energy_kwh_sum_for_entities(
+                energy_entities,
+                now,
+            )
+            measured_source_type = "entity_state"
+        if set(measured_entity_ids) != set(energy_entities):
+            measured_kwh = None
+        return (
+            measured_kwh, measured_entity_ids, comparison_source, measured_source_type
         )
-        return measured_kwh, measured_entity_ids, comparison_source, "entity_state"
 
     def _mismatch_alert(
         self,
